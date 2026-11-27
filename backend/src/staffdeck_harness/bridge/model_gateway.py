@@ -144,6 +144,10 @@ class ModelGateway:
 
         wire = self._wire_request(client, model_config, body)
         wire["messages"] = _vision_messages(wire["messages"], getattr(act.host, "image_payloads", ()))
+        # 净化发生在 _wire_request 里，这里只记录"净化前有几条畸形 arguments"，
+        # 让 llm_call_* 事件能直接指出是哪一步的历史被污染过。
+        from app.llm.protocol_drivers import count_invalid_tool_call_arguments
+        invalid_arguments = count_invalid_tool_call_arguments(body.get("messages"))
         allowed_names = getattr(act.host, "model_tool_names", None)
         if callable(allowed_names) and "tools" in wire:
             allowed = {f"mcp__staffdeck__{name}" for name in allowed_names()}
@@ -161,6 +165,7 @@ class ModelGateway:
             "request_kind": getattr(driver, "request_kind", None) or getattr(adapter, "request_kind", "chat.completions"),
             "stream": stream, "thinking_mode": getattr(client, "thinking_mode", "") or "provider_default",
             "request_message_count": len(body.get("messages") or []), "tool_count": len(wire.get("tools") or []),
+            "invalid_tool_arguments": invalid_arguments,
             "engine": "harness_v3",
         }
         if trace:
