@@ -61,16 +61,23 @@ class SubmissionRecovery:
         if result.success:
             self.pending = None
             return None
-        if (result.error or {}).get('code') != 'INVALID_ARGUMENTS':
+        cause = (result.error or {}).get('code')
+        # INVALID_TRANSITION 也是纯协议失败（业务动作已执行，只是 next_step_id 非法）。
+        # 以前只统计 INVALID_ARGUMENTS，非法转移既不进 pending 也不计次，模型可以无限盲猜。
+        if cause not in ('INVALID_ARGUMENTS', 'INVALID_TRANSITION'):
             self.pending = None
             return None
         self.failures += 1
         self.pending = {'phase':'sop_result', 'schema':schema,
             'allowed_next_steps': sorted(allowed_next_steps), 'error':dict(result.error),
-            'instruction':'只修正步骤结果，尤其 next_step_id 必须是带双引号的字符串或 null。保留已获得的知识和工具结果，不要重新调用业务能力。'}
+            'instruction': ('只修正步骤结果协议字段：status 必须是 completed|awaiting_user|'
+                           'handoff|failed 之一，reply_fragment 必填；next_step_id 必须是'
+                           '带双引号的字符串且取自 allowed_next_steps，流程结束时传 null。'
+                           '保留已获得的知识和工具结果，不要重新调用业务能力。')}
         if self.failures >= self.max_failures:
             return {'code':'SOP_RESULT_REPAIR_EXHAUSTED', 'message':'SOP 步骤结果格式校验未通过，执行成果已保留，本次尚未提交完成状态。请重试结果提交，无需重复业务操作。',
-                'details':{'phase':'sop_result','cause_code':'INVALID_ARGUMENTS','attempts':self.failures}}
+                'details':{'phase':'sop_result','cause_code':cause,'attempts':self.failures,
+                           'allowed_next_steps':sorted(allowed_next_steps or ())}}
         return None
 
 
@@ -91,13 +98,52 @@ def repair_instruction(pending):
     return instruction + '\n' + json.dumps(pending, ensure_ascii=False)
 
 
+def schema_hint(schema):
+    """把 schema 的必要信息压成一行可照抄的提示。
+
+    模型最常见的失败是"内容写对了但协议字段没齐"（实测 submit_step_result 漏 status），
+    而 jsonschema 的原生报错只说 'status is a required property'，模型看不到该填什么值，
+    于是在 3 次提交恢复里反复犯同一个错，最后 HARNESS_ACTION_INVALID 整轮作废。
+    """
+    props = schema.get("properties") or {}
+    required = list(schema.get("required") or [])
+    parts = []
+    for name in required:
+        spec = props.get(name) or {}
+        enum = spec.get("enum")
+        if enum:
+            parts.append(f'{name}∈{enum}')
+        else:
+            t = spec.get("type")
+            if isinstance(t, list):
+                t = "|".join(str(x) for x in t)
+            parts.append(f"{name}:<{t or 'any'}>")
+    example = {}
+    for name in required:
+        spec = props.get(name) or {}
+        if spec.get("enum"):
+            example[name] = spec["enum"][0]
+        elif spec.get("type") == "string":
+            example[name] = "completed" if name == "status" else ""
+        elif spec.get("type") == "object":
+            example[name] = {}
+    optional = [k for k in props if k not in required]
+    hint = f"必填 {required or '无'} —— {'；'.join(parts) or '无'}"
+    if optional:
+        hint += f"；可选 {optional}"
+    if example:
+        hint += "；可直接照此形状提交 " + json.dumps(example, ensure_ascii=False)
+    return hint
+
+
 def validate_result(value, schema):
     from staffdeck_harness.contracts.invocation import ModuleResult
     try:
         return ModuleResult.ok(validate_schema(value, schema))
     except ValueError as exc:
         return ModuleResult.fail('INVALID_ARGUMENTS',
-            '结果必须是完整 JSON 对象，字符串（包括 next_step_id）必须加双引号。'+str(exc))
+            '结果必须是完整 JSON 对象，字符串（包括 next_step_id）必须加双引号。'
+            + str(exc) + ' | ' + schema_hint(schema))
 
 
 def repair_candidate(result, receipt, *, tool, current=None, context=None):

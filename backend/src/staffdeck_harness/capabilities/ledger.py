@@ -108,6 +108,56 @@ class InvocationLedger:
             select(HarnessInvocationRecord).where(HarnessInvocationRecord.logical_action_key == side_effect_key)
         ).first()
 
+    def _replay_pair(self, prior, invocation: ModuleInvocation, key: str | None
+                     ) -> tuple[ModuleResult, Receipt]:
+        cached = dict(prior.response_cache_json or {})
+        data = cached.get("data")
+        replay_meta = {"idempotent_replay": True, "replayed_from_invocation_id": prior.id}
+        if isinstance(data, dict):
+            data = {**data, **replay_meta}
+        result = ModuleResult(
+            success=bool(cached["success"]),
+            error=cached.get("error"),
+            data=data,
+            citations=tuple(cached.get("citations") or ()),
+            artifacts=tuple(cached.get("artifacts") or ()),
+            extensions={"replay": replay_meta},
+        )
+        receipt = Receipt(
+            invocation_id=invocation.invocation_id,
+            status="completed",
+            request_digest=prior.request_digest,
+            side_effect_key=key,
+            replayed_from=prior.id,
+            ledger_id=prior.id,
+            started_at=prior.started_at,
+            finished_at=prior.finished_at,
+        )
+        return result, receipt
+
+    def replay_by_digest(self, invocation: ModuleInvocation
+                         ) -> tuple[ModuleResult, Receipt] | None:
+        """同 tenant + 同 task_frame + 同 request_digest 的**已完成**记录。
+
+        与 `replay_or_block` 的区别是刻意的：
+          * 键不含 step_id —— 引擎的重投递通常发生在下一个节点的 activation 里；
+          * 只认 status=completed 且有响应缓存的记录，命中即纯读复用；
+          * 遇到未完成/unknown 记录一律返回 None（不阻断、不报错），因为这里没有
+            "再执行一次"的意图，只是把已经拿到过的结果还给模型。
+        """
+        ctx = invocation.context
+        row = self.db.exec(
+            select(HarnessInvocationRecord).where(
+                HarnessInvocationRecord.tenant_id == ctx.tenant_id,
+                HarnessInvocationRecord.task_id == (ctx.task_frame_id or ctx.turn_id),
+                HarnessInvocationRecord.request_digest == invocation.request_digest(),
+                HarnessInvocationRecord.status == "completed",
+            ).order_by(HarnessInvocationRecord.started_at)
+        ).first()
+        if row is None or "success" not in (row.response_cache_json or {}):
+            return None
+        return self._replay_pair(row, invocation, row.logical_action_key)
+
     def replay_or_block(self, invocation: ModuleInvocation) -> tuple[ModuleResult, Receipt] | None:
         key = invocation.side_effect_key()
         if not key:
@@ -116,30 +166,7 @@ class InvocationLedger:
         if prior is None:
             return None
         if prior.status == "completed" and "success" in (prior.response_cache_json or {}):
-            cached = dict(prior.response_cache_json or {})
-            data = cached.get("data")
-            replay_meta = {"idempotent_replay": True, "replayed_from_invocation_id": prior.id}
-            if isinstance(data, dict):
-                data = {**data, **replay_meta}
-            result = ModuleResult(
-                success=bool(cached["success"]),
-                error=cached.get("error"),
-                data=data,
-                citations=tuple(cached.get("citations") or ()),
-                artifacts=tuple(cached.get("artifacts") or ()),
-                extensions={"replay": replay_meta},
-            )
-            receipt = Receipt(
-                invocation_id=invocation.invocation_id,
-                status="completed",
-                request_digest=prior.request_digest,
-                side_effect_key=key,
-                replayed_from=prior.id,
-                ledger_id=prior.id,
-                started_at=prior.started_at,
-                finished_at=prior.finished_at,
-            )
-            return result, receipt
+            return self._replay_pair(prior, invocation, key)
         raise OutcomeUnknown(
             "相同副作用调用已有未完成的持久化记录；为避免重复提交，不会自动重试，请先核对外部系统状态。",
             details={"side_effect_key": key, "prior_invocation_id": prior.id, "prior_status": prior.status},
