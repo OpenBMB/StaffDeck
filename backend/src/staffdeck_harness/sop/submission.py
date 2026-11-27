@@ -102,6 +102,9 @@ class SopResultValidator:
             )
             if missing:
                 return ModuleResult.fail(
-                    "REQUIRED_CAPABILITY_NOT_INVOKED", "必需能力尚未成功执行：" + "、".join(missing)
-                )
+                "REQUIRED_CAPABILITY_NOT_INVOKED",
+                "必需能力尚未成功执行：" + "、".join(missing)
+                + "。业务工具请用 mcp__staffdeck__tool_invoke 并提供 tool_id"
+                  "（可用 id 见上下文「本步骤可用业务资源」），不要用 capability_invoke 猜 operation；"
+                  "确实执行不了就提交 failed 或 awaiting_user，不要用 completed 绕过。")
         return ModuleResult.ok({**arguments, "next_step_id": next_step})
