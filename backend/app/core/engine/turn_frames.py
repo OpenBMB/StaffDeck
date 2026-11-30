@@ -645,14 +645,10 @@ class _FrameExecutionMixin:
                 if frame.kind == "conversation"
                 else None
             )
-            if single_skill is not None and drop_discovery_capabilities(model_manifest):
-                trace(
-                    "harness_discovery_trimmed",
-                    {
-                        "task_frame_id": frame.task_id,
-                        "removed": sorted(DISCOVERY_CAPABILITY_NAMES),
-                    },
-                )
+            discovery_trimmed = (
+                single_skill is not None
+                and drop_discovery_capabilities(model_manifest)
+            )
             requirement = self.compiler.compile(
                 frame,
                 session,
@@ -675,6 +671,7 @@ class _FrameExecutionMixin:
             # 技能说明要求「现查法规/联网检索」但该员工没绑任何检索能力时，
             # 首轮就把能力边界写进 requirements（每轮 payload 必带、不会被
             # 能力结果的 12K 预算截断）。否则模型会照技能说明反复找检索工具。
+            gap_notice: str | None = None
             if single_skill is not None:
                 from app.db.models import GeneralSkill
 
@@ -691,13 +688,6 @@ class _FrameExecutionMixin:
                 )
                 if gap_notice:
                     requirement.requirements.append(gap_notice)
-                    trace(
-                        "harness_retrieval_gap_notice",
-                        {
-                            "task_frame_id": frame.task_id,
-                            "skill": str(single_skill.name or ""),
-                        },
-                    )
             forced_skill_action: HarnessAction | None = None
             if (
                 self.slash_command
@@ -777,6 +767,25 @@ class _FrameExecutionMixin:
                 # 流式轮次：把「检索知识库 / 正在调用工具 X / 模型输出异常重试」
                 # 等执行期环节翻译成等待期可见的状态，避免界面上「卡死」。
                 self._trace_stream_status(event_type, payload)
+
+            # 这两个提示在编译 requirement 时算好，但 trace 依赖 run.id，
+            # 必须等 start_run 之后、trace helper 定义好再发。
+            if discovery_trimmed:
+                trace(
+                    "harness_discovery_trimmed",
+                    {
+                        "task_frame_id": frame.task_id,
+                        "removed": sorted(DISCOVERY_CAPABILITY_NAMES),
+                    },
+                )
+            if gap_notice:
+                trace(
+                    "harness_retrieval_gap_notice",
+                    {
+                        "task_frame_id": frame.task_id,
+                        "skill": str(single_skill.name or ""),
+                    },
+                )
 
             invoker = HarnessCapabilityInvoker(
                 self.db,
