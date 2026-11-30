@@ -7,6 +7,7 @@ import { formatClientDateISO } from '../lib/timezone';
 import type { EnterpriseAuthUser } from '../auth';
 import AccountApiKeyDialog from '../components/AccountApiKeyDialog';
 import type { UIConfigRead } from '../types';
+import { UI_CONFIG_UPDATED_STORAGE_KEY } from './chat/useChatSession';
 import { BrainCircuit, KeyRound, RotateCcw, ShieldCheck } from 'lucide-react';
 import ScheduledTaskMonitorTab from './runtime-settings/ScheduledTaskMonitorTab';
 
@@ -160,6 +161,22 @@ export default function RuntimeSettingsPage({ currentUser }: { currentUser: Ente
           );
         }
         return;
+      }
+      /**
+       * 通知已经打开的对话页重取界面配置。
+       *
+       * 对话页的 `uiConfig` 是它自己拉的（挂载 + 回到前台 + 收到本事件），
+       * 这里保存的是租户记录，不广播的话另一个标签页里那份还是旧值 ——
+       * 用户改完开关切回对话页发现「没生效」，只能整页刷新才能看到。
+       * localStorage 事件天然跨标签页，同页写入不会触发，正好符合需要。
+       */
+      try {
+        window.localStorage.setItem(
+          UI_CONFIG_UPDATED_STORAGE_KEY,
+          String(Date.now()),
+        );
+      } catch {
+        // 隐私模式下写不进存储：对话页回前台时仍会自己重拉，不影响正确性。
       }
       notify.success('运行设置已保存');
     } catch (error) {

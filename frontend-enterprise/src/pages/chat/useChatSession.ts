@@ -350,6 +350,15 @@ export type UseChatSessionOptions = {
   shareMode?: boolean;
 };
 
+/**
+ * 租户界面配置变更的跨标签页信号键。
+ *
+ * 配置页（超级管理员 → 界面配置）保存后写一条，对话页监听 `storage` 事件后重取。
+ * 抽成常量而不是两端各写一份字面量：拼错一个字母会让「改完不生效」变成幽灵 bug，
+ * 而且两边都不会报错。
+ */
+export const UI_CONFIG_UPDATED_STORAGE_KEY = 'staffdeck.ui_config.updated';
+
 export function useChatSession(options: UseChatSessionOptions = {}) {
   const { anonymous = false, embedded = false, shareMode = false } = options;
   const { t } = useI18n();
@@ -2126,13 +2135,65 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     return () => window.clearInterval(timer);
   }, [auth, documentVisible, loadHandoffs]);
 
+  /**
+   * 租户级界面配置（三个调用明细开关等）。
+   *
+   * 只拉一次是不够的：用户在「超级管理员 → 界面配置」里改完开关回到对话页，
+   * 期望是立刻生效。历史实现只在挂载时请求一次，且失败被 `.catch(() => undefined)`
+   * 静默吞掉 —— 拉取一旦失败（401 过期、后端刚重启、网关抖动），界面就永远停在
+   * 初始值的「全开」，于是「关闭了显示调用明细却仍然显示一堆步骤」。
+   *
+   * 所以这里做两件事：
+   * 1. 页面回到前台 / 窗口重新获得焦点时重新拉取（改完配置切回来就生效）；
+   * 2. 监听配置页写入的跨标签页信号，保存后立刻重取。
+   */
+  const refreshUiConfig = useCallback(async () => {
+    if (!auth) return;
+    try {
+      const next = await api.get<UIConfigRead>(`/api/chat/ui-config?tenant_id=${tenantId}`);
+      setUiConfig(next);
+    } catch {
+      // 这里**刻意**不提示、也不把 uiConfig 改成保守值：
+      // 拉取失败时界面停在初始值（三开关全开）与「租户真的全开」无法区分，
+      // 但静默降级为「全关」会把本来该显示的执行记录也一起藏起来，后果更糟。
+      // 真正的修法是让失败可恢复 —— 下面的 visibilitychange / focus / storage
+      // 三条通路都会重试，用户改完配置切回页面就能拿到新值。
+    }
+  }, [auth, tenantId]);
+
+  useEffect(() => {
+    void refreshUiConfig();
+  }, [refreshUiConfig]);
+
+  /**
+   * 回到前台 / 窗口重新聚焦时补拉一次配置。
+   *
+   * 这里不判断 `uiConfigLoadedRef`：配置本身可能在别的标签页被改过，
+   * 无条件重拉一次成本极低（一个 GET），换来的是「改完切回对话页就生效」。
+   */
   useEffect(() => {
     if (!auth) return;
-    api
-      .get<UIConfigRead>(`/api/chat/ui-config?tenant_id=${tenantId}`)
-      .then(setUiConfig)
-      .catch(() => undefined);
-  }, [auth, tenantId]);
+    const onVisible = () => {
+      if (!document.hidden) void refreshUiConfig();
+    };
+    const onFocus = () => void refreshUiConfig();
+    /**
+     * 配置页保存后会写一条 localStorage 标记，这里收到 storage 事件就重取。
+     * `storage` 只在**其他**标签页写入时触发 —— 设置页与对话页通常不在同一
+     * 标签页，所以这条通路正是「改完切回对话页立刻生效」的关键。
+     */
+    const onConfigUpdated = (event: StorageEvent) => {
+      if (event.key === UI_CONFIG_UPDATED_STORAGE_KEY) void refreshUiConfig();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onConfigUpdated);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onConfigUpdated);
+    };
+  }, [auth, refreshUiConfig]);
 
   useEffect(() => {
     if (sessionId) {
@@ -4270,6 +4331,8 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     displayedMessages,
     turnTraceRef,
     uiConfig,
+    /** 供配置页保存后主动通知对话页重取界面配置（避免必须手动刷新才生效）。 */
+    refreshUiConfig,
     expandedTraceIds,
     collapsedTraceIds,
     toggleTrace,

@@ -2018,6 +2018,14 @@ export function traceLineAllowed(line: TraceLine, config: UIConfigRead): boolean
   if (line.kind === 'code') return config.show_thinking_trace;
   if (line.kind === 'skill') return config.show_skill_trace;
   if (line.kind === 'tool') return config.show_tool_trace;
+  /**
+   * `knowledge` 是「读取知识库 / 检索 FAQ」这类步骤，归在工具调用档。
+   *
+   * 这一条曾经缺失，落到最后的 `return true` —— 于是三个开关全关也照样放行，
+   * 用户关掉调用明细后仍能看到「读取知识库 命中 3 篇」。凡是新增一个 kind，
+   * 必须在这里显式表态，不允许靠兜底默认通过。
+   */
+  if (line.kind === 'knowledge') return config.show_tool_trace;
   return true;
 }
 

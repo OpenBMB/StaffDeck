@@ -26,6 +26,7 @@ import {
   slotSubmissionText,
   stripCitationMarkers,
   stripTrailingCitationSummary,
+  traceLineAllowed,
 } from './chatHelpers';
 
 function message(patch: Partial<ChatMessage> = {}): ChatMessage {
@@ -1029,5 +1030,48 @@ describe('eventTraceTurnId 与人工回复事件', () => {
     expect(hasUnseenHandoffProjection(events, new Set(['evt-1', 'evt-2']))).toBe(false);
     // 只有普通事件时不该误判
     expect(hasUnseenHandoffProjection([events[2]], new Set())).toBe(false);
+  });
+});
+
+/**
+ * 回归：关闭「展示调用明细」后，`knowledge` 类步骤仍会被渲染。
+ *
+ * 用户原话：「这个问题还没解决，关闭了显示调用明细，但仍然显示一堆」。
+ * 根因之一是 `traceLineAllowed` 漏了 `knowledge` 分支，落到函数末尾的
+ * `return true`，于是三个开关全关也照样放行「读取知识库 / 检索 FAQ」。
+ * 这类新增 kind 必须显式表态，不允许靠兜底默认通过。
+ */
+describe('traceLineAllowed 三个开关全关时', () => {
+  const allOff = {
+    show_thinking_trace: false,
+    show_skill_trace: false,
+    show_tool_trace: false,
+  } as never;
+
+  const line = (kind: string, state = 'completed') => ({
+    id: `line-${kind}`,
+    kind,
+    text: `步骤 ${kind}`,
+    state,
+  }) as never;
+
+  it('knowledge 行随「展示工具调用」一起隐藏', () => {
+    expect(traceLineAllowed(line('knowledge'), allOff)).toBe(false);
+  });
+
+  it('thinking / decision / code / skill / tool 全部隐藏', () => {
+    for (const kind of ['thinking', 'decision', 'code', 'skill', 'tool']) {
+      expect(traceLineAllowed(line(kind), allOff)).toBe(false);
+    }
+  });
+
+  it('knowledge 行在「展示工具调用」打开时恢复显示', () => {
+    const on = { show_thinking_trace: false, show_skill_trace: false, show_tool_trace: true } as never;
+    expect(traceLineAllowed(line('knowledge'), on)).toBe(true);
+  });
+
+  it('失败行始终保留：排查问题不能因为开关而失明', () => {
+    expect(traceLineAllowed(line('tool', 'failed'), allOff)).toBe(true);
+    expect(traceLineAllowed(line('knowledge', 'failed'), allOff)).toBe(true);
   });
 });
