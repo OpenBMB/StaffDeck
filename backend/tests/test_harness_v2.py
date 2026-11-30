@@ -25,6 +25,8 @@ from app.core.capability.manifest import (
     tool_snapshot_digest,
 )
 from app.core.engine.step_loop import HarnessTaskAgent, _transcript_for_model
+from app.core.engine.step_defs import MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+from app.core.engine.step_support import WEB_SEARCH_DELIVER_NOW_GUIDANCE
 from app.core.engine.attachments import (
     ValidatedTaskImagePayload,
     materialize_task_attachments,
@@ -3472,9 +3474,11 @@ def test_harness_agent_enforces_tool_allowlist_and_keeps_an_isolated_transcript(
         "remaining_successful_calls": 2,
     }
     assert payloads[0]["web_search_budget"] == {
-        "maximum_successful_calls": 4,
+        # 引用常量而不是写死数字：这个上限会随耗时调优调整，
+        # 写死的话每次改预算都要回来改一遍断言。
+        "maximum_successful_calls": MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK,
         "successful_calls": 0,
-        "remaining_successful_calls": 4,
+        "remaining_successful_calls": MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK,
     }
     assert payloads[0]["harness_transcript"] == []
     second_transcript = payloads[1]["harness_transcript"]
@@ -5936,3 +5940,131 @@ def test_harness_agent_limits_web_searches_per_task(monkeypatch) -> None:
     assert budget_errors[0]["success"] is False
     # 拦截后模型仍能正常收尾，不会卡在死循环里。
     assert result.status == "completed"
+
+
+def test_web_search_budget_exhaustion_injects_deliver_now_guidance(monkeypatch) -> None:
+    """检索额度用尽后必须立刻给出「去交付」的指令。
+
+    现场故障（2026-11-30 18:09）：开着互联网检索的那次运行，6 次 web_search
+    只拿到 50~140 字的摘要，模型于是**跳过了全部产出步骤**——既没写
+    risk_report.json，也没跑 generate_report.py，更没有 publish_artifact，
+    却在正文里写「已生成《风险描述核查报告.docx》」。harness_artifacts 为空，
+    用户侧看到的界面就是「没有产物可下载」。
+
+    同一段描述、关掉检索的那次则一步不落地产出了 4163 字节的 docx。
+    差别只在「检索结果不理想」——模型把「查证不完美」误解成了「不配交付」。
+    这条断言锁住语义：检索质量与是否交付是两件事。
+    """
+
+    limit = MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+    actions = iter(
+        [
+            {
+                "action": "tool",
+                "tool_name": "web_search",
+                "arguments": {"query": f"单用途商业预付卡管理办法 第{n}版"},
+            }
+            for n in range(limit)
+        ]
+        + [
+            {
+                "action": "finish",
+                "status": "completed",
+                "reply_fragment": "已基于检索结果产出报告。",
+                "task_summary": "检索完毕并交付。",
+            }
+        ]
+    )
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig):
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, payload: dict[str, object]
+        ) -> dict[str, object]:
+            return next(actions)
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+
+    requirement = TaskRequirement(
+        task_frame_id="task-web-search-deliver",
+        kind="conversation",
+        goal="核查储值卡业务风险并产出报告",
+        capability_manifest=CapabilityManifest(
+            available=[
+                CapabilityDescriptor(
+                    capability_id="web.search",
+                    name="web_search",
+                    kind="tool",
+                )
+            ]
+        ),
+    )
+
+    HarnessTaskAgent().run(
+        requirement,
+        _model_config(),
+        lambda _name, arguments: {
+            "success": True,
+            "data": {"query": str(arguments["query"]), "chunks": []},
+        },
+        max_actions=limit + 2,
+    )
+
+    # 额度用尽后，requirement 上必须挂上「立刻交付」的指令。
+    assert WEB_SEARCH_DELIVER_NOW_GUIDANCE in requirement.requirements
+
+
+def test_web_search_deliver_guidance_absent_before_budget_exhausted(monkeypatch) -> None:
+    """没检索过就不该塞「检索用完了」的提示。
+
+    这条防止一个低级但致命的错误：把提示无条件写进 requirements，模型在
+    根本没检索的任务上也会看到「检索已使用完毕」，从而被误导跳过常规流程。
+    """
+
+    actions = iter(
+        [
+            {
+                "action": "finish",
+                "status": "completed",
+                "reply_fragment": "直接回答，未检索。",
+                "task_summary": "未使用检索。",
+            }
+        ]
+    )
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig):
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, payload: dict[str, object]
+        ) -> dict[str, object]:
+            return next(actions)
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+
+    requirement = TaskRequirement(
+        task_frame_id="task-no-web-search",
+        kind="conversation",
+        goal="随便聊聊",
+        capability_manifest=CapabilityManifest(
+            available=[
+                CapabilityDescriptor(
+                    capability_id="web.search",
+                    name="web_search",
+                    kind="tool",
+                )
+            ]
+        ),
+    )
+
+    HarnessTaskAgent().run(
+        requirement,
+        _model_config(),
+        lambda _name, _arguments: {"success": True, "data": {}},
+        max_actions=4,
+    )
+
+    assert WEB_SEARCH_DELIVER_NOW_GUIDANCE not in requirement.requirements

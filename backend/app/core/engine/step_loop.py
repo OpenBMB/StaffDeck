@@ -56,6 +56,7 @@ from app.core.engine.step_support import (  # noqa: F401  (re-export)
     COMMAND_DENIED_CORRECTION_GUIDANCE,
     UNAVAILABLE_TOOL_CORRECTION_GUIDANCE,
     WEB_SEARCH_BUDGET_CORRECTION_GUIDANCE,
+    WEB_SEARCH_DELIVER_NOW_GUIDANCE,
     _requirement_step_id,
     _dict_items,
     _activate_described_capabilities,
@@ -807,6 +808,15 @@ class HarnessTaskAgent:
                 and result["error"].get("code") == "WEB_SEARCH_BUDGET_EXHAUSTED"
             ):
                 web_searches += 1
+                # 检索额度用尽的那一刻就把「该交付了」说清楚。
+                # 现场故障：模型检索结果不理想时会跳过全部产出步骤，
+                # 却在正文写「已生成」——用户侧表现为「没有产物可下载」。
+                # 与其等下一轮让它自己悟，不如在最后一条检索结果后面直接定死语义。
+                if (
+                    web_searches >= MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+                    and WEB_SEARCH_DELIVER_NOW_GUIDANCE not in requirement.requirements
+                ):
+                    requirement.requirements.append(WEB_SEARCH_DELIVER_NOW_GUIDANCE)
             if (
                 tool_name == "knowledge_search"
                 and bool(result.get("success"))

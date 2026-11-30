@@ -163,23 +163,24 @@ def _snippet_for_fallback(hit: WebSearchHit) -> str:
     return hit.snippet or hit.title
 
 
-def _warmup(client: httpx.Client, specs: list[EngineSpec]) -> str:
-    """访问各引擎首页换 cookie，返回首个错误（全成功返回空串）。
+def _warmup_engine(client: httpx.Client, spec: EngineSpec) -> None:
+    """按需预热单个引擎（拿 cookie），失败静默忽略。
 
-    失败**不阻断**检索：某些引擎（Bing）本来就不需要 cookie，预热失败
-    只损失那一个引擎，其余照常降级。
+    为什么不再一次性预热整条链：实测 4 个首页串行约 700ms，而绝大多数检索
+    在第一个引擎就成功返回，剩下 3 次首页请求纯属白花；更糟的是当第一个
+    引擎失败、要降级到第 4 个时，前面预热的 cookie 早已被等待时间拖凉。
+    改成「发请求前才预热当前引擎」，把预热摊到真正用到的那一刻，
+    正常路径只付一次成本，降级路径也不会白预热没用上的引擎。
     """
 
-    first_error = ""
-    for spec in specs:
-        if not spec.home_url:
-            continue
-        try:
-            client.get(spec.home_url)
-        except httpx.HTTPError as exc:
-            if not first_error:
-                first_error = f"{spec.name}: {type(exc).__name__}: {exc}"
-    return first_error
+    if not spec.home_url:
+        return
+    try:
+        client.get(spec.home_url)
+    except httpx.HTTPError:
+        # 预热失败不阻断：Bing 不需要 cookie，其它引擎退化为「直接搜」，
+        # 被反爬拦下时下面的 detect_block 会如实报 WEB_SEARCH_BLOCKED。
+        pass
 
 
 def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult:
@@ -233,24 +234,16 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
     site_filtered = 0
 
     with make_client(request.timeout_seconds) as client:
-        # 预热一次首页拿 cookie。实测这步是硬前提而非优化：
-        # 同一 IP 上「直接搜」会被百度丢验证码页、被搜狗 302 到 /antispider/；
-        # 先访问首页拿到 BAIDUID / SUID 等 cookie 后，两站都正常返回结果。
-        warmup_error = _warmup(client, specs)
-        if warmup_error:
-            attempts.append(
-                {
-                    "engine": "_warmup",
-                    "ok": False,
-                    "error_code": WEB_SEARCH_NETWORK_ERROR,
-                    "error": warmup_error,
-                    "elapsed_ms": 0,
-                }
-            )
+        # 预热改成**按需**（见 _warmup_engine）：进循环前不再一次性打满整条
+        # 引擎链的首页。原实现在这里串行访问 4 个首页（实测约 700ms），而
+        # 绝大多数检索第一个引擎就成功，剩下 3 次纯属白花。
+        # 预热本身仍是硬前提而非优化：同一 IP 上「直接搜」会被百度丢验证码页、
+        # 被搜狗 302 到 /antispider/；先拿 BAIDUID / SUID 等 cookie 才正常。
         for index, spec in enumerate(specs):
             if index > 0 and request.inter_engine_delay_seconds > 0:
                 time.sleep(request.inter_engine_delay_seconds)
             attempt_started = time.monotonic()
+            _warmup_engine(client, spec)
             try:
                 response = client.get(
                     spec.url(engine_text, max_results),

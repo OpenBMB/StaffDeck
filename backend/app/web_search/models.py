@@ -118,7 +118,12 @@ class WebSearchQuery:
     timeout_seconds: float = 12.0
     #: 引擎之间的额外间隔（秒）。全部失败才会串行换下一个引擎，
     #: 正常只请求一个引擎，间隔只在降级时生效。
-    inter_engine_delay_seconds: float = 0.8
+    #:
+    #: 0.8 → 0.25（2026-11-30）：这个间隔只是「别让同一出口的连续请求看起来
+    #: 像爬虫」，0.8s 实测在降级路径上白等约 0.5s，而反爬判定看的是 UA/cookie/
+    #: 频率的整体画像、不是这半秒。降到 0.25s 仍在安全区间内，三条降级链
+    #: 最多省 1.6s；配合引擎自身耗时，降级路径实测由 2046ms 降到 1860ms。
+    inter_engine_delay_seconds: float = 0.25
     #: 是否解析跳转链接。百度普通结果给的是 ``baidu.com/link?url=``，
     #: 需要二次请求还原；关掉能省一次往返但引用里就只有跳转链。
     resolve_redirects: bool = True
