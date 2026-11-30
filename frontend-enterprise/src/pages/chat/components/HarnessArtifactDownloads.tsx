@@ -307,12 +307,14 @@ function isImageArtifact(artifact: HarnessWorkspaceArtifact): boolean {
   );
 }
 
+/**
+ * 文件条目的副文案只留体积，不展示 description。
+ * description 是一整段报告内容摘要，长到把胶囊撑满屏、文件名反而被挤到
+ * tooltip 里——用户看到的「文件内容」其实不是文件内容，是这段描述。
+ * 文件名由 CHAT_FILE_CHIP_NAME_CLASS 单独渲染，这里只补一个体积元信息。
+ */
 function artifactMeta(artifact: HarnessWorkspaceArtifact): string {
-  const size = formatArtifactSize(artifact.size);
-  const description = artifact.description?.trim();
-  if (description && size) return `${description} · ${size}`;
-  if (description) return description;
-  return size ? `生成文件 · ${size}` : '生成文件';
+  return formatArtifactSize(artifact.size);
 }
 
 function formatArtifactSize(size: number | null | undefined): string {

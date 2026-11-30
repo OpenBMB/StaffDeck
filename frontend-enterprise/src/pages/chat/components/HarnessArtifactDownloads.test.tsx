@@ -61,7 +61,9 @@ describe('Harness artifact downloads', () => {
     );
 
     expect(screen.getByText('Q2 财务报告.txt')).toBeTruthy();
-    expect(screen.getByText(/最终交付版 · 2\.0 KB$/)).toBeTruthy();
+    // 生成文件条目只显示文件名 + 体积，不把 description（报告内容摘要）铺出来。
+    expect(screen.getByText('2.0 KB')).toBeTruthy();
+    expect(screen.queryByText(/最终交付版/)).toBeNull();
     await user.click(screen.getByRole('button', { name: /Q2 财务报告\.txt$/ }));
 
     await waitFor(() => {

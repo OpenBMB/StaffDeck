@@ -450,6 +450,32 @@ def test_drop_discovery_capabilities_removes_both_available_and_catalog() -> Non
     assert drop_discovery_capabilities(manifest) is False  # 幂等
 
 
+def test_run_skill_script_stays_callable_after_discovery_trim() -> None:
+    """裁掉 capability_describe 后 run_skill_script 必须仍可直接调用。
+
+    线上回归：单技能画像裁掉发现工具，但 run_skill_script 原本只在 catalog
+    里、要靠 describe 激活；技能正文的脚本示例又让模型直接调它，结果必然是
+    TOOL_NOT_AVAILABLE。它和 exec_command 同属脚本执行内核，必须首轮展开。
+    """
+    from app.core.capability.discovery import project_capability_manifest
+    from app.core.plan.slash import drop_discovery_capabilities
+
+    projected = project_capability_manifest(
+        _manifest(
+            _skill_descriptor(),
+            _descriptor("run_skill_script", "file"),
+            _descriptor("capability_search", "internal"),
+            _descriptor("capability_describe", "internal"),
+        )
+    )
+    assert "run_skill_script" in {item.name for item in projected.available}
+
+    drop_discovery_capabilities(projected)
+    names = {item.name for item in projected.available}
+    assert "run_skill_script" in names
+    assert "capability_describe" not in names
+
+
 def test_retrieval_capability_gap_detects_directive_without_capability() -> None:
     """技能要求联网检索但员工无能力 → 返回明确提示。"""
     from app.core.plan.slash import retrieval_capability_gap

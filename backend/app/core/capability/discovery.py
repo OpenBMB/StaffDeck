@@ -24,6 +24,10 @@ ALWAYS_EXPANDED_CAPABILITIES = {
     "list_published_deliverables",
     "read_published_deliverable",
     "exec_command",
+    # 与 exec_command 同属脚本执行内核，必须首轮展开。单技能画像会裁掉
+    # capability_describe；若它留在 catalog 里就再也无法被激活，而技能正文
+    # 给的脚本示例又要求模型调用它 —— 结果必然是 TOOL_NOT_AVAILABLE。
+    "run_skill_script",
     "read_file",
     "extract_document_text",
     "write_file",
