@@ -138,6 +138,8 @@
   "大密钥": "Full-access key",
   "请现在复制，关闭后无法再次查看": "Copy it now. It cannot be viewed again after closing.",
   "仅显示一次": "Shown once",
+  "复制消息": "Copy message",
+  "复制失败，请手动复制": "Copy failed. Please copy manually",
   "已创建密钥": "Created keys",
   "仅显示前缀、权限和使用状态。": "Only the prefix, permissions, and usage status are shown.",
   "已禁用": "Disabled",

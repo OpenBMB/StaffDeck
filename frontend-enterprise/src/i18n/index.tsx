@@ -298,3 +298,20 @@ export function useI18n(): I18nContextValue {
   if (!context) throw new Error('useI18n must be used inside I18nProvider');
   return context;
 }
+
+/**
+ * `t()` for components that are also mounted outside the app shell (isolated
+ * unit tests, embedded surfaces): returns the same translator as `useI18n`
+ * when a provider is present, and the Chinese source text otherwise.
+ *
+ * 不能直接用 `useI18n()` —— 没有 Provider 时它会抛错，而消息气泡这类组件
+ * 在单测里常被单独渲染；文案本身走同一份 en.json 词库，不会漏翻译。
+ */
+export function useOptionalI18n(): Pick<I18nContextValue, 't'> {
+  const context = useContext(I18nContext);
+  const t = useCallback<I18nContextValue['t']>(
+    (source, values = {}) => (context ? context.t(source, values) : interpolate(source, values)),
+    [context],
+  );
+  return useMemo(() => ({ t }), [t]);
+}

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FormEvent } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api } from '@/api/client';
+import { notify } from '@/components/ui/app-toast';
 import { I18nProvider } from '@/i18n';
 import type { AgentProfileRead, ChatMessage, ChatSlashCommand } from '@/types';
 
@@ -879,5 +881,338 @@ describe('MessageBubble · 场景回执渲染成卡片而不是纯文字', () =>
     expect(screen.getByText(/房间号/)).toBeTruthy();
     // ③ 卡片上方那句话也还在 —— 共存，不是二选一
     expect(screen.getByText('已经帮你提交了：')).toBeTruthy();
+  });
+});
+
+/**
+ * 用户消息快捷复制：复制「所见即所得」的正文，不复制 `/skill xxx` 命令前缀。
+ * jsdom 没有 Clipboard API，按 clipboard.test.ts 的写法自己 mock。
+ */
+describe('MessageBubble 用户消息复制按钮', () => {
+  const originalClipboard = navigator.clipboard;
+  const originalExecCommand = document.execCommand;
+
+  function setClipboard(value: Clipboard | undefined) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+  }
+
+  function setExecCommand(value: typeof document.execCommand | undefined) {
+    Object.defineProperty(document, 'execCommand', { configurable: true, value });
+  }
+
+  beforeEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    setClipboard(originalClipboard);
+    setExecCommand(originalExecCommand);
+    vi.restoreAllMocks();
+  });
+
+  function renderUserMessage(
+    content: string,
+    metadata: ChatMessage['metadata'] = undefined,
+    slashCommands: ChatSlashCommand[] = [],
+    onSubmit?: (event: FormEvent<HTMLFormElement>) => void,
+  ) {
+    const item: ChatMessage = {
+      id: 'message-copy',
+      role: 'user',
+      content,
+      metadata,
+      created_at: '2026-11-28T00:00:00Z',
+    };
+    const messageRender: MessageRender = {
+      traceTurnId: 'turn-copy',
+      summary: null,
+      details: [],
+      expanded: false,
+      showInlineTrace: false,
+      visibleContent: content,
+      citations: [],
+      scheduledDraft: null,
+      scheduledTaskPrompt: false,
+      attachments: [],
+      harnessArtifacts: [],
+      statusOnly: false,
+    };
+    const chat = {
+      slashCommands,
+      toggleTrace: vi.fn(),
+      rateMessage: vi.fn(),
+      setActiveCitation: vi.fn(),
+      confirmScheduledTask: vi.fn(),
+      dismissScheduledTaskDraft: vi.fn(),
+      removeQueuedTurn: vi.fn(),
+      tenantId: 'tenant_demo',
+      activeConversationId: 'session-copy',
+    } as unknown as UseChatSession;
+    const bubble = <MessageBubble chat={chat} item={item} render={messageRender} />;
+    return render(onSubmit ? <form onSubmit={onSubmit}>{bubble}</form> : bubble);
+  }
+
+  it('复制正文且不触发表单提交', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText } as unknown as Clipboard);
+    setExecCommand(vi.fn(() => false));
+    const onSubmit = vi.fn((event: FormEvent<HTMLFormElement>) => event.preventDefault());
+
+    renderUserMessage('帮我订一张去上海的票', undefined, [], onSubmit);
+    const button = screen.getByRole('button', { name: '复制消息' });
+    // 绝对定位 + 气泡右侧预留 padding：按钮不会挤进正文流导致文案折行。
+    expect(button.className).toContain('absolute');
+    expect(button.closest('[class*="e5e4e0"]')?.className).toContain('pr-[38px]');
+
+    fireEvent.click(button);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('帮我订一张去上海的票'));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('带 skill 时复制请求文本，不带 /skill 命令前缀', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText } as unknown as Clipboard);
+    setExecCommand(vi.fn(() => false));
+
+    renderUserMessage('/skill weather 北京天气如何', undefined, [weatherCommand]);
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('北京天气如何'));
+    expect(writeText).not.toHaveBeenCalledWith('/skill weather 北京天气如何');
+  });
+
+  it('排队中的消息和空消息不显示复制按钮', () => {
+    renderUserMessage('还没发出去', { queued: true });
+    expect(screen.queryByRole('button', { name: '复制消息' })).toBeNull();
+
+    cleanup();
+    renderUserMessage('');
+    expect(screen.queryByRole('button', { name: '复制消息' })).toBeNull();
+  });
+
+  it('复制失败时给出兜底提示', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    setClipboard({ writeText } as unknown as Clipboard);
+    setExecCommand(vi.fn(() => false));
+    const errorSpy = vi.spyOn(notify, 'error');
+    const successSpy = vi.spyOn(notify, 'success');
+
+    renderUserMessage('复制这段文字');
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('复制失败，请手动复制'));
+    expect(successSpy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * QA 独立验证（严过关）：不复用实现者的 helper 与断言，按验收标准 1-7
+ * 逐条补边界与错误路径。尤其关注：无 Provider / en Provider 两条 i18n 路径、
+ * 成功提示、事件不冒泡不重发、人工回复与 statusOnly、空白正文。
+ */
+describe('QA · 用户消息复制按钮边界验证', () => {
+  const originalClipboard = navigator.clipboard;
+  const originalExecCommand = document.execCommand;
+
+  function setClipboard(value: Clipboard | undefined) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+  }
+
+  function setExecCommand(value: typeof document.execCommand | undefined) {
+    Object.defineProperty(document, 'execCommand', { configurable: true, value });
+  }
+
+  beforeEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) } as unknown as Clipboard);
+    setExecCommand(vi.fn(() => false));
+  });
+
+  afterEach(() => {
+    cleanup();
+    setClipboard(originalClipboard);
+    setExecCommand(originalExecCommand);
+    vi.restoreAllMocks();
+  });
+
+  type Scenario = {
+    content?: string;
+    visibleContent?: string;
+    role?: ChatMessage['role'];
+    metadata?: ChatMessage['metadata'];
+    statusOnly?: boolean;
+    slashCommands?: ChatSlashCommand[];
+    locale?: 'zh-CN' | 'en-US';
+    withForm?: boolean;
+  };
+
+  function renderBubble(options: Scenario = {}) {
+    const {
+      content = 'QA 验证正文',
+      visibleContent = content,
+      role = 'user',
+      metadata,
+      statusOnly = false,
+      slashCommands = [],
+      locale,
+      withForm = false,
+    } = options;
+    const item: ChatMessage = {
+      id: 'qa-message',
+      role,
+      content,
+      metadata,
+      created_at: '2026-11-28T00:00:00Z',
+    };
+    const messageRender: MessageRender = {
+      traceTurnId: 'qa-turn',
+      summary: null,
+      details: [],
+      expanded: false,
+      showInlineTrace: false,
+      visibleContent,
+      citations: [],
+      scheduledDraft: null,
+      scheduledTaskPrompt: false,
+      attachments: [],
+      harnessArtifacts: [],
+      statusOnly,
+    };
+    const sendQuickText = vi.fn();
+    const onSubmit = vi.fn((event: FormEvent<HTMLFormElement>) => event.preventDefault());
+    const onAncestorClick = vi.fn();
+    const chat = {
+      slashCommands,
+      sendQuickText,
+      toggleTrace: vi.fn(),
+      rateMessage: vi.fn(),
+      setActiveCitation: vi.fn(),
+      confirmScheduledTask: vi.fn(),
+      dismissScheduledTaskDraft: vi.fn(),
+      removeQueuedTurn: vi.fn(),
+      tenantId: 'tenant_demo',
+      activeConversationId: 'session-qa',
+    } as unknown as UseChatSession;
+    const bubble = (
+      <div onClick={onAncestorClick}>
+        <MessageBubble chat={chat} item={item} render={messageRender} />
+      </div>
+    );
+    const tree = withForm ? <form onSubmit={onSubmit}>{bubble}</form> : bubble;
+    if (locale) window.localStorage.setItem('staffdeck_locale', locale);
+
+    render(locale ? <I18nProvider>{tree}</I18nProvider> : tree);
+    return { chat, sendQuickText, onSubmit, onAncestorClick };
+  }
+
+  // 中英两种 aria-label 都能命中，避免测试本身绑死某一种语言。
+  function copyButton() {
+    return screen.queryByRole('button', { name: /复制消息|Copy message/ });
+  }
+
+  it('成功复制：只写一次剪贴板、提示一次「已复制」、不提示失败', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText } as unknown as Clipboard);
+    const successSpy = vi.spyOn(notify, 'success');
+    const errorSpy = vi.spyOn(notify, 'error');
+
+    renderBubble({ content: '成功路径正文' });
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenCalledWith('成功路径正文');
+    expect(successSpy).toHaveBeenCalledTimes(1);
+    expect(successSpy).toHaveBeenCalledWith('已复制');
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('点击复制：不提交表单、不重发消息、不冒泡到祖先 onClick', async () => {
+    const { sendQuickText, onSubmit, onAncestorClick } = renderBubble({
+      content: '别重发',
+      withForm: true,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(onAncestorClick).not.toHaveBeenCalled());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(sendQuickText).not.toHaveBeenCalled();
+  });
+
+  it('按钮是 type=button 且无 Provider 时 aria-label/title 均为中文源文案', () => {
+    renderBubble();
+
+    const button = screen.getByRole('button', { name: '复制消息' });
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.getAttribute('title')).toBe('复制消息');
+  });
+
+  it('英文语境下 aria-label/title 以及失败提示都走 t() 译文', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    setClipboard({ writeText } as unknown as Clipboard);
+    const errorSpy = vi.spyOn(notify, 'error');
+
+    renderBubble({ content: 'English copy', locale: 'en-US' });
+    const button = screen.getByRole('button', { name: 'Copy message' });
+    expect(button.getAttribute('title')).toBe('Copy message');
+
+    fireEvent.click(button);
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('Copy failed. Please copy manually'));
+  });
+
+  it('人工回复、statusOnly 消息、助手消息都不显示复制按钮', () => {
+    renderBubble({ content: '人工回复正文', metadata: { human_reply: true } });
+    expect(copyButton()).toBeNull();
+
+    cleanup();
+    renderBubble({ content: '仅状态提示', statusOnly: true });
+    expect(copyButton()).toBeNull();
+
+    cleanup();
+    renderBubble({ content: '助手答案', role: 'assistant' });
+    expect(copyButton()).toBeNull();
+  });
+
+  it('排队消息不显示复制按钮，但保留原有删除按钮', () => {
+    renderBubble({ content: '还没发出去', metadata: { queued: true } });
+
+    expect(copyButton()).toBeNull();
+    expect(screen.getByRole('button', { name: '删除排队消息' })).toBeTruthy();
+  });
+
+  it('空正文不显示复制按钮', () => {
+    renderBubble({ content: '' });
+    expect(copyButton()).toBeNull();
+  });
+
+  it('纯空白正文不显示复制按钮', () => {
+    renderBubble({ content: '   \n\t  ' });
+    expect(copyButton()).toBeNull();
+  });
+
+  it('带 skill 但请求文本为空时不显示复制按钮', () => {
+    renderBubble({ content: '/skill weather', slashCommands: [weatherCommand] });
+    expect(copyButton()).toBeNull();
+  });
+
+  it('带 skill 时复制 trim 后的请求文本，不复制命令前缀', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText } as unknown as Clipboard);
+
+    renderBubble({ content: '/skill weather   北京天气如何  ', slashCommands: [weatherCommand] });
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('北京天气如何'));
+  });
+
+  it('剪贴板 API 与 execCommand 都不可用时仍有 notify.error 兜底', async () => {
+    setClipboard(undefined);
+    setExecCommand(undefined);
+    const errorSpy = vi.spyOn(notify, 'error');
+
+    renderBubble({ content: '无剪贴板环境' });
+    fireEvent.click(screen.getByRole('button', { name: '复制消息' }));
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('复制失败，请手动复制'));
   });
 });

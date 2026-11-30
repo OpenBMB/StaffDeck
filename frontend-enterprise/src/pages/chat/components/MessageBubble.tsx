@@ -5,6 +5,9 @@ import { notify } from '@/components/ui/app-toast';
 import { api } from '@/api/client';
 import StaffdeckIcon from '@/components/StaffdeckIcon';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { copyTextToClipboard } from '@/lib/clipboard';
+import { useOptionalI18n } from '@/i18n';
+import { Copy } from 'lucide-react';
 import IconThumbUp from '@/assets/icons/thumb-up.svg?react';
 import IconThumbDown from '@/assets/icons/thumb-down.svg?react';
 import { employeeDisplayName } from '@/employee';
@@ -55,6 +58,8 @@ import {
   CHAT_QUEUED_BUBBLE_CLASS,
   CHAT_QUEUED_DELETE_BTN_CLASS,
   CHAT_QUEUED_MESSAGE_ITEM_CLASS,
+  CHAT_USER_COPY_BTN_CLASS,
+  CHAT_USER_COPY_BUBBLE_CLASS,
   CHAT_STREAM_CURSOR_CLASS,
   CHAT_SUGGESTED_ACTIONS_CLASS,
   CHAT_SUGGESTED_ACTION_BTN_CLASS,
@@ -512,6 +517,8 @@ export default function MessageBubble({
     dismissScheduledTaskDraft,
     removeQueuedTurn,
   } = chat;
+  // 消息气泡在单测 / 嵌入页里可能没有 I18nProvider；可选版本不会因此抛错。
+  const { t } = useOptionalI18n();
   const {
     traceTurnId,
     summary,
@@ -544,6 +551,29 @@ export default function MessageBubble({
   const sentSlashCommand = item.role === 'user'
     ? slashCommandMessage(visibleContent, chat.slashCommands)
     : null;
+  /**
+   * 复制钮复制的是「用户看到的正文」：带 skill 时取去掉 `/skill xxx` 前缀的
+   * requestText，普通消息取 visibleContent。排队消息还没发出去，人工回复走
+   * 员工一侧的 early-return 分支，两者都不给复制入口。
+   */
+  const copyableUserText = item.role === 'user' && !queuedMessage && !isHumanReply && !statusOnly
+    ? (sentSlashCommand ? sentSlashCommand.requestText : visibleContent)
+    : '';
+  // 纯空白（' \n\t '）和空串等价：都不该给复制入口。trim 只用于判定，
+  // 真正复制时仍传原文（visibleContent / requestText），不改用户所见内容。
+  const hasCopyableUserText = Boolean(copyableUserText?.trim());
+
+  async function copyUserMessage() {
+    if (!hasCopyableUserText) return;
+    try {
+      await copyTextToClipboard(copyableUserText);
+      notify.success(t('已复制'));
+    } catch {
+      // 剪贴板 API 与 execCommand 都失败时不能静默：给用户一条可操作的提示。
+      notify.error(t('复制失败，请手动复制'));
+    }
+  }
+
   const groupAssistantMessage = item.role === 'assistant' && Boolean(chat.currentSession?.team_id);
   /**
    * 所有助手消息都带头像（demo 的 a-avatar）：员工是对话的主体，读者要一眼看出
@@ -812,6 +842,7 @@ export default function MessageBubble({
             className={cn(
               chatBubbleClass(item.role, item.isError, statusOnly || Boolean(item.isError)),
               queuedMessage && CHAT_QUEUED_BUBBLE_CLASS,
+              hasCopyableUserText && CHAT_USER_COPY_BUBBLE_CLASS,
             )}
           >
           {queuedMessage && (
@@ -823,6 +854,24 @@ export default function MessageBubble({
               onClick={() => removeQueuedTurn(item.turnId || '')}
             >
               <StaffdeckIcon name="trash" size={14} />
+            </button>
+          )}
+          {/* 绝对定位在右上角，不进正文流：右侧 padding 由
+              CHAT_USER_COPY_BUBBLE_CLASS 预留，长文案仍按原来的宽度折行。
+              type="button" + preventDefault 保证不会触发表单提交或消息重发。 */}
+          {hasCopyableUserText && (
+            <button
+              type="button"
+              className={CHAT_USER_COPY_BTN_CLASS}
+              aria-label={t('复制消息')}
+              title={t('复制消息')}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                void copyUserMessage();
+              }}
+            >
+              <Copy size={13} aria-hidden="true" />
             </button>
           )}
           {/* ── 挂载位 A：气泡头部 ───────────────────────────────────────
