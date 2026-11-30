@@ -126,6 +126,84 @@ def detect_block(html: str) -> str:
     return ""
 
 
+# --------------------------------------------------------------------------
+# 查询相关性：判断「引擎是否真的理解了这个查询」
+#
+# 现场故障（2026-11 实测）：Bing 对**长中文专名 + 附加词**会整句退化成
+# 单字检索，但仍返回满 10 条结果 ——
+#
+#   单用途商业预付卡管理办法 储值卡  →  前 6 条是「单（汉语文字）_百度百科」
+#                                       「单 dān、shàn、chán - 汉典」「单姓_百度百科」
+#
+# 这不是我们的传参问题：加引号、加 mkt、去空格、去 setlang 全部无效
+# （见 tests/test_web_search.py 的回归断言）；而同一查询在 baidu_news /
+# so360 上返回的是商务部令原文。所以问题不在「检索词怎么写」，而在
+# **编排层只看条数不看相关性就收工**，把跑题结果当成了充分召回。
+# --------------------------------------------------------------------------
+
+#: 判定相关性时忽略的字符：问句虚词、代词、量词、语气词。
+#: 它们在任何文本里都高频出现，计入覆盖率会让跑题结果虚高。
+_RELEVANCE_STOP_CHARS = frozenset(
+    "的了是在有和与或及等吗呢啊呀吧么什如何怎哪些可否为对把被将会就还也都而且这那多少几个一下"
+    "请问帮我查搜看告诉想知道以及所以因此但是因为如果虽然关于对于通过进行相关什么怎么样"
+)
+
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+
+#: 相关性阈值（字符覆盖率）。
+#: 实测区分度：Bing 单字退化时是 0.10~0.33，正常召回时是 0.67~1.00，
+#: 0.5 正好落在两簇之间的空档里。
+MIN_RELEVANCE = 0.5
+
+
+def query_core_chars(query: str) -> set[str]:
+    """取查询里的「实义汉字」集合，用于后续覆盖率计算。
+
+    刻意按**汉字而非词**切：中文没有分词器可用，而 ``jieba`` 这类库引入
+    依赖只为判相关性不划算；单字集合配覆盖率阈值，实测已经能把
+    「引擎把 query 退化成首字」和「引擎正常理解」清晰分开。
+    """
+
+    return {char for char in _CJK_CHAR_RE.findall(query or "") if char not in _RELEVANCE_STOP_CHARS}
+
+
+def relevance_score(query: str, texts: list[str]) -> float | None:
+    """单条查询与一批结果文本的最大字符覆盖率。
+
+    返回 ``None`` 表示**无法判定**（查询里没有实义汉字，例如纯英文或纯符号
+    查询），调用方应当按「相关」处理 —— 判不了就不要误杀。
+
+    取「最大值」而不是「平均值」：只要有一条结果确实命中了核心词，就足以
+    证明引擎理解了这个查询，其余条目跑题属于正常噪声，不该拉低判定。
+    """
+
+    target = query_core_chars(query)
+    if not target:
+        return None
+    best = 0.0
+    for text in texts:
+        if not text:
+            continue
+        matched = target & set(_CJK_CHAR_RE.findall(text))
+        if not matched:
+            continue
+        ratio = len(matched) / len(target)
+        if ratio > best:
+            best = ratio
+            if best >= 1.0:
+                break
+    return round(best, 4)
+
+
+def is_relevant(query: str, texts: list[str]) -> bool | None:
+    """``relevance_score`` 的布尔版本；``None`` 同样表示无法判定。"""
+
+    score = relevance_score(query, texts)
+    if score is None:
+        return None
+    return score >= MIN_RELEVANCE
+
+
 def clean_text(value: str, *, limit: int = 0) -> str:
     """清洗一段 HTML 文本：去 JSON 碎片、压空白、去零宽字符。"""
 

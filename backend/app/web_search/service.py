@@ -23,11 +23,13 @@ import httpx
 
 from app.web_search.engines import EngineSpec, get_engines
 from app.web_search.fetch import (
+    MIN_RELEVANCE,
     clean_text,
     detect_block,
     is_channel_url,
     is_noise_title,
     make_client,
+    relevance_score,
     resolve_redirect,
     site_of,
 )
@@ -37,6 +39,7 @@ from app.web_search.models import (
     WEB_SEARCH_EMPTY_QUERY,
     WEB_SEARCH_HTTP_ERROR,
     WEB_SEARCH_NETWORK_ERROR,
+    WEB_SEARCH_OFFTOPIC,
     WEB_SEARCH_PARSE_EMPTY,
     WebSearchError,
     WebSearchHit,
@@ -51,6 +54,10 @@ MIN_SUFFICIENT_HITS = 3
 
 #: 摘要下限：短于它的条目说明只抓到了标题行，正文区选择器失配。
 MIN_SNIPPET_CHARS = 24
+
+#: 参与相关性判定的条目数。只看前几条即可：引擎若理解了查询，头部结果
+#: 必然命中核心词；反过来，头部全跑题时后面的条目也救不回来。
+RELEVANCE_SAMPLE_SIZE = 5
 
 
 def _dedupe_key(url: str) -> str:
@@ -284,6 +291,38 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
             if request.resolve_redirects:
                 _fill_redirects(client, hits, limit=min(len(hits), max_results))
 
+            # 相关性判定：条数够不代表召回有效。
+            #
+            # 现场故障：Bing 对长中文专名会整句退化成单字检索 ——
+            # 「单用途商业预付卡管理办法 储值卡」返回 10 条「单（汉语文字）
+            # _百度百科」「汉典」，条数满额、内容全跑题。旧逻辑只看条数，
+            # 于是 break 收工，永远不会降级到同一条查询能给出商务部令原文的
+            # baidu_news / so360。
+            #
+            # 跑题结果**直接丢弃**而不是留在 merged 里：模型拿到「百度百科
+            # 单字的五种读音」只会据此编造法规结论，比召回不足更危险。
+            # ``None``（查询无实义汉字，判不了）按相关处理，避免误杀纯英文查询。
+            score = relevance_score(
+                text,
+                [f"{item.title} {item.snippet}" for item in hits[:RELEVANCE_SAMPLE_SIZE]],
+            )
+            if score is not None and score < MIN_RELEVANCE:
+                attempts.append(
+                    {
+                        "engine": spec.name,
+                        "ok": False,
+                        "error_code": WEB_SEARCH_OFFTOPIC,
+                        "error": (
+                            f"结果与检索词无关（字符覆盖率 {score:.2f} < {MIN_RELEVANCE}），"
+                            "疑似引擎把查询退化成单字检索"
+                        ),
+                        "hit_count": len(hits),
+                        "relevance": score,
+                        "elapsed_ms": int((time.monotonic() - attempt_started) * 1000),
+                    }
+                )
+                continue
+
             # 跨引擎去重：后面引擎补充的结果不能重复前面的。
             known = {_dedupe_key(item.url) for item in merged}
             fresh = [item for item in hits if _dedupe_key(item.url) not in known]
@@ -298,6 +337,7 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
                     "error_code": "",
                     "error": "",
                     "hit_count": len(fresh),
+                    "relevance": score,
                     "elapsed_ms": int((time.monotonic() - attempt_started) * 1000),
                 }
             )
@@ -312,6 +352,16 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
                 WEB_SEARCH_BLOCKED,
                 "检索请求被搜索引擎反爬拦截，请稍后重试或更换网络出口。",
                 retryable=True,
+                details={"attempts": attempts},
+            )
+        # 所有引擎都返回了结果、但全部被判跑题：这是**检索词本身**的问题，
+        # 不是网络或反爬问题，如实告知才能让模型停止换词重试。
+        offtopic = [item for item in attempts if item.get("error_code") == WEB_SEARCH_OFFTOPIC]
+        if offtopic and len(offtopic) == len(attempts):
+            raise WebSearchError(
+                WEB_SEARCH_OFFTOPIC,
+                "各引擎返回的结果均与检索词无关，检索词可能过于宽泛或含非常规专名。",
+                retryable=False,
                 details={"attempts": attempts},
             )
         raise WebSearchError(

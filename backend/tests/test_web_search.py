@@ -18,11 +18,13 @@ import pytest
 
 from app.web_search.engines import get_engines
 from app.web_search.fetch import (
+    MIN_RELEVANCE,
     clean_text,
     detect_block,
     is_channel_url,
     is_noise_title,
     normalize_url,
+    relevance_score,
     resolve_redirect,
     site_of,
     unwrap_redirect,
@@ -31,6 +33,7 @@ from app.web_search.models import (
     WEB_SEARCH_ALL_ENGINES_FAILED,
     WEB_SEARCH_BLOCKED,
     WEB_SEARCH_EMPTY_QUERY,
+    WEB_SEARCH_OFFTOPIC,
     WebSearchError,
     WebSearchQuery,
 )
@@ -333,7 +336,9 @@ def test_payload_aligns_with_knowledge_search_shape(patch_client) -> None:
             "cn.bing.com/search": _FakeResponse(
                 _bing_html(
                     [
-                        (f"结果标题{i}", f"https://example.com/{i}", f"摘要{i}", "")
+                        # 标题必须与检索词有交集：编排层现在会判相关性，
+                        # 用「结果标题0」这类占位符会被正确判成跑题。
+                        (f"打印机怎么用教程{i}", f"https://example.com/{i}", f"摘要{i}", "")
                         for i in range(4)
                     ]
                 )
@@ -354,7 +359,7 @@ def test_payload_aligns_with_knowledge_search_shape(patch_client) -> None:
 
 def test_sufficient_threshold_boundary(patch_client) -> None:
     rows = [
-        (f"标题内容{i}", f"https://example.com/{i}", "摘要内容够长可以支撑作答", "")
+        (f"打印机怎么用教程{i}", f"https://example.com/{i}", "摘要内容够长可以支撑作答", "")
         for i in range(MIN_SUFFICIENT_HITS)
     ]
     patch_client({"cn.bing.com/search": _FakeResponse(_bing_html(rows))})
@@ -382,7 +387,7 @@ def test_rewritten_query_reaches_engine_url(patch_client) -> None:
     """
 
     client = patch_client(
-        {"cn.bing.com/search": _FakeResponse(_bing_html([("标题内容", "https://e.com/a", "摘要内容够长", "")]))}
+        {"cn.bing.com/search": _FakeResponse(_bing_html([("今日要闻汇总", "https://e.com/a", "摘要内容够长", "")]))}
     )
     result = search_web("今天的新闻有哪些", engines=["bing"], max_results=1, inter_engine_delay_seconds=0)
 
@@ -404,7 +409,7 @@ def test_topic_query_sent_verbatim(patch_client) -> None:
     """带主题词的 query 原样发出：补日期会把 query 切碎成单字条目。"""
 
     client = patch_client(
-        {"cn.bing.com/search": _FakeResponse(_bing_html([("标题内容", "https://e.com/a", "摘要内容够长", "")]))}
+        {"cn.bing.com/search": _FakeResponse(_bing_html([("新能源汽车补贴政策解读", "https://e.com/a", "摘要内容够长", "")]))}
     )
     result = search_web("新能源汽车补贴政策", engines=["bing"], max_results=1, inter_engine_delay_seconds=0)
 
@@ -417,8 +422,130 @@ def test_topic_query_sent_verbatim(patch_client) -> None:
 
 def test_search_web_accepts_query_object(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _FakeClient(
-        {"cn.bing.com/search": _FakeResponse(_bing_html([("标题内容", "https://e.com/a", "摘要", "")]))}
+        {"cn.bing.com/search": _FakeResponse(_bing_html([("打印机怎么用教程", "https://e.com/a", "摘要", "")]))}
     )
     monkeypatch.setattr("app.web_search.service.make_client", lambda timeout_seconds: client)
     result = search_web(WebSearchQuery(query="打印机怎么用", engines=["bing"], max_results=1))
     assert result.count == 1
+
+
+# ---------------------------------------------------------------------------
+# 相关性判定：Bing 把长中文专名退化成单字检索
+#
+# 现场故障（2026-11）：`单用途商业预付卡管理办法 储值卡` 经 Bing 返回的前
+# 六条是「单（汉语文字）_百度百科」「单 dān、shàn、chán - 汉典」「单姓_百度
+# 百科」。条数是满的（10 条），旧编排层只看条数就 break，于是永远不会降级
+# 到同一条查询能给出商务部令原文的 baidu_news / so360。
+#
+# 这些断言把「条数够 ≠ 召回有效」钉死。
+# ---------------------------------------------------------------------------
+
+
+def _single_char_bing_html() -> str:
+    """复刻 Bing 单字退化的真实返回形状。"""
+
+    return _bing_html(
+        [
+            ("单（汉语文字）_百度百科", "https://baike.baidu.com/item/dan/1", "单，汉语文字，多音字。", ""),
+            ("单 dān、shàn、chán - 汉典", "https://www.zdic.net/hans/dan", "单的释义与读音。", ""),
+            ("单姓_百度百科", "https://baike.baidu.com/item/danxing/2", "单姓，中国姓氏之一。", ""),
+            ("单（dān、shàn、chán）- 单的意思与解释", "https://www.guoxuedashi.net/dan", "汉学解释。", ""),
+        ]
+    )
+
+
+def test_relevance_score_separates_degraded_from_normal() -> None:
+    """退化结果的字符覆盖率远低于正常结果，阈值 0.5 落在空档里。"""
+
+    query = "单用途商业预付卡管理办法 储值卡"
+    degraded = [
+        "单（汉语文字）_百度百科 单，汉语文字，多音字。",
+        "单 dān、shàn、chán - 汉典 单的释义与读音。",
+    ]
+    normal = ["单用途商业预付卡管理办法（试行）_中华人民共和国商务部 商务部令2012年第9号"]
+
+    assert relevance_score(query, degraded) < MIN_RELEVANCE
+    assert relevance_score(query, normal) >= MIN_RELEVANCE
+
+
+def test_relevance_score_returns_none_without_cjk() -> None:
+    """没有实义汉字时判不了，必须返回 None 让调用方按「相关」处理。"""
+
+    assert relevance_score("", ["任意内容"]) is None
+    assert relevance_score("python list", ["python list tutorial"]) is None
+
+
+def test_offtopic_result_falls_back_to_next_engine(patch_client) -> None:
+    """Bing 跑题时必须降级，而不是拿满额条数收工。
+
+    这条断言直接对应线上故障：把跑题结果当成功，模型就会照「单字的五种
+    读音」编造法规结论。
+    """
+
+    patch_client(
+        {
+            "cn.bing.com/search": _FakeResponse(_single_char_bing_html()),
+            "baidu.com/s": _FakeResponse(
+                '<div class="c-container" mu="https://www.mofcom.gov.cn/a">'
+                '<h3><a href="https://www.mofcom.gov.cn/a">单用途商业预付卡管理办法（试行）_商务部</a></h3>'
+                '<span class="c-color-text">为规范单用途商业预付卡管理，保护当事人合法权益。</span></div>'
+                '<div class="c-container" mu="https://www.mofcom.gov.cn/b">'
+                '<h3><a href="https://www.mofcom.gov.cn/b">关于《单用途商业预付卡管理办法》的解读</a></h3>'
+                '<span class="c-color-text">商务部对单用途商业预付卡管理办法作出解读。</span></div>'
+                '<div class="c-container" mu="https://www.mofcom.gov.cn/c">'
+                '<h3><a href="https://www.mofcom.gov.cn/c">单用途商业预付卡管理办法 全文</a></h3>'
+                '<span class="c-color-text">单用途商业预付卡管理办法全文如下。</span></div>'
+            ),
+        }
+    )
+    result = search_web(
+        "单用途商业预付卡管理办法 储值卡",
+        engines=["bing", "baidu_news", "so360", "sogou"],
+        max_results=5,
+        inter_engine_delay_seconds=0,
+    )
+
+    # 结果必须来自降级后的引擎，不能是 Bing 的单字条目
+    assert result.hits, "降级后应有结果"
+    assert {hit.engine for hit in result.hits} == {"baidu_news"}
+    assert all("汉典" not in hit.title and "百度百科" not in hit.title for hit in result.hits)
+    # attempts 里要留下「Bing 被判跑题」的证据，便于线上排查
+    bing_attempt = next(item for item in result.attempts if item["engine"] == "bing")
+    assert bing_attempt["ok"] is False
+    assert bing_attempt["error_code"] == WEB_SEARCH_OFFTOPIC
+    assert bing_attempt["relevance"] < MIN_RELEVANCE
+
+
+def _single_char_so360_html() -> str:
+    """360 形状的同一类退化结果（选择器是 ``li.res-list``）。"""
+
+    rows = [
+        ("单（汉语文字）_百度百科", "https://baike.baidu.com/item/dan/1", "单，汉语文字，多音字。"),
+        ("单 dān、shàn、chán - 汉典", "https://www.zdic.net/hans/dan", "单的释义与读音。"),
+        ("单姓_百度百科", "https://baike.baidu.com/item/danxing/2", "单姓，中国姓氏之一。"),
+    ]
+    blocks = "".join(
+        f'<li class="res-list"><h3 class="res-title"><a href="{href}">{title}</a></h3>'
+        f'<p class="res-desc">{snippet}</p></li>'
+        for title, href, snippet in rows
+    )
+    return f"<html><body><ul>{blocks}</ul></body></html>"
+
+
+def test_all_engines_offtopic_raises_offtopic_error(patch_client) -> None:
+    """全部引擎都跑题时抛 OFFTopic，且标记不可重试 —— 换词重试没有意义。"""
+
+    patch_client(
+        {
+            "cn.bing.com/search": _FakeResponse(_single_char_bing_html()),
+            "so.com/s": _FakeResponse(_single_char_so360_html()),
+        }
+    )
+    with pytest.raises(WebSearchError) as excinfo:
+        search_web(
+            "单用途商业预付卡管理办法 储值卡",
+            engines=["bing", "so360"],
+            inter_engine_delay_seconds=0,
+        )
+    assert excinfo.value.code == WEB_SEARCH_OFFTOPIC
+    assert excinfo.value.retryable is False

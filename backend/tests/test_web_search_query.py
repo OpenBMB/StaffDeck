@@ -98,6 +98,32 @@ def test_question_shell_stripped(raw: str, expected: str) -> None:
     assert note == "trimmed"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("查下单用途商业预付卡管理办法", "单用途商业预付卡管理办法"),
+        ("帮我查下单用途商业预付卡管理办法", "单用途商业预付卡管理办法"),
+        ("帮忙查下新能源汽车补贴政策", "新能源汽车补贴政策"),
+        ("查下 单用途商业预付卡管理办法", "单用途商业预付卡管理办法"),
+        # 长前缀必须先于短前缀匹配，否则只剩「查下」残渣
+        ("帮我查一下单用途商业预付卡管理办法", "单用途商业预付卡管理办法"),
+    ],
+)
+def test_chaxia_prefix_fully_stripped(raw: str, expected: str) -> None:
+    """「查下」必须整段剥掉，不能只剥「查」或「帮我」留下一截。
+
+    现场故障：``查下单用途商业预付卡管理办法`` 剥壳后剩下
+    ``查下单用途商业预付卡管理办法``（「查下」没在词表里），送给 Bing 后
+    整句退化成「查（汉语文字）_百度百科」「查姓_百度百科」——检索彻底失效。
+    """
+
+    query, note = build_search_query(raw)
+
+    assert query == expected
+    assert "查下" not in query
+    assert note == "trimmed"
+
+
 def test_already_clean_query_kept_verbatim() -> None:
     query, note = build_search_query("打印机怎么用")
 

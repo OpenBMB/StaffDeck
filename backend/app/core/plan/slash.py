@@ -5,6 +5,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel
 
+from app.config import get_settings
 from app.core.capability.discovery import model_descriptor
 from app.core.base.request_compiler import (
     CapabilityDescriptor,
@@ -226,10 +227,16 @@ def retrieval_capability_gap(
     *,
     web_search_enabled: bool = False,
 ) -> str | None:
-    """技能要求检索、但该员工没有可用检索能力时返回给模型的明确提示。
+    """技能要求检索、但该员工当前拿不到检索能力时返回给模型的明确提示。
 
     ``None`` 表示无需提示：技能不要求检索，或员工确实绑了知识库/联网能力。
+
+    必须区分两种「没有联网」：**本轮开关没开**（用户点一下就能解决）与
+    **部署层禁用/员工未配置**（用户无论如何都解决不了）。旧文案一律写成
+    「未配置联网能力」，把前者也说成后者——用户会以为员工压根没有联网能力，
+    而实际上开关就在输入框上。两种情况的应对动作完全不同，不能混为一谈。
     """
+
     if not _RETRIEVAL_DIRECTIVE_RE.search(skill_markdown or ""):
         return None
     has_retrieval = web_search_enabled or any(
@@ -239,13 +246,38 @@ def retrieval_capability_gap(
     )
     if has_retrieval:
         return None
+    if _web_search_switchable():
+        # 能力其实存在，只是本轮没打开。提示里必须写明「如何开启」，
+        # 否则模型会照旧输出「未配置联网能力」，用户找不到出路。
+        return (
+            "【能力边界提示】该技能要求联网或知识库检索，但本轮对话未开启「互联网检索」"
+            "（输入框工具栏上的开关，当前为关闭状态），也未被授予知识库。"
+            "请勿调用 capability_search、knowledge_search 或 web_search，"
+            "也不要反复换词寻找检索工具。请只依据技能包内 references 示例与自身知识"
+            "完成核查，并在法条/数字处明确标注「需人工复核」，禁止编造条款号或原文摘录。"
+            "回答结尾必须用一句话提示用户：如需逐字核验法规原文，"
+            "请打开输入框的「互联网检索」开关后重新提问。"
+        )
     return (
-        "【能力边界提示】该技能说明要求联网或知识库检索，但当前数字员工未配置"
-        "任何知识库、联网检索或外部查询能力；请勿调用 capability_search、"
-        "knowledge_search 或 web_search，也不要反复换词寻找检索工具。"
+        "【能力边界提示】该技能说明要求联网或知识库检索，但当前部署已禁用互联网检索，"
+        "该数字员工也未配置知识库；请勿调用 capability_search、knowledge_search "
+        "或 web_search，也不要反复换词寻找检索工具。"
         "请只依据技能包内 references 示例与自身知识完成核查，"
         "并在法条/数字处明确标注「需人工复核」，禁止编造条款号或原文摘录。"
     )
+
+
+def _web_search_switchable() -> bool:
+    """互联网检索是否「用户可自行开启」（部署总闸未被关掉）。
+
+    与 ``capability.manifest._web_search_enabled`` 同源判定，避免两处口径漂移：
+    总闸关闭时向用户提示「去点开关」是误导，因为那个开关怎么点都不会生效。
+    """
+
+    try:
+        return bool(get_settings().web_search_default_enabled)
+    except Exception:  # noqa: BLE001 - 配置读取失败按「不可开启」保守处理
+        return False
 
 
 def single_general_skill_profile(manifest: CapabilityManifest) -> CapabilityDescriptor | None:

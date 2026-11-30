@@ -477,15 +477,37 @@ def test_run_skill_script_stays_callable_after_discovery_trim() -> None:
 
 
 def test_retrieval_capability_gap_detects_directive_without_capability() -> None:
-    """技能要求联网检索但员工无能力 → 返回明确提示。"""
+    """技能要求联网检索但本轮没开开关 → 提示里必须给出「怎么开」。"""
     from app.core.plan.slash import retrieval_capability_gap
 
     markdown = "步骤4：必须用联网检索实际查证，严禁凭记忆写出条款号。"
     notice = retrieval_capability_gap(markdown, _manifest(_skill_descriptor()))
     assert notice is not None
-    assert "未配置" in notice
     assert "请勿调用" in notice
     assert "需人工复核" in notice
+    # 关键：能力是存在的，只是本轮没开。提示必须指向「打开开关」这条出路，
+    # 而不是笼统说「未配置联网能力」——后者会让用户以为员工没这个能力。
+    assert "未开启" in notice
+    assert "互联网检索" in notice
+    assert "开关" in notice
+    assert "未配置" not in notice
+
+
+def test_retrieval_capability_gap_reports_deployment_disabled(
+    monkeypatch: Any,
+) -> None:
+    """部署总闸关闭时不能提示「去点开关」——那个开关怎么点都不会生效。"""
+    from app.config import get_settings
+    from app.core.plan.slash import retrieval_capability_gap
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "web_search_default_enabled", False)
+    notice = retrieval_capability_gap(
+        "必须用联网检索实际查证法规。", _manifest(_skill_descriptor())
+    )
+    assert notice is not None
+    assert "部署已禁用" in notice
+    assert "开关" not in notice
 
 
 def test_retrieval_capability_gap_silent_when_capability_or_web_search_present() -> None:
