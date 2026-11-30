@@ -68,6 +68,9 @@ def prune_unused_native_products(destination: Path, arch: str) -> None:
     ):
         for path in dependencies.glob(pattern):
             shutil.rmtree(path)
+    office_cli = dependencies / ".bin/dsoffice"
+    if office_cli.is_symlink() and not office_cli.exists():
+        office_cli.unlink()
     node_arch, _ = NODE_ARCHIVES[arch]
     pty_prebuilds = dependencies / "node-pty/prebuilds"
     for path in pty_prebuilds.glob("darwin-*"):
