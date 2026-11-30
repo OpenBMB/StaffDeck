@@ -3464,11 +3464,17 @@ def test_harness_agent_enforces_tool_allowlist_and_keeps_an_isolated_transcript(
         "iteration",
         "remaining_actions",
         "knowledge_search_budget",
+        "web_search_budget",
     }
     assert payloads[0]["knowledge_search_budget"] == {
         "maximum_successful_calls": 2,
         "successful_calls": 0,
         "remaining_successful_calls": 2,
+    }
+    assert payloads[0]["web_search_budget"] == {
+        "maximum_successful_calls": 4,
+        "successful_calls": 0,
+        "remaining_successful_calls": 4,
     }
     assert payloads[0]["harness_transcript"] == []
     second_transcript = payloads[1]["harness_transcript"]
@@ -5845,3 +5851,88 @@ def test_capability_intro_direct_answer_injects_summary(monkeypatch) -> None:
     assert payload["capability_summary"] == "- [技能] leave_skill：处理请假申请"
     assert "能力介绍" in payload["execution_directive"]
     assert payload["employee_identity"] == "你是 IT 服务台员工小福。"
+
+
+def test_harness_agent_limits_web_searches_per_task(monkeypatch) -> None:
+    """互联网检索有每任务上限，超出的调用不再真正执行。
+
+    现场故障（2026-11-30）：一次法规核查里 `web_search` 被连续调用 16 次，把
+    `agent_loop_max_actions` 耗尽，最后只能回一句「未检索到可逐字引用的原文」。
+    单次 `web_search` 内部已跨引擎降级，反复换词只会在原地打转。
+    """
+    from app.core.engine.step_defs import MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+
+    limit = MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+    # 故意多要 1 次：第 limit+1 次必须被拦下，且不能真的打到检索函数。
+    actions = iter(
+        [
+            {
+                "action": "tool",
+                "tool_name": "web_search",
+                "arguments": {"query": f"单用途商业预付卡管理办法 第{n}版"},
+            }
+            for n in range(limit + 1)
+        ]
+        + [
+            {
+                "action": "finish",
+                "status": "completed",
+                "reply_fragment": "未检索到可逐字引用的原文。",
+                "task_summary": "检索预算用尽，如实说明。",
+            }
+        ]
+    )
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig):
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, _payload: dict[str, object]
+        ) -> dict[str, object]:
+            return next(actions)
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+
+    executed: list[str] = []
+
+    def invoke_tool(_name: str, arguments: dict[str, object]) -> dict[str, object]:
+        executed.append(str(arguments["query"]))
+        return {
+            "success": True,
+            "data": {"query": str(arguments["query"]), "results": []},
+        }
+
+    result = HarnessTaskAgent().run(
+        TaskRequirement(
+            task_frame_id="task-web-search-budget",
+            kind="conversation",
+            goal="核查储值卡业务风险",
+            capability_manifest=CapabilityManifest(
+                available=[
+                    CapabilityDescriptor(
+                        capability_id="web.search",
+                        name="web_search",
+                        kind="tool",
+                    )
+                ]
+            ),
+        ),
+        _model_config(),
+        invoke_tool,
+        max_actions=limit + 3,
+    )
+
+    # 真正执行的次数不超过上限：被拦下的那次不应该打到 invoke_tool。
+    assert len(executed) == limit
+    # 第 limit+1 次调用在能力结果里留下明确的预算耗尽错误。
+    budget_errors = [
+        item
+        for item in result.capability_results
+        if isinstance(item.get("error"), dict)
+        and item["error"].get("code") == "WEB_SEARCH_BUDGET_EXHAUSTED"
+    ]
+    assert len(budget_errors) == 1
+    assert budget_errors[0]["success"] is False
+    # 拦截后模型仍能正常收尾，不会卡在死循环里。
+    assert result.status == "completed"

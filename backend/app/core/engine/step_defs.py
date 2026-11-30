@@ -16,6 +16,15 @@ from app import paths
 
 PROMPT_PATH = paths.resource_dir() / "app" / "llm" / "prompts" / "harness_agent_prompt.md"
 MAX_SUCCESSFUL_KNOWLEDGE_SEARCHES_PER_TASK = 2
+# 互联网检索的每任务上限。
+#
+# 现场故障（2026-11-30）：一次法规核查里 `web_search` 被连续调用 16 次，把
+# `agent_loop_max_actions` 的预算耗尽，最后只能回一句「未检索到可逐字引用的原文」。
+# 单次 `web_search` 内部已经会跨 bing → baidu_news → so360 → sogou 逐级降级、
+# 并按 `site` 字段做相关性判定，**再调一次同义查询的边际收益极低**；模型反复
+# 换词只是在原地打转。给一个比知识检索宽松（需要覆盖多个法规名）但远低于
+# 动作预算的上限，把「换词重试」变成一次明确的失败反馈。
+MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK = 4
 # 模型可见 tool result 的字符预算。知识检索走内联（精简载荷，预算内分级降档），
 # 超出预算的部分由模型按 chunk_id 用 read_knowledge_chunk 取原文（I1）。
 _CAPABILITY_RESULT_TRANSCRIPT_MAX_CHARS = 12_000

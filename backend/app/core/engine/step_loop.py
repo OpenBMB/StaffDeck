@@ -35,6 +35,7 @@ from app.session.slot_policy import strip_router_generated_message_slots
 from app.core.engine.step_defs import (
     LIGHTWEIGHT_DIRECTIVE,
     MAX_SUCCESSFUL_KNOWLEDGE_SEARCHES_PER_TASK,
+    MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK,
     MODEL_UNAVAILABLE_FAILURE_CODE,
     PROMPT_PATH,
     TraceSink,
@@ -54,6 +55,7 @@ from app.core.engine.step_defs import TraceSink, CancellationCheck  # noqa: F401
 from app.core.engine.step_support import (  # noqa: F401  (re-export)
     COMMAND_DENIED_CORRECTION_GUIDANCE,
     UNAVAILABLE_TOOL_CORRECTION_GUIDANCE,
+    WEB_SEARCH_BUDGET_CORRECTION_GUIDANCE,
     _requirement_step_id,
     _dict_items,
     _activate_described_capabilities,
@@ -137,6 +139,10 @@ class HarnessTaskAgent:
             if same_step
             else 0
         )
+        # 互联网检索次数：与知识检索同款预算机制，但上限更宽（要覆盖多个法规名）。
+        # 不恢复成「跨轮继承」：换一轮用户提问后外部信息可能已经变了，
+        # 沿用旧计数会误锁新的一轮（与 non_retryable_action_signatures 同理）。
+        web_searches = 0
         # 产物只挂「本轮真正新产生」的（2026-09-16 修复）：不再从 checkpoint
         # 恢复历史产物——同一 task frame 续轮时，上一轮的产物会被原样复挂到
         # 每条新助手消息的「生成文件」区（典型现场：扫描合同问答里那条空的
@@ -305,6 +311,16 @@ class HarnessTaskAgent:
                         0,
                         MAX_SUCCESSFUL_KNOWLEDGE_SEARCHES_PER_TASK
                         - successful_knowledge_searches,
+                    ),
+                },
+                # 互联网检索同样把余量摊给模型看：只在被拦下时才告知，
+                # 模型会以为「换个词就能过」，于是靠试错耗尽动作预算。
+                "web_search_budget": {
+                    "maximum_successful_calls": MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK,
+                    "successful_calls": web_searches,
+                    "remaining_successful_calls": max(
+                        0,
+                        MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK - web_searches,
                     ),
                 },
             }
@@ -627,6 +643,26 @@ class HarnessTaskAgent:
                 continue
 
             if (
+                tool_name == "web_search"
+                and web_searches >= MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK
+            ):
+                # 现场故障（2026-11-30）：一次法规核查里 web_search 被调了 16 次，
+                # 把动作预算耗尽、最终没能产出报告。单次调用内部已跨四个引擎降级，
+                # 反复换词的边际收益接近 0，必须停止而不是继续烧预算。
+                result = {
+                    "success": False,
+                    "error": {
+                        "code": "WEB_SEARCH_BUDGET_EXHAUSTED",
+                        "message": (
+                            f"当前任务已执行 {MAX_SUCCESSFUL_WEB_SEARCHES_PER_TASK} 次互联网检索。"
+                            "单次检索内部已跨多个引擎降级，继续改写同义查询不会得到更好的结果。"
+                            "请基于已有检索结果作答；若仍缺原文，如实说明「未检索到可引用的原文」，"
+                            "不要继续检索，也不要用摘要或记忆补全法条。"
+                        ),
+                        "retryable": False,
+                    },
+                }
+            elif (
                 tool_name == "knowledge_search"
                 and successful_knowledge_searches
                 >= MAX_SUCCESSFUL_KNOWLEDGE_SEARCHES_PER_TASK
@@ -704,12 +740,17 @@ class HarnessTaskAgent:
                 "COMMAND_DENIED",
                 "TOOL_NOT_AVAILABLE",
                 "NON_RETRYABLE_ACTION_REPEATED",
+                "WEB_SEARCH_BUDGET_EXHAUSTED",
             }:
                 guidance = (
                     COMMAND_DENIED_CORRECTION_GUIDANCE
                     if error_code == "COMMAND_DENIED"
                     else UNAVAILABLE_TOOL_CORRECTION_GUIDANCE
                 )
+                if error_code == "WEB_SEARCH_BUDGET_EXHAUSTED":
+                    # 检索预算耗尽与「工具不存在」是两类问题：前者要继续作答，
+                    # 后者要换工具。套错模板会把模型推去做别的事。
+                    guidance = WEB_SEARCH_BUDGET_CORRECTION_GUIDANCE
                 if guidance not in requirement.requirements:
                     requirement.requirements.append(guidance)
             bounded_result = _bounded_capability_result(tool_name, result)
@@ -759,6 +800,13 @@ class HarnessTaskAgent:
                 satisfied_required_knowledge_ids.update(
                     requested_knowledge_ids or requirement.required_knowledge_base_ids
                 )
+            # 互联网检索按「真的执行过一次」计数：被预算拦下的那次不算，
+            # 否则模型每被拦一次就把上限往前推一格，永远拦不住。
+            if tool_name == "web_search" and not (
+                isinstance(result.get("error"), dict)
+                and result["error"].get("code") == "WEB_SEARCH_BUDGET_EXHAUSTED"
+            ):
+                web_searches += 1
             if (
                 tool_name == "knowledge_search"
                 and bool(result.get("success"))

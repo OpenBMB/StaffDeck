@@ -136,6 +136,15 @@ COMMAND_DENIED_CORRECTION_GUIDANCE = (
 )
 
 
+WEB_SEARCH_BUDGET_CORRECTION_GUIDANCE = (
+    "本任务的互联网检索预算已用尽：**停止检索**，不要再次调用 web_search，"
+    "也不要改写同义查询 —— 单次检索内部已跨多个引擎降级，换词不会带来新结果。"
+    "请立刻基于已经获得的检索结果与资料作答；"
+    "若关键信息仍缺原文，就如实说明「未检索到可逐字引用的原文」并交付当前能确认的部分，"
+    "**禁止**用摘要、记忆或常识补全条款原文。"
+)
+
+
 def _action_signature(tool_name: str, arguments: dict[str, Any]) -> str:
     return json.dumps(
         {"tool_name": tool_name, "arguments": arguments},
