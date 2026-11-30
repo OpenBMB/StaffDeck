@@ -476,6 +476,8 @@ def _web_search_descriptor() -> CapabilityDescriptor:
             "knowledge_search 的企业知识库为准，联网结果不可作为内部依据。"
             "若知识库已能回答，优先用知识库；两者都调用时，回答里要分开标注"
             "「企业内部知识」与「互联网来源」。"
+            "每条结果都带 site（来源域名）字段：需要权威来源时，按 site 自行筛选，"
+            "不要假定检索结果已按来源过滤。"
         ),
         input_schema={
             "type": "object",
@@ -483,7 +485,11 @@ def _web_search_descriptor() -> CapabilityDescriptor:
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "检索词。用关键实体与限定词，不要整句提问。",
+                    "description": (
+                        "检索词。用关键实体与限定词，不要整句提问。"
+                        "检索结果会混入聚合站与自媒体，需要权威来源时请按返回的 "
+                        "site 字段筛选，必要时用「站点名 / 主办机构 + 关键词」重搜。"
+                    ),
                 },
                 "max_results": {
                     "type": "integer",

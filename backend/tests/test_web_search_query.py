@@ -141,3 +141,30 @@ def test_long_query_truncated() -> None:
     query, _ = build_search_query("打印机" * 40)
 
     assert len(query) <= 60
+
+def test_web_search_descriptor_points_at_site_field_not_site_operator() -> None:
+    """能力描述必须引导模型**按结果里的 site 字段筛选**，不能教它用 ``site:``。
+
+    现场记录（2026-11-30 实测，本机三个引擎）：
+
+    - Bing 中国站：请求 URL 编码正确、搜索框回显也正确，但结果仍混进
+      ``baike.baidu.com``；用不存在的 ``site:no-such-domain-xyz.gov.cn`` 同样返回
+      正常结果 —— 该引擎直接忽略站点限定。
+    - baidu_news / so360：带 ``site:`` 时一律返回空。
+    - sogou：被反爬拦截。
+
+    也就是说 ``site:`` 在本平台**不生效**。技能包要求「去 xx 站点检索」时，唯一
+    可行的路径是让模型自己看每条结果的 ``site`` 字段做筛选。描述里若写
+    ``site:`` 用法，等于教它一个不存在的语法，检索照样跑偏。
+    """
+
+    from app.core.capability.manifest import _web_search_descriptor
+
+    descriptor = _web_search_descriptor()
+    query_hint = descriptor.input_schema["properties"]["query"]["description"]
+
+    assert "site" in descriptor.description
+    assert "site" in query_hint
+    # 绝不能出现「在 query 里写 site:」这种错误引导
+    assert "site:" not in descriptor.description
+    assert "site:" not in query_hint
