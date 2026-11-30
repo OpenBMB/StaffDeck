@@ -181,7 +181,7 @@ cp -R packaging/sandbox_runtime "$APP/Contents/Resources/sandbox"
 python3 packaging/smoke_sandbox_bundle.py "$APP/Contents/Resources/sandbox"
 
 echo "==> [4c/5] 附带 Computer Use 运行时"
-python3 packaging/stage_computer_use.py "$APP/Contents/Resources/computer-use" --arch "$ARCH"
+backend/.venv/bin/python packaging/stage_computer_use.py "$APP/Contents/Resources/computer-use" --arch "$ARCH"
 
 echo "==> [5/5] 签名 + 打 dmg"
 verify_bundle_arch "$APP"
