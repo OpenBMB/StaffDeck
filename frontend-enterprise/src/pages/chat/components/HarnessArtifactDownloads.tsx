@@ -259,10 +259,10 @@ function ArtifactImagePreview({
       )}
       <figcaption className={CHAT_ARTIFACT_IMAGE_FOOTER_CLASS}>
         <span className="grid min-w-0 gap-[3px]">
-          <span className={`${CHAT_FILE_CHIP_NAME_CLASS} text-[12px] leading-none`} data-i18n-ignore>
+          <span className={`${CHAT_FILE_CHIP_NAME_CLASS} text-[12px] leading-[16px]`} data-i18n-ignore>
             {filename}
           </span>
-          <span className="truncate text-[11px] leading-none text-[#9a9a9f]">
+          <span className="truncate text-[11px] leading-[14px] text-[#9a9a9f]">
             {artifactMeta(artifact)}
           </span>
         </span>

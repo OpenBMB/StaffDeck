@@ -324,24 +324,26 @@ export const CHAT_ATTACHMENT_TILE_ERROR_CLASS = 'border-[#f0b4b4] bg-[#fdf4f4] t
 /** 文件胶囊：外壳只管圆角与描边，内容全在 body 里，动作位单独一颗圆钮。
  *  min-w-0 必须给：文件名单行 nowrap 后 min-content 就是整串文件名，
  *  没有它胶囊会撑破气泡内边距（窄屏尤其明显）。 */
+/** 文字用 leading-[16px] 而不是 leading-none：文件名带 truncate（overflow:hidden），
+ *  12px 行高会把中文字形的上缘裁掉。下面把 padding 从 6px 收到 4px，胶囊总高仍是 24px。 */
 export const CHAT_FILE_CHIP_CLASS =
-  'inline-flex min-w-0 max-w-full items-center gap-[2px] rounded-full border border-[rgba(24,24,26,0.10)] bg-white text-[12px] leading-none text-[#18181a]';
+  'inline-flex min-w-0 max-w-full items-center gap-[2px] rounded-full border border-[rgba(24,24,26,0.10)] bg-white text-[12px] leading-[16px] text-[#18181a]';
 export const CHAT_FILE_CHIP_ERROR_CLASS = 'border-[#f0b4b4] bg-[#fdf4f4] text-[#a81b1b]';
 export const CHAT_FILE_CHIP_BODY_CLASS =
-  'inline-flex min-w-0 items-center gap-[6px] rounded-full py-[6px] pl-[10px] pr-[10px] text-left';
+  'inline-flex min-w-0 items-center gap-[6px] rounded-full py-[4px] pl-[10px] pr-[10px] text-left';
 /** 带动作位时右侧只留 4px，动作按钮自己带 mr-3px，正好与胶囊圆端同心。 */
 export const CHAT_FILE_CHIP_BODY_WITH_ACTION_CLASS = 'pr-[4px]';
 export const CHAT_FILE_CHIP_ICON_CLASS = 'inline-flex shrink-0 text-[#6d6d72]';
 export const CHAT_FILE_CHIP_NAME_CLASS = 'min-w-0 max-w-[220px] truncate';
 export const CHAT_FILE_CHIP_META_CLASS =
-  'shrink-0 text-[#9a9a9f] [font-variant-numeric:tabular-nums]';
+  'shrink-0 leading-[16px] text-[#9a9a9f] [font-variant-numeric:tabular-nums]';
 /** 20px 圆形动作位：下载走品牌青绿，移除走红；禁用时不做 hover 反馈。 */
 export const CHAT_FILE_CHIP_ACTION_CLASS =
   'mr-[3px] inline-grid size-[20px] shrink-0 place-items-center rounded-full border-0 bg-transparent p-0 text-[#6d6d72] transition-colors hover:bg-[#f0efec] hover:text-[#0f766e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] disabled:cursor-wait disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-[#6d6d72]';
 export const CHAT_FILE_CHIP_ACTION_REMOVE_CLASS = 'hover:bg-[#fdecec] hover:text-[#d11a1a]';
 /** 整颗胶囊就是下载按钮时：body 的 padding 让给右侧那枚 20px 圆钮。 */
 export const CHAT_FILE_CHIP_BUTTON_CLASS =
-  'group cursor-pointer py-[6px] pl-[10px] pr-[6px] transition-colors hover:border-[rgba(24,24,26,0.18)] hover:bg-[#f6f7fa] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] disabled:cursor-wait disabled:opacity-60 disabled:hover:bg-white';
+  'group cursor-pointer py-[4px] pl-[10px] pr-[6px] transition-colors hover:border-[rgba(24,24,26,0.18)] hover:bg-[#f6f7fa] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] disabled:cursor-wait disabled:opacity-60 disabled:hover:bg-white';
 /** 胶囊内右侧的 20px 圆形图标位：hover 时浮出青绿圆底，就是 tuff 的那枚 action。 */
 export const CHAT_FILE_CHIP_GLYPH_CLASS =
   'ml-[2px] inline-grid size-[20px] shrink-0 place-items-center rounded-full text-[#9a9a9f] transition-colors group-hover:bg-[rgba(15,118,110,0.10)] group-hover:text-[#0f766e]';
@@ -352,7 +354,7 @@ export const CHAT_FILE_CHIP_GLYPH_CLASS =
 export const CHAT_ARTIFACTS_CLASS =
   'mt-[12px] grid min-w-0 max-w-full gap-[8px] border-t border-[#f0efec] pt-[10px]';
 export const CHAT_ARTIFACT_HEADING_CLASS =
-  'inline-flex items-center gap-[6px] text-[12px] font-semibold text-[#6d6d72]';
+  'inline-flex items-center gap-[6px] text-[12px] font-semibold leading-[16px] text-[#6d6d72]';
 export const CHAT_ARTIFACT_LIST_CLASS = 'flex min-w-0 max-w-[560px] flex-wrap items-start gap-[8px]';
 /** 图片产物仍给大图（生成图表要看内容），但外壳、footer、下载钮都换成同一套 chip/瓷砖语汇。 */
 export const CHAT_ARTIFACT_IMAGE_CARD_CLASS =
