@@ -388,6 +388,16 @@ class _CapabilityInfoMixin:
         query = str(arguments.get("query") or "").strip()
         if not query:
             return _failure("INVALID_ARGUMENTS", "web_search query 不能为空。")
+        # 站点限定：空/缺省表示不限站点。归一化在检索层做（那里还要用它
+        # 过滤结果），这里只做类型校验 —— 传了非字符串说明模型把参数写歪了，
+        # 直接告诉它，比默默当成「不限站点」更省一轮。
+        raw_site = arguments.get("site")
+        if raw_site is None:
+            site = ""
+        elif isinstance(raw_site, str):
+            site = raw_site.strip()
+        else:
+            return _failure("INVALID_ARGUMENTS", "site 必须是字符串域名，例如 \"gov.cn\"。")
         raw_max = arguments.get("max_results")
         settings = get_settings()
         default_max = max(1, min(int(settings.web_search_max_results), 20))
@@ -402,6 +412,7 @@ class _CapabilityInfoMixin:
                 WebSearchQuery(
                     query=query,
                     max_results=max_results,
+                    site=site,
                     engines=settings.web_search_engine_list,
                     timeout_seconds=settings.web_search_timeout_seconds,
                     resolve_redirects=settings.web_search_resolve_redirects,
@@ -414,6 +425,7 @@ class _CapabilityInfoMixin:
                 "web_search_failed",
                 {
                     "query": query,
+                    "site": site,
                     "error_code": exc.code,
                     "retryable": exc.retryable,
                     "attempts": exc.details.get("attempts") or [],
@@ -435,6 +447,10 @@ class _CapabilityInfoMixin:
                 "search_query": result.search_query,
                 "query_rewrite": result.query_rewrite,
                 "engine": result.engine,
+                # 站点限定是否真的生效：site 为空说明没限定；site_filtered>0
+                # 说明引擎无视了 site: 语法、是靠本地域名筛兜住的。
+                "site": result.site,
+                "site_filtered": result.site_filtered,
                 "result_count": result.count,
                 "sufficient": result.sufficient,
                 "elapsed_ms": result.elapsed_ms,

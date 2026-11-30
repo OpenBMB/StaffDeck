@@ -58,6 +58,12 @@ WEB_SEARCH_ALL_ENGINES_FAILED = "WEB_SEARCH_ALL_ENGINES_FAILED"
 #: 词典检索）。与 ``PARSE_EMPTY`` 区分开 —— 它不是「没抓到」，而是
 #: 「抓到了但跑题」，降级到下一个引擎往往是有效的。
 WEB_SEARCH_OFFTOPIC = "WEB_SEARCH_OFFTOPIC"
+#: 目标站点限定格式不合法（调用方传了带路径/端口的值，或根本不是域名）。
+#: 与「检索失败」分开：这是**参数错误**，换词重搜解决不了。
+WEB_SEARCH_INVALID_SITE = "WEB_SEARCH_INVALID_SITE"
+#: 某个引擎返回了结果、但没有一条落在目标站点内（典型：引擎无视 site: 语法）。
+#: 归到 attempts 里而不是顶层错误 —— 还有别的引擎可能支持限定。
+WEB_SEARCH_SITE_NOT_MATCHED = "WEB_SEARCH_SITE_NOT_MATCHED"
 
 
 @dataclass(slots=True)
@@ -100,6 +106,15 @@ class WebSearchQuery:
     max_results: int = 8
     #: 只使用指定引擎（按名字），用于诊断；默认按配置顺序全部尝试。
     engines: list[str] | None = None
+    #: 检索目标站点限定（裸域名或域名后缀，如 ``gov.cn`` / ``flk.npc.gov.cn``）。
+    #: 空串表示不限站点、走默认的公开互联网检索。
+    #:
+    #: 语义是**结果侧过滤**，不是把 ``site:`` 拼进检索词：
+    #: 实测 bing 完全无视 ``site:`` 语法（加了与没加返回同样 8 条），
+    #: 只有 baidu_news 会真正生效。所以这里既把限定拼进送达引擎的词
+    #: （对支持的引擎有帮助），也在合并结果时按域名自己再筛一遍
+    #: （对所有引擎都成立）。
+    site: str = ""
     timeout_seconds: float = 12.0
     #: 引擎之间的额外间隔（秒）。全部失败才会串行换下一个引擎，
     #: 正常只请求一个引擎，间隔只在降级时生效。
@@ -125,6 +140,12 @@ class WebSearchResult:
     #: 尝试过的引擎及其结果（成功/失败原因），用于诊断与 trace。
     attempts: list[dict[str, Any]] = field(default_factory=list)
     elapsed_ms: int = 0
+    #: 本次生效的目标站点限定（空串表示未限定）。原样回显给调用方与模型，
+    #: 让「我要求只查 gov.cn」和「实际查到了什么」可以在同一份结果里对上账。
+    site: str = ""
+    #: 被站点限定过滤掉的条数。大于 0 说明引擎无视了 ``site:`` 语法、
+    #: 是本地按域名兜的底 —— 这个数字是排查「过滤到底生效了没」的直接证据。
+    site_filtered: int = 0
     #: 是否属于「召回不足以支撑作答」——由 ``is_sufficient`` 判定，
     #: 调用方据此决定是否如实告知用户而不是硬答。
     sufficient: bool = True
@@ -156,6 +177,11 @@ class WebSearchResult:
             "search_query": self.search_query or self.query,
             "query_rewrite": self.query_rewrite,
             "engine": self.engine,
+            # 站点限定与过滤计数：模型据此判断「结果是限定在目标站点内的」
+            # 还是「引擎无视了限定、本地兜底筛出来的」，避免它以为限定无效
+            # 就反复重搜。
+            "site": self.site,
+            "site_filtered": self.site_filtered,
             "result_count": len(chunks),
             "sufficient": self.sufficient,
             "insufficient_reason": self.insufficient_reason,

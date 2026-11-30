@@ -478,6 +478,8 @@ def _web_search_descriptor() -> CapabilityDescriptor:
             "「企业内部知识」与「互联网来源」。"
             "每条结果都带 site（来源域名）字段：需要权威来源时，按 site 自行筛选，"
             "不要假定检索结果已按来源过滤。"
+            "**需要指定站点时用 site 参数**（如 site=\"gov.cn\"）："
+            "把域名写进 query 里会被部分引擎当普通关键词，通常是无效的。"
         ),
         input_schema={
             "type": "object",
@@ -487,8 +489,20 @@ def _web_search_descriptor() -> CapabilityDescriptor:
                     "minLength": 1,
                     "description": (
                         "检索词。用关键实体与限定词，不要整句提问。"
-                        "检索结果会混入聚合站与自媒体，需要权威来源时请按返回的 "
-                        "site 字段筛选，必要时用「站点名 / 主办机构 + 关键词」重搜。"
+                        "**不要**在这写站点名或站点限定语法，限定目标站点请用 site 参数；"
+                        "写进 query 里只会被引擎当普通关键词匹配。"
+                    ),
+                },
+                "site": {
+                    "type": "string",
+                    "description": (
+                        "可选。把检索结果限定在指定站点/域名内，例如 "
+                        "\"gov.cn\"（全部政务站）、\"mofcom.gov.cn\"（商务部）、"
+                        "\"flk.npc.gov.cn\"（国家法律法规数据库）。"
+                        "留空表示不限站点、检索整个公开互联网。"
+                        "填域名即可，不要带 https:// 或路径。"
+                        "若返回 SITE_NOT_MATCHED，说明该站点内没有结果，"
+                        "应放宽到上级域名（如 mofcom.gov.cn → gov.cn）或不带 site 重试。"
                     ),
                 },
                 "max_results": {

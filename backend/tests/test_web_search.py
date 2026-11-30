@@ -21,8 +21,10 @@ from app.web_search.fetch import (
     MIN_RELEVANCE,
     clean_text,
     detect_block,
+    host_matches_site,
     is_channel_url,
     is_noise_title,
+    normalize_site,
     normalize_url,
     relevance_score,
     resolve_redirect,
@@ -33,7 +35,9 @@ from app.web_search.models import (
     WEB_SEARCH_ALL_ENGINES_FAILED,
     WEB_SEARCH_BLOCKED,
     WEB_SEARCH_EMPTY_QUERY,
+    WEB_SEARCH_INVALID_SITE,
     WEB_SEARCH_OFFTOPIC,
+    WEB_SEARCH_SITE_NOT_MATCHED,
     WebSearchError,
     WebSearchQuery,
 )
@@ -549,3 +553,188 @@ def test_all_engines_offtopic_raises_offtopic_error(patch_client) -> None:
         )
     assert excinfo.value.code == WEB_SEARCH_OFFTOPIC
     assert excinfo.value.retryable is False
+
+# ---------------------------------------------------------------------------
+# 检索目标站点限定（site）
+# ---------------------------------------------------------------------------
+# 现场故障（2026-11-30）：技能的「检索渠道优先级」表写明优先去 gov.cn /
+# mofcom.gov.cn，但 web_search 接口里没有目标站点这个参数，引擎链固定在
+# 部署配置里。模型只能把机构名塞进检索词碰运气，实测反而把结果换成
+# 抖音/微博/公众号，于是「去权威站点查」这句要求成了空话。
+
+
+def test_normalize_site_accepts_domains_and_tolerates_full_urls() -> None:
+    """归一化：裸域名/前导点/www/完整 URL 都能收敛到同一个值。"""
+
+    assert normalize_site("gov.cn") == "gov.cn"
+    assert normalize_site("  GOV.CN  ") == "gov.cn"
+    assert normalize_site(".gov.cn") == "gov.cn"
+    assert normalize_site("www.gov.cn") == "gov.cn"
+    # 调用方手滑贴整条 URL 是最常见的写法，只取 host 而不是报错。
+    assert normalize_site("https://www.gov.cn/zhengce/content/1.htm") == "gov.cn"
+    assert normalize_site("mofcom.gov.cn") == "mofcom.gov.cn"
+    assert normalize_site("") == ""
+    assert normalize_site(None) == ""
+
+
+@pytest.mark.parametrize("bad", ["a b", "gov.cn:8080", "not_a_domain", "http://", "!!"])
+def test_normalize_site_rejects_malformed_values(bad: str) -> None:
+    """格式不合法必须报错。
+
+    静默当成「不限站点」最危险：调用方以为限定生效了、实际查了全网，
+    比直接失败更难发现。
+    """
+
+    with pytest.raises(ValueError):
+        normalize_site(bad)
+
+
+def test_host_matches_site_includes_subdomains() -> None:
+    """``gov.cn`` 必须命中地方子域 —— 法规原文大量挂在 zcom.zj.gov.cn 这类站。"""
+
+    assert host_matches_site("gov.cn", "gov.cn")
+    assert host_matches_site("zcom.zj.gov.cn", "gov.cn")
+    assert host_matches_site("mofcom.gov.cn", "gov.cn")
+    assert host_matches_site("www.gov.cn", "gov.cn")
+    # 反向不能命中：限定具体子站时不能把上级域也算进来。
+    assert not host_matches_site("gov.cn", "mofcom.gov.cn")
+    assert not host_matches_site("sohu.com", "gov.cn")
+    assert not host_matches_site("baike.so.com", "gov.cn")
+    assert not host_matches_site("", "gov.cn")
+    assert not host_matches_site("gov.cn", "")
+
+
+def _gov_and_noise_bing_html() -> str:
+    """Bing 结果页：一半目标站点、一半站外噪声（模拟 site: 被引擎无视）。"""
+
+    return _bing_html(
+        [
+            ("单用途商业预付卡管理办法（试行）_商务部", "https://www.mofcom.gov.cn/a", "为规范单用途商业预付卡管理，保护当事人合法权益。", ""),
+            ("单用途商业预付卡管理办法 全文", "https://zcom.zj.gov.cn/b", "单用途商业预付卡管理办法全文如下。", ""),
+            ("单用途商业预付卡管理办法 解读", "https://www.gov.cn/c", "商务部对单用途商业预付卡管理办法作出解读。", ""),
+            ("预付卡新规来了 - 抖音", "https://www.douyin.com/note/1", "单用途商业预付卡管理办法相关话题。", ""),
+            ("预付卡条例解读 - 微博", "https://weibo.com/1", "单用途商业预付卡管理办法讨论。", ""),
+        ]
+    )
+
+
+def test_site_filter_drops_offsite_results(patch_client) -> None:
+    """引擎无视 site: 时，必须自己按域名兜底筛掉站外结果。
+
+    这条是本次修复的核心：实测 bing 对 ``site:gov.cn`` 完全无视，返回与
+    不加限定一模一样的结果。只靠语法等于把功能押在引擎实现细节上。
+    """
+
+    patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    result = search_web(
+        "单用途商业预付卡管理办法",
+        site="gov.cn",
+        engines=["bing"],
+        max_results=8,
+        inter_engine_delay_seconds=0,
+    )
+
+    assert result.hits, "目标站点内有结果时不应为空"
+    assert all(host_matches_site(hit.site, "gov.cn") for hit in result.hits)
+    assert all("douyin.com" not in hit.url and "weibo.com" not in hit.url for hit in result.hits)
+    # 过滤计数是「限定到底生效没」的直接证据，必须如实回传。
+    assert result.site == "gov.cn"
+    assert result.site_filtered == 2
+
+
+def test_site_is_sent_to_engine_and_echoed_in_payload(patch_client) -> None:
+    """site 既要拼进送达引擎的词，也要在 payload 里回显。"""
+
+    client = patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    result = search_web(
+        "单用途商业预付卡管理办法",
+        site="gov.cn",
+        engines=["bing"],
+        max_results=8,
+        inter_engine_delay_seconds=0,
+    )
+    # 拼进引擎 URL 的检索词要带 site: 限定（对支持的引擎有帮助）
+    assert any("site%3Agov.cn" in url or "site:gov.cn" in url for url in client.requests)
+
+    payload = result.to_payload()
+    assert payload["site"] == "gov.cn"
+    assert payload["site_filtered"] == 2
+    assert payload["search_query"].endswith("site:gov.cn")
+    # 原始 query 不被污染：模型问的是什么、限定是什么，两件事分开记。
+    assert payload["query"] == "单用途商业预付卡管理办法"
+
+
+def test_site_limit_does_not_break_relevance_scoring(patch_client) -> None:
+    """``site:gov.cn`` 里的域名不能参与相关性覆盖率计算。
+
+    相关性是按「结果文本覆盖了多少检索词实义汉字」算的。若把 ``gov.cn``
+    这几个字母算进去，覆盖率会被无故拉低，正常召回被误判成跑题 —— 那就
+    从「限定太严」变成了「干脆搜不到」。
+    """
+
+    patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    result = search_web(
+        "单用途商业预付卡管理办法",
+        site="gov.cn",
+        engines=["bing"],
+        max_results=8,
+        inter_engine_delay_seconds=0,
+    )
+    bing_attempt = next(item for item in result.attempts if item["engine"] == "bing")
+    assert bing_attempt["ok"] is True
+    assert bing_attempt["relevance"] >= MIN_RELEVANCE
+
+
+def test_site_not_matched_raises_actionable_error(patch_client) -> None:
+    """目标站点内一条都没有时，报 SITE_NOT_MATCHED 而不是「所有引擎失败」。
+
+    两者对模型的指令完全不同：前者要说「放宽 site」，后者会诱导它去换
+    检索词 —— 换词不可能解决「这个站没有」的问题。
+    """
+
+    patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    with pytest.raises(WebSearchError) as excinfo:
+        search_web(
+            "单用途商业预付卡管理办法",
+            site="flk.npc.gov.cn",
+            engines=["bing"],
+            max_results=8,
+            inter_engine_delay_seconds=0,
+        )
+    assert excinfo.value.code == WEB_SEARCH_SITE_NOT_MATCHED
+    assert excinfo.value.retryable is False
+    # 文案要直接告诉模型下一步怎么做
+    assert "放宽" in excinfo.value.message
+
+
+def test_invalid_site_raises_before_any_request(patch_client) -> None:
+    """非法 site 在发请求之前就报错，白跑一轮网络没有意义。"""
+
+    client = patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    with pytest.raises(WebSearchError) as excinfo:
+        search_web(
+            "单用途商业预付卡管理办法",
+            site="gov.cn:8080",
+            engines=["bing"],
+            inter_engine_delay_seconds=0,
+        )
+    assert excinfo.value.code == WEB_SEARCH_INVALID_SITE
+    assert client.requests == []
+
+
+def test_site_empty_keeps_unrestricted_behaviour(patch_client) -> None:
+    """不传 site 时行为完全不变：不拼 site:、不过滤、计数为 0。"""
+
+    client = patch_client({"cn.bing.com/search": _FakeResponse(_gov_and_noise_bing_html())})
+    result = search_web(
+        "单用途商业预付卡管理办法",
+        engines=["bing"],
+        max_results=8,
+        inter_engine_delay_seconds=0,
+    )
+    assert result.site == ""
+    assert result.site_filtered == 0
+    assert not any("site" in url.lower() for url in client.requests)
+    assert result.to_payload()["site"] == ""
+    # 不限站点时站外结果应当保留 —— 否则等于凭空加了一层过滤
+    assert any("douyin.com" in hit.url for hit in result.hits)

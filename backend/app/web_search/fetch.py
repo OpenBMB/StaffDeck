@@ -271,6 +271,70 @@ def site_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+# --------------------------------------------------------------------------
+# 检索目标站点（site 限定）
+# --------------------------------------------------------------------------
+# 现场故障（2026-11-30）：技能的「检索渠道优先级」表里写明优先去
+# flk.npc.gov.cn / gov.cn / mofcom.gov.cn，但 ``web_search`` 的接口里
+# **根本没有目标站点这个参数** —— 引擎链固定在部署配置里，模型唯一能做的
+# 就是把机构名塞进检索词碰运气，而实测这么做反而把结果换成抖音/微博/公众号。
+# 技能里那句话于是成了空话：说得出、做不到。
+#
+# 修复分两半：
+#   1. 接口层放开 ``site`` 参数（模型可显式指定目标站点）；
+#   2. 不依赖引擎是否支持 ``site:`` 语法 —— 拿到结果后**自己按域名过滤**。
+# 第 2 条是必要的：2026-11-30 四引擎实测，同一 query「预付卡新规解读」——
+#   - bing：完全忽略限定，加与不加返回一模一样的 8 条（连顺序都一致）；
+#   - baidu_news：真正生效，不带 site 全是 douyin/163/sina，加了全是 *.gov.cn；
+#   - so360：把 site: 当普通关键词，结果从 2 条掉到 1 条且是自家站；
+#   - sogou：本机被反爬拦截，两种写法都拿不到。
+# 只靠语法等于把功能质量押在某一个引擎的实现细节上。
+
+#: 站点限定值允许的形状：域名或域名后缀，可带一个前导点。
+#: 不接受协议头/路径/端口 —— 那些说明调用方塞了整条 URL，应当当错误报出来，
+#: 而不是静默截成域名后「看起来成功了」。
+_SITE_PATTERN = re.compile(r"^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def normalize_site(value: str) -> str:
+    """把调用方给的站点限定归一成裸域名（小写、去 www、去前导点）。
+
+    返回空串表示「没有限定」。非法写法抛 ``ValueError``，由调用方决定
+    是报错还是忽略 —— 静默改成别的站点比报错更危险。
+    """
+
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    # 容忍调用方直接贴一条完整 URL：只取 host 部分，这是最常见的手滑。
+    if "//" in text:
+        text = site_of(text)
+    text = text.strip("/").lstrip(".")
+    if text.startswith("www."):
+        text = text[4:]
+    # 带端口/路径的残留一律拒绝。
+    if not text or "/" in text or ":" in text:
+        raise ValueError(f"检索目标站点格式不合法：{value!r}")
+    if not _SITE_PATTERN.match(text):
+        raise ValueError(f"检索目标站点格式不合法：{value!r}")
+    return text
+
+
+def host_matches_site(host: str, site: str) -> bool:
+    """``host`` 是否落在 ``site`` 域内（含子域）。
+
+    ``gov.cn`` 应当命中 ``zcom.zj.gov.cn`` 这类子域 —— 法规原文大量挂在
+    地方站点的子域下，只做相等比较会把有效结果全过滤掉。
+    """
+
+    if not host or not site:
+        return False
+    host = host.lower().lstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host == site or host.endswith("." + site)
+
+
 def unwrap_redirect(href: str) -> str:
     """从「中转跳转链」里直接取出真实地址。
 

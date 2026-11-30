@@ -26,9 +26,11 @@ from app.web_search.fetch import (
     MIN_RELEVANCE,
     clean_text,
     detect_block,
+    host_matches_site,
     is_channel_url,
     is_noise_title,
     make_client,
+    normalize_site,
     relevance_score,
     resolve_redirect,
     site_of,
@@ -38,9 +40,11 @@ from app.web_search.models import (
     WEB_SEARCH_BLOCKED,
     WEB_SEARCH_EMPTY_QUERY,
     WEB_SEARCH_HTTP_ERROR,
+    WEB_SEARCH_INVALID_SITE,
     WEB_SEARCH_NETWORK_ERROR,
     WEB_SEARCH_OFFTOPIC,
     WEB_SEARCH_PARSE_EMPTY,
+    WEB_SEARCH_SITE_NOT_MATCHED,
     WebSearchError,
     WebSearchHit,
     WebSearchQuery,
@@ -196,16 +200,37 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
     if not text:
         raise WebSearchError(WEB_SEARCH_EMPTY_QUERY, "检索词不能为空。")
 
+    # 目标站点限定：格式不合法直接报错，不静默降级成「不限站点」——
+    # 调用方以为限定生效了、实际查到全网，比直接失败更危险。
+    try:
+        site = normalize_site(request.site)
+    except ValueError as exc:
+        raise WebSearchError(
+            WEB_SEARCH_INVALID_SITE,
+            str(exc),
+            retryable=False,
+        ) from exc
+
     # 口语问句改写成关键词。放在入口而不是各调用点：Harness 的模型自主调用
     # 与知识快路径的代码直调共用这里，改一处两条路径都生效。
     # 改写只影响送给引擎的检索词，``WebSearchResult.query`` 保留原始 query。
     text, query_note = build_search_query(text)
+
+    # 站点限定拼在**改写之后**：问句壳已剥干净，拼进去的 ``site:`` 不会被
+    # 尾巴规则（「吗」「有哪些」）拦腰截断。同时另存一份不带限定的词 ——
+    # 有些引擎会把 ``site:`` 当成普通词一起匹配，导致召回直接归零，降级时
+    # 要用回这一份。
+    engine_text = f"{text} site:{site}" if site else text
+    bare_text = text
 
     max_results = max(1, min(int(request.max_results or 8), 20))
     specs = get_engines(request.engines)
     started = time.monotonic()
     attempts: list[dict[str, Any]] = []
     merged: list[WebSearchHit] = []
+    #: 被站点限定过滤掉的累计条数（跨引擎）。只用于向调用方说明
+    #: 「限定确实生效了、筛掉了多少」，不参与降级决策。
+    site_filtered = 0
 
     with make_client(request.timeout_seconds) as client:
         # 预热一次首页拿 cookie。实测这步是硬前提而非优化：
@@ -228,7 +253,7 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
             attempt_started = time.monotonic()
             try:
                 response = client.get(
-                    spec.url(text, max_results),
+                    spec.url(engine_text, max_results),
                     headers={"Referer": spec.base_url},
                 )
             except httpx.HTTPError as exc:
@@ -291,6 +316,39 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
             if request.resolve_redirects:
                 _fill_redirects(client, hits, limit=min(len(hits), max_results))
 
+            # 站点限定：在相关性判定**之前**按域名筛掉不属于目标站的结果。
+            #
+            # 顺序很关键 —— 相关性分数是按「结果文本覆盖了多少检索词实义汉字」
+            # 算的。若先筛后判，一批全是自家站点的结果很容易拿满分；若把
+            # ``site:gov.cn`` 里的汉字算进去，覆盖率又会被无故拉低、把正常
+            # 召回误判成跑题。所以这里先按域名筛，后面的相关性仍用
+            # ``bare_text``（不含 site:）计算。
+            #
+            # 为什么非筛不可：实测 bing 对 ``site:`` 完全无视（加了与没加
+            # 返回同样的 8 条），只有 baidu_news 真正生效。不自己兜底，
+            # 「限定在 gov.cn」在 bing 这条主链上就是句空话。
+            if site:
+                kept = [item for item in hits if host_matches_site(item.site, site)]
+                site_filtered += len(hits) - len(kept)
+                if not kept:
+                    # 该引擎一条都没落在目标站点内 —— 与「解析为空」区分开，
+                    # 否则模型会以为是站点没有内容，而不是这个引擎不支持限定。
+                    attempts.append(
+                        {
+                            "engine": spec.name,
+                            "ok": False,
+                            "error_code": WEB_SEARCH_SITE_NOT_MATCHED,
+                            "error": (
+                                f"返回的 {len(hits)} 条结果均不在目标站点 {site} 内"
+                                "（该引擎可能忽略了 site: 限定）"
+                            ),
+                            "hit_count": 0,
+                            "elapsed_ms": int((time.monotonic() - attempt_started) * 1000),
+                        }
+                    )
+                    continue
+                hits = kept
+
             # 相关性判定：条数够不代表召回有效。
             #
             # 现场故障：Bing 对长中文专名会整句退化成单字检索 ——
@@ -302,8 +360,11 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
             # 跑题结果**直接丢弃**而不是留在 merged 里：模型拿到「百度百科
             # 单字的五种读音」只会据此编造法规结论，比召回不足更危险。
             # ``None``（查询无实义汉字，判不了）按相关处理，避免误杀纯英文查询。
+            #
+            # 用 ``bare_text`` 而不是 ``engine_text``：``site:`` 里的域名只
+            # 是限定条件，不该被当成「用户想搜的实义字」参与覆盖率。
             score = relevance_score(
-                text,
+                bare_text,
                 [f"{item.title} {item.snippet}" for item in hits[:RELEVANCE_SAMPLE_SIZE]],
             )
             if score is not None and score < MIN_RELEVANCE:
@@ -364,6 +425,24 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
                 retryable=False,
                 details={"attempts": attempts},
             )
+        # 有结果、但全被站点限定筛光：这是**限定条件太窄**，不是检索词的问题。
+        # 必须单独报出来，否则模型会去改写检索词（无效），而不是放宽 site
+        # 或改用不限站点的检索 —— 现场就出现过这种「改错方向」的死循环。
+        unmatched = [
+            item
+            for item in attempts
+            if item.get("error_code") == WEB_SEARCH_SITE_NOT_MATCHED
+        ]
+        if site and unmatched:
+            raise WebSearchError(
+                WEB_SEARCH_SITE_NOT_MATCHED,
+                (
+                    f"各引擎均未在目标站点 {site} 内检索到结果。"
+                    "请放宽 site（例如从具体子站改为上级域名）或不带 site 重试。"
+                ),
+                retryable=False,
+                details={"attempts": attempts, "site": site, "site_filtered": site_filtered},
+            )
         raise WebSearchError(
             WEB_SEARCH_ALL_ENGINES_FAILED,
             "所有检索引擎均未返回可用结果。",
@@ -382,15 +461,22 @@ def search_web(query: WebSearchQuery | str, **overrides: Any) -> WebSearchResult
             f"仅召回 {len(hits)} 条结果（阈值 {MIN_SUFFICIENT_HITS} 条），"
             f"其中 {with_snippet} 条带有效摘要；公开信息可能不足以支撑完整回答。"
         )
+    if site:
+        # 站点限定生效时把话说清：这是「在 X 站内找到的 N 条」，不是全网 N 条。
+        # 模型据此才不会把「限定范围内没有」误述成「公开互联网上没有」。
+        prefix = f"结果已限定在 {site} 域内（筛除 {site_filtered} 条站外结果）。"
+        insufficient_reason = f"{prefix}{insufficient_reason}"
 
     return WebSearchResult(
         query=request.query,
-        search_query=text,
+        search_query=engine_text,
         query_rewrite=query_note,
         hits=hits,
         engine=hits[0].engine if hits else "",
         attempts=attempts,
         elapsed_ms=int((time.monotonic() - started) * 1000),
+        site=site,
+        site_filtered=site_filtered,
         sufficient=sufficient,
         insufficient_reason=insufficient_reason,
     )
