@@ -94,6 +94,12 @@ export const CHAT_DAY_DIVIDER_PILL_CLASS =
 // ---------------------------------------------------------------------------
 export const CHAT_USER_CONTENT_COLUMN_CLASS = 'flex min-w-0 flex-col items-end gap-[6px]';
 export const CHAT_USER_HEADER_ROW_CLASS = 'mb-[4px] flex min-w-0 items-center justify-end gap-[8px]';
+/**
+ * 发出去的消息携带 skill / SOP 时，命令标签是「这次用了什么」的元信息，
+ * 不是正文的一部分。放在气泡上方右对齐，不挤进正文流里 —— 之前和正文
+ * 同处一个 flex 行，长正文一折行，标签就飘到文字右上方，气泡被撑得很空。
+ */
+export const CHAT_USER_COMMAND_ROW_CLASS = 'flex w-full justify-end';
 export const CHAT_USER_AVATAR_CLASS =
   'grid size-[26px] shrink-0 place-items-center rounded-full bg-[rgba(194,80,80,0.14)] text-[12px] font-semibold leading-none text-[#b04848]';
 

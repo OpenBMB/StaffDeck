@@ -67,6 +67,29 @@ describe('MessageBubble slash command card', () => {
 
     expect(screen.getByRole('group', { name: '技能 archived_weather' })).toBeTruthy();
   });
+
+  it('places the slash command chip above the bubble, not inside it', () => {
+    renderSlashMessage('/skill weather 北京天气如何');
+
+    // 前面的用例没 cleanup，DOM 会累积；取最后渲染的这一条。
+    const chips = screen.getAllByRole('group', { name: '技能 weather' });
+    const chip = chips[chips.length - 1];
+    const texts = screen.getAllByText('北京天气如何');
+    const text = texts[texts.length - 1];
+    const inUserBubble = (el: HTMLElement) => {
+      let node: HTMLElement | null = el;
+      while (node) {
+        if ([...node.classList].some((cls) => cls.includes('e5e4e0'))) return true;
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    // 命令标签是「这次用了什么」的元信息，挂在气泡上方；正文才在气泡里。
+    // 之前两者同处一个 flex 行，长正文折行后标签悬在右上，气泡留白很大。
+    expect(inUserBubble(chip)).toBe(false);
+    expect(inUserBubble(text)).toBe(true);
+  });
 });
 
 describe('MessageBubble responsive sizing', () => {

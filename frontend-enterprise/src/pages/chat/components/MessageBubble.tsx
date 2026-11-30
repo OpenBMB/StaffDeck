@@ -51,7 +51,6 @@ import {
   CHAT_MESSAGE_ITEM_CLASS,
   CHAT_MESSAGE_MODE_CHIP_CLASS,
   CHAT_PLAIN_ANSWER_CLASS,
-  CHAT_SLASH_COMMAND_MESSAGE_CLASS,
   CHAT_SLASH_COMMAND_REQUEST_CLASS,
   CHAT_QUEUED_BUBBLE_CLASS,
   CHAT_QUEUED_DELETE_BTN_CLASS,
@@ -67,6 +66,7 @@ import {
   CHAT_TURN_SPACER_CLASS,
   CHAT_TURN_TIME_CLASS,
   CHAT_USER_AVATAR_CLASS,
+  CHAT_USER_COMMAND_ROW_CLASS,
   CHAT_USER_CONTENT_COLUMN_CLASS,
   CHAT_USER_HEADER_ROW_CLASS,
   chatBubbleClass,
@@ -778,6 +778,14 @@ export default function MessageBubble({
               </span>
             </div>
           )}
+          {/* skill / SOP 标签是元信息，浮在气泡上方，不混进正文流里。
+              原来和正文同处一个 flex 行：长正文一折行，标签就飘到文字右上，
+              气泡被撑得很空。 */}
+          {sentSlashCommand && (
+            <div className={CHAT_USER_COMMAND_ROW_CLASS}>
+              <SlashCommandChip command={sentSlashCommand.command} />
+            </div>
+          )}
           {/* 组头：谁在说 + 几点说（时间默认隐身，hover 这条才浮现）。 */}
           {assistantWithAvatar && turn.first && (
             <div className={CHAT_TURN_HEAD_CLASS}>
@@ -889,29 +897,22 @@ export default function MessageBubble({
                 })}
               </div>
             ) : (
-              <div className={cn(
-                CHAT_PLAIN_ANSWER_CLASS,
-                sentSlashCommand && CHAT_SLASH_COMMAND_MESSAGE_CLASS,
-              )}
-              >
+              <div className={CHAT_PLAIN_ANSWER_CLASS}>
                 {scheduledTaskPrompt && (
                   <span className={CHAT_MESSAGE_MODE_CHIP_CLASS}>
                     <StaffdeckIcon name="clock" size={13} />
                     定时任务
                   </span>
                 )}
-                {sentSlashCommand ? (
-                  <>
-                    <SlashCommandChip command={sentSlashCommand.command} />
-                    {sentSlashCommand.requestText && (
-                      <span className={CHAT_SLASH_COMMAND_REQUEST_CLASS} data-i18n-ignore>
-                        {sentSlashCommand.requestText}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span data-i18n-ignore>{visibleContent}</span>
-                )}
+                {/* skill 标签已移到气泡上方，这里只留正文，左对齐成一段。
+                    原来的 flex-row + flex-wrap 让标签和正文挤在同一行，长正文
+                    折行后标签悬在右上，气泡留白很大。 */}
+                <span
+                  className={sentSlashCommand ? CHAT_SLASH_COMMAND_REQUEST_CLASS : undefined}
+                  data-i18n-ignore
+                >
+                  {sentSlashCommand ? sentSlashCommand.requestText : visibleContent}
+                </span>
               </div>
             )
           ) : null}
