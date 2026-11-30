@@ -53,6 +53,7 @@ from app.core.engine.step_defs import (
 from app.core.engine.step_defs import TraceSink, CancellationCheck  # noqa: F401
 from app.core.engine.step_support import (  # noqa: F401  (re-export)
     COMMAND_DENIED_CORRECTION_GUIDANCE,
+    UNAVAILABLE_TOOL_CORRECTION_GUIDANCE,
     _requirement_step_id,
     _dict_items,
     _activate_described_capabilities,
@@ -587,6 +588,13 @@ class HarnessTaskAgent:
                     ),
                     "retryable": False,
                 }
+                if (
+                    UNAVAILABLE_TOOL_CORRECTION_GUIDANCE
+                    not in requirement.requirements
+                ):
+                    requirement.requirements.append(
+                        UNAVAILABLE_TOOL_CORRECTION_GUIDANCE
+                    )
                 transcript.extend(
                     [
                         {
@@ -700,11 +708,7 @@ class HarnessTaskAgent:
                 guidance = (
                     COMMAND_DENIED_CORRECTION_GUIDANCE
                     if error_code == "COMMAND_DENIED"
-                    else (
-                        "上一次动作失败且不可重复：请勿再次提交相同工具与参数；"
-                        "改用当前 capability_manifest 里已列出的 typed 能力，"
-                        "或直接用 finish 结束并说明限制。"
-                    )
+                    else UNAVAILABLE_TOOL_CORRECTION_GUIDANCE
                 )
                 if guidance not in requirement.requirements:
                     requirement.requirements.append(guidance)

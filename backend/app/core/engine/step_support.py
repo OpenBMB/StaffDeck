@@ -120,6 +120,14 @@ def _is_loaded_general_skill_result(
     )
 
 
+UNAVAILABLE_TOOL_CORRECTION_GUIDANCE = (
+    "上一次动作失败且不可重复：请勿再次提交相同工具与参数；"
+    "改用当前 capability_manifest 里已列出的 typed 能力，"
+    "尤其不要调用 capability_search/capability_describe"
+    "（当前清单已是完整授权能力），或直接用 finish 结束并说明限制。"
+)
+
+
 COMMAND_DENIED_CORRECTION_GUIDANCE = (
     "上一条命令被安全策略拒绝，不要换词重试同类 shell 写法。"
     "写文件用 write_file/edit_file；执行技能包内脚本用 "

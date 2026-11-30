@@ -531,6 +531,9 @@ def test_unknown_tool_returns_error_with_available_list_and_trace(monkeypatch: A
     assert "general_skill.risk-description-checker" in error["message"]
     assert "knowledge_search" in error["message"]
     assert error["retryable"] is False
+    assert any(
+        "capability_describe" in item for item in requirement.requirements
+    )  # 纠正提示每轮可见，防止下一次又去找发现工具
 
 
 def test_projected_manifest_hides_general_skill_from_profile() -> None:
@@ -612,3 +615,35 @@ def test_command_denied_hint_points_to_typed_tools() -> None:
     assert "write_file" in hint
     assert "run_skill_script" in hint
     assert "heredoc" in hint
+
+
+def test_skill_preview_inlines_small_reference_files_before_large_ones() -> None:
+    """小参考文件完整内联，避免模型再逐条 read_file 浪费动作数。"""
+    from app.core.engine.invoke_support import _skill_package_preview
+    from app.db.models import GeneralSkill
+
+    skill = GeneralSkill(
+        id="genskill-preview",
+        tenant_id="tenant-demo",
+        slug="demo",
+        name="Demo",
+        skill_markdown="S" * 3176,
+        skill_files_json=[
+            {"path": "SKILL.md", "content": "S" * 3176, "mime_type": "text/markdown"},
+            {"path": "references/large.md", "content": "L" * 4900, "mime_type": "text/markdown"},
+            {"path": "references/schema.md", "content": "S" * 3000, "mime_type": "text/markdown"},
+            {"path": "references/example.md", "content": "E" * 3200, "mime_type": "text/markdown"},
+        ],
+    )
+
+    preview = _skill_package_preview(skill)
+    by_path = {item["path"]: item for item in preview["files"]}
+
+    assert list(by_path)[:3] == [
+        "SKILL.md",
+        "references/schema.md",
+        "references/example.md",
+    ]
+    assert by_path["references/schema.md"]["truncated"] is False
+    assert by_path["references/example.md"]["truncated"] is False
+    assert by_path["references/large.md"]["truncated"] is True

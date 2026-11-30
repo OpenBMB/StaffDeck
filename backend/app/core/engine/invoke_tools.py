@@ -415,12 +415,12 @@ class _ToolPackageMixin:
                 "sandbox_entrypoint_path": _sandbox_path(entrypoint_path),
                 "file_paths": file_paths,
                 "notice": (
-                    "技能包说明已加载到当前隔离 Harness transcript；"
-                    "包内文件已物化到 package_root，请只使用返回的 entrypoint_path 和"
-                    " file_paths 定位文件；"
-                    "请由 AgentLoop 直接应用其中的 prompt、规则和示例，并按任务需要调用"
-                    "知识库、原装 Tool、exec_command 或 typed 文件工具；Skill 本身不会"
-                    "生成临时代码或启动第二套 runner。"
+                    "技能说明与小体积参考文件已完整内联在 package.files；"
+                    "truncated=false 的文件不要再用 read_file 重复读取。"
+                    "脚本请用 file_paths 中的路径 + run_skill_script 执行，"
+                    "不要用 ls/pwd/exec_command 找文件或手写 shell 包装。"
+                    "直接应用内联的 prompt、规则和示例推进任务；"
+                    "Skill 本身不会生成临时代码或启动第二套 runner。"
                 ),
             },
         }

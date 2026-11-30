@@ -196,8 +196,35 @@ def _skill_package_preview(
 ) -> dict[str, Any]:
     package = package_from_row(skill)
     remaining = max_chars
+
+    # 原来按包内顺序截：SKILL.md 后面先塞 4.9K 的法规指南，output-schema /
+    # example 只剩半截，模型又逐个 read_file —— 单轮白白多 3 个动作。
+    # 先把入口文件和「小体积参考文件」完整内联，剩余空间再按原顺序放预览。
+    by_path = {item.path: item for item in package.files}
+    priority: list[Any] = []
+    entrypoint = by_path.get(package.entrypoint)
+    if entrypoint is not None:
+        priority.append(entrypoint)
+    small_references = sorted(
+        (
+            item
+            for item in package.files
+            if item.path.startswith("references/")
+            and item.path != package.entrypoint
+            and item.mime_type
+            and item.mime_type.startswith("text/")
+            and 0 < len(str(item.content or "")) <= 4_096
+        ),
+        key=lambda item: len(str(item.content or "")),
+    )
+    priority.extend(small_references)
+    priority_paths = {item.path for item in priority}
+    ordered = priority + [item for item in package.files if item.path not in priority_paths]
+
     files: list[dict[str, Any]] = []
-    for item in package.files:
+    for item in ordered:
+        if remaining <= 0:
+            break
         content = str(item.content or "")
         preview = content[:remaining]
         remaining -= len(preview)
@@ -210,8 +237,6 @@ def _skill_package_preview(
                 "truncated": len(preview) < len(content),
             }
         )
-        if remaining <= 0:
-            break
     return {
         "package_id": package.package_id,
         "version": package.version,

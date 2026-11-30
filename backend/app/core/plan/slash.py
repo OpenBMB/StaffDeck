@@ -204,7 +204,8 @@ DISCOVERY_CAPABILITY_NAMES = frozenset({"capability_search", "capability_describ
 # 重定向写文件，触发安全策略后再换词重试，错误率被放大。首轮就写在
 # requirements 里（每轮 payload 必带），比改全局 system prompt 少一次缓存失效。
 SKILL_SCRIPT_EXECUTION_GUIDANCE = (
-    "执行技能包内脚本时：写文件用 write_file/edit_file；运行脚本用 "
+    "当前员工的技能清单已完整加载，capability_search/capability_describe 不可用，"
+    "不要调用。执行技能包内脚本时：写文件用 write_file/edit_file；运行脚本用 "
     "run_skill_script(script_path, argv, stdin)。禁止 heredoc(<<)、重定向写文件、"
     "命令替换 $(...)/反引号和后台进程；命令被安全策略拒绝后不要换词重试同类写法。"
 )
