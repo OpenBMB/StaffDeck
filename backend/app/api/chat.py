@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from datetime import timedelta
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, update
@@ -20,6 +20,13 @@ from starlette.background import BackgroundTask
 
 from app.agents.branching import model_for_agent
 from app.channels.service_outbox import stage_channel_delivery
+from app.computer_use import (
+    ComputerUseTurn,
+    answer_approval,
+    is_local_request,
+    pending_approval,
+    revoke_computer_use,
+)
 from app.core import AgentLoop
 from app.core.cancellation import cancel_chat_turn, is_chat_turn_cancelled
 from app.core.handoff_reply_service import (  # noqa: F401 - legacy import compatibility
@@ -886,11 +893,64 @@ async def upload_chat_attachments(
     return parsed
 
 
+class ComputerUseApprovalAnswer(BaseModel):
+    client_turn_id: str
+    approval_id: str
+    allow: bool
+
+
+@router.get("/computer-use")
+def computer_use_status(
+    request: Request, client_turn_id: str = "", current_user: User = Depends(get_current_user),
+):
+    available = is_local_request(request)
+    turn = ComputerUseTurn(current_user.tenant_id, current_user.id, client_turn_id)
+    return {"available": available, "approval": pending_approval(turn) if available else None}
+
+
+@router.post("/computer-use/approval")
+def computer_use_approval(
+    payload: ComputerUseApprovalAnswer, request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    if not is_local_request(request):
+        raise HTTPException(403, "Computer Use requires local desktop access.")
+    turn = ComputerUseTurn(current_user.tenant_id, current_user.id, payload.client_turn_id)
+    if not answer_approval(turn, payload.approval_id, payload.allow):
+        raise HTTPException(409, "That Computer Use approval is no longer pending.")
+    return {"answered": True}
+
+
+@router.post("/computer-use/revoke")
+def computer_use_revoke(request: Request, current_user: User = Depends(get_current_user)):
+    if not is_local_request(request):
+        raise HTTPException(403, "Computer Use requires local desktop access.")
+    revoke_computer_use(current_user.tenant_id, current_user.id)
+    return {"revoked": True}
+
+
+def _authorize_computer_use(request, http_request, session, current_user) -> None:
+    if not request.use_computer:
+        return
+    if (
+        not is_local_request(http_request)
+        or not request.client_turn_id
+        or request.channel != "web"
+        or request.interaction_mode != "normal"
+        or (session and (session.channel not in (None, "", "web") or session.team_id))
+    ):
+        raise HTTPException(403, "Computer Use requires a local personal chat turn.")
+    request._computer_use = ComputerUseTurn(
+        current_user.tenant_id, current_user.id, request.client_turn_id,
+    )
+
+
 @router.post("/turn", response_model=ChatTurnResponse)
 def chat_turn(
     request: ChatTurnRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
+    http_request: Request = None,
 ) -> ChatTurnResponse:
     _ensure_request_tenant(request.tenant_id, current_user)
     request = request.model_copy(
@@ -909,6 +969,9 @@ def chat_turn(
         team_tl_team = _team_tl_session_team(db, chat_session)
     else:
         _ensure_chat_agent_available(db, request.tenant_id, request.agent_id, current_user)
+    _authorize_computer_use(
+        request, http_request, chat_session if request.session_id else None, current_user,
+    )
     ensure_tenant(db, request.tenant_id)
     if not request.message.strip() and not request.attachments:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -968,6 +1031,7 @@ def chat_stream(
     request: ChatTurnRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
+    http_request: Request = None,
 ) -> StreamingResponse:
     _ensure_request_tenant(request.tenant_id, current_user)
     request = request.model_copy(
@@ -988,6 +1052,9 @@ def chat_stream(
         team_tl_team_id = team_tl_team.id if team_tl_team is not None else None
     else:
         _ensure_chat_agent_available(db, request.tenant_id, request.agent_id, current_user)
+    _authorize_computer_use(
+        request, http_request, chat_session if request.session_id else None, current_user,
+    )
     if not request.message.strip() and not request.attachments:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
     original_message = request.message

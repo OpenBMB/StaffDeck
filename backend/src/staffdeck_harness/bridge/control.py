@@ -3,6 +3,7 @@
 from __future__ import annotations
 from contextlib import nullcontext
 
+from app.computer_use import TOOL_NAMES, computer_use_tool_schemas
 from app.core.execution_failure import HANDOFF_CODE, NOT_SENT_CODE
 from staffdeck_harness.contracts.errors import ActivationFenced
 from staffdeck_harness.contracts.invocation import ModuleResult
@@ -36,7 +37,7 @@ def all_tool_schemas():
     return proxy_tool_schemas() + [
         {"name": name, "description": spec["description"], "parameters": spec["parameters"]}
         for name, spec in CONTROL_TOOLS.items()
-    ]
+    ] + computer_use_tool_schemas()
 
 
 class ExecutionBudgetExceeded(RuntimeError):
@@ -112,6 +113,7 @@ class ExecutionHost:
         self.submission_recovery = SubmissionRecovery()
         self.control_blocked = None
         self.repair_only = False
+        self.computer_use = None
 
     def __getattr__(self, name):
         return getattr(self.capabilities, name)
@@ -155,7 +157,20 @@ class ExecutionHost:
         names.add("external_task_status")
         if self.requirement.kind == "sop":
             names.add("submit_step_result")
+        if self.computer_use:
+            names.update(TOOL_NAMES)
         return names
+
+    def computer_use_active(self) -> bool:
+        host = self.capabilities
+        try:
+            host.fence.check(host.slot)
+        except ActivationFenced:
+            return False
+        return bool(self.computer_use and not (
+            self.repair_only or self.control_blocked or self.waiting_external_task
+            or self.exhausted or self.recovery_blocked
+        ))
 
     def invoke_proxy(self, name, arguments, ctx):
         host = self.capabilities

@@ -86,6 +86,7 @@ class HarnessV3TurnContext:
     # Validated vision payloads (data URLs) for this turn, threaded from the legacy _run_frame path.
     image_payloads: list[Any] = field(default_factory=list)
     client_turn_id: str | None = None
+    computer_use: Any = None
     # The engine assigns run_id after start_run(), i.e. after this context is built.
     run_id_provider: Callable[[], str] | None = None
     run_attempt_provider: Callable[[], int] | None = None
@@ -434,6 +435,7 @@ class HarnessV3TaskAgent:
         host.evidence = list(context.evidence)
         restored_results = len(host.results)
         execution_host = ExecutionHost(host, requirement, max_actions=max_actions)
+        execution_host.computer_use = t.computer_use if requirement.kind != "sop" else None
         self._execution_host = execution_host
         state = PipelineState(snapshot=t.snapshot, memory_context=list(t.memory_context), session_slots=dict(requirement.known_slots), active_sop_id=sop_id, active_node_id=step_id)
         if t.module_registry is not None:

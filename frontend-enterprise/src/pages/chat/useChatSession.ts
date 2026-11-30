@@ -354,6 +354,59 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
   const [composerDragActive, setComposerDragActive] = useState(false);
   const [composerPlusOpen, setComposerPlusOpen] = useState(false);
   const [composerIntent, setComposerIntent] = useState<Exclude<ComposerInteractionMode, 'normal'> | null>(null);
+  const [computerUseAvailable, setComputerUseAvailable] = useState(false);
+  const [computerUse, setComputerUse] = useState(false);
+  const [computerTurnId, setComputerTurnId] = useState('');
+  const [computerApproval, setComputerApproval] = useState<{ id: string; message: string } | null>(null);
+  useEffect(() => {
+    if (!userId || embedded || anonymous) return;
+    let active = true;
+    const status = async () => {
+      try {
+        const value = await api.get<{
+          available: boolean;
+          approval: { id: string; message: string } | null;
+        }>(`/api/chat/computer-use?client_turn_id=${encodeURIComponent(computerTurnId)}`);
+        if (active) {
+          setComputerUseAvailable(value.available);
+          setComputerApproval(value.approval);
+        }
+      } catch {
+        // An unavailable helper should never disrupt the ordinary chat composer.
+      }
+    };
+    void status();
+    const timer = computerTurnId ? window.setInterval(() => void status(), 900) : undefined;
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [userId, embedded, anonymous, computerTurnId]);
+
+  async function answerComputerApproval(allow: boolean) {
+    if (!computerApproval) return;
+    try {
+      await api.post('/api/chat/computer-use/approval', {
+        client_turn_id: computerTurnId,
+        approval_id: computerApproval.id,
+        allow,
+      });
+      setComputerApproval((current) => current?.id === computerApproval.id ? null : current);
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : '无法提交电脑操作授权');
+    }
+  }
+
+  async function revokeComputerAccess() {
+    try {
+      await api.post('/api/chat/computer-use/revoke', {});
+      setComputerUse(false);
+      setComputerApproval(null);
+      notify.success('已撤销电脑操作授权');
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : '无法撤销电脑操作授权');
+    }
+  }
   const [lastTurn, setLastTurn] = useState<ChatTurnResponse | null>(null);
   const [renameSession, setRenameSession] = useState<ChatSession | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -3124,12 +3177,14 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     }
 
     try {
+      if (prepared.computerUse) setComputerTurnId(turnId);
       const requestBody: Record<string, unknown> = {
         tenant_id: tenantId,
         user_id: userId,
         agent_id: sessionAgentId,
         message: userText,
         client_turn_id: turnId,
+        ...(prepared.computerUse ? { use_computer: true } : {}),
         attachments: outgoingAttachments,
         channel: 'web',
         interaction_mode: resolvedInteractionMode,
@@ -3215,6 +3270,9 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
       }
       beginRelayRecovery();
     } finally {
+      if (prepared.computerUse) {
+        setComputerTurnId((current) => current === turnId ? '' : current);
+      }
       clearStreamWatchdog();
       if (stream.abortController === controller) {
         stream.abortController = null;
@@ -3312,11 +3370,9 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
       attachments: readyComposerAttachments.map(toRequestAttachment),
       interactionMode: resolvedInteractionMode,
       modelConfigId: selectedModelConfig?.id,
+      computerUse: computerUse && resolvedInteractionMode === 'normal',
       createdAt: new Date().toISOString(),
     };
-    setInput('');
-    setComposerAttachments([]);
-    setComposerIntent(null);
     const stream = getStreamSlot(currentConversationId);
     const hasQueuedTurnForConversation = queuedTurnsRef.current.some(
       (item) => item.conversationId === currentConversationId,
@@ -3325,6 +3381,17 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
       activeSession
       && (activeSession.status === 'running' || activeSession.status === 'executing'),
     );
+    if (prepared.computerUse && (
+      computerTurnId || stream.loading || currentSessionRunning
+      || sessionReportsRunning || hasQueuedTurnForConversation
+    )) {
+      notify.warning('请等当前任务完成后再操作电脑');
+      return;
+    }
+    setInput('');
+    setComposerAttachments([]);
+    setComposerIntent(null);
+    setComputerUse(false);
     if (stream.loading || currentSessionRunning || sessionReportsRunning || hasQueuedTurnForConversation) {
       enqueuePreparedTurn(prepared);
       return;
@@ -3506,6 +3573,12 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     setComposerPlusOpen,
     composerIntent,
     setComposerIntent,
+    computerUseAvailable,
+    computerUse,
+    setComputerUse,
+    computerApproval: computerTurnId ? computerApproval : null,
+    answerComputerApproval,
+    revokeComputerAccess,
     readyComposerAttachments,
     uploadingComposerAttachment,
     composerActive,

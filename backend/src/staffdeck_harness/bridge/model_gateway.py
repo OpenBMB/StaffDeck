@@ -143,7 +143,10 @@ class ModelGateway:
             return _error(400, "UNSUPPORTED_PROTOCOL", f"Harness v3 无法使用该模型协议：{exc}")
 
         wire = self._wire_request(client, model_config, body)
-        wire["messages"] = _vision_messages(wire["messages"], getattr(act.host, "image_payloads", ()))
+        wire["messages"] = _vision_messages(wire["messages"], (
+            *getattr(act.host, "image_payloads", ()),
+            *getattr(act.host, "computer_use_images", ()),
+        ))
         allowed_names = getattr(act.host, "model_tool_names", None)
         if callable(allowed_names) and "tools" in wire:
             allowed = {f"mcp__staffdeck__{name}" for name in allowed_names()}
