@@ -81,6 +81,12 @@ from app.knowledge.service import KnowledgeService
 from app.tools.tool_executor import ToolExecutor
 from app.tools.tool_schema import ToolCall
 from app.web_search import WebSearchError, WebSearchQuery, search_web
+from app.web_search.page import (
+    DEFAULT_MAX_CHARS,
+    MAX_ALLOWED_CHARS,
+    PageFetchError,
+    fetch_page,
+)
 
 from app.core.engine.invoke_support import (
     _audit_arguments,
@@ -477,6 +483,84 @@ class _CapabilityInfoMixin:
             "data": data,
             "result_count": result.count,
             "citations": result.to_citations(),
+        }
+
+    def _fetch_page(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """抓取网页正文（Harness 内部能力），与 ``web_search`` 同开关。
+
+        为什么单独存在：``web_search`` 返回的是搜索引擎摘要（实测 50~140 字，
+        结尾带「… 阅读更多」），只够判断「这条法规存在」，拿不出条文原文。
+        需要逐字引用时必须把 URL 落到正文，否则模型只能反复换词重试，
+        最后既没有原文、又可能跳过产出步骤。
+
+        返回形状刻意保持「一段文本 + 元数据」，不再套 ``chunks``：正文是
+        单一文档，没有多条目，套检索的形状只会让模型误以为还有别的条目。
+        """
+
+        url = str(arguments.get("url") or "").strip()
+        if not url:
+            return _failure("INVALID_ARGUMENTS", "fetch_page url 不能为空。")
+        raw_max = arguments.get("max_chars")
+        if raw_max is None:
+            max_chars = DEFAULT_MAX_CHARS
+        elif isinstance(raw_max, bool) or not isinstance(raw_max, int):
+            return _failure("INVALID_ARGUMENTS", "max_chars 必须是整数。")
+        else:
+            # 上限压到 MAX_ALLOWED_CHARS 而不是随手 clamp 到 20000：
+            # 结果要进 transcript，而 transcript 预算只有 12000 且对非知识检索
+            # 结果**不做降档**，超了直接截成半截 JSON（preview），模型读不懂，
+            # 这次抓取就完全白费。宁可少给正文，也不能给一段读不了的东西。
+            max_chars = max(500, min(raw_max, MAX_ALLOWED_CHARS))
+
+        try:
+            page = fetch_page(url, max_chars=max_chars)
+        except PageFetchError as exc:
+            # 显式错误码透给模型：让它区分「地址错」「被拦」「不是文本页」
+            # 与「页面没内容」。含糊的失败会让它对着同一个坏地址反复重试。
+            self._emit_trace(
+                "fetch_page_failed",
+                {
+                    "url": url,
+                    "error_code": exc.code,
+                    "retryable": exc.retryable,
+                },
+            )
+            return _failure(exc.code, exc.message, retryable=exc.retryable)
+
+        self._emit_trace(
+            "fetch_page_completed",
+            {
+                "url": url,
+                "final_url": page.final_url,
+                "total_chars": page.total_chars,
+                "returned_chars": len(page.text),
+                "truncated": page.truncated,
+                "elapsed_ms": page.elapsed_ms,
+            },
+        )
+        data = page.to_payload()
+        if page.truncated:
+            data["notice"] = (
+                f"正文共 {page.total_chars} 字，已截断为前 {len(page.text)} 字。"
+                "若需要的条文在截断处之后，调高 max_chars 重新抓取。"
+            )
+        else:
+            data["notice"] = (
+                "以上为页面正文原文，可直接逐字引用。"
+                "引用时请标注页面标题与 URL，不要改写条文里的数字与专有名词。"
+            )
+        return {
+            "success": True,
+            "data": data,
+            "citations": [
+                {
+                    "index": 1,
+                    "title": page.title or page.final_url,
+                    "url": page.final_url,
+                    "source_ref": page.final_url,
+                    "source_type": "web",
+                }
+            ],
         }
 
     def _search_capabilities(self, arguments: dict[str, Any]) -> dict[str, Any]:

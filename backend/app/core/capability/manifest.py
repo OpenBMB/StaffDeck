@@ -325,6 +325,15 @@ class CapabilityManifestBuilder:
         # 白烧一次 LLM 决策轮。
         if _web_search_enabled(bool(web_search)):
             available.append(_web_search_descriptor())
+            # 抓正文能力与检索**同一个开关**：两者本质是同一个「访问外网」
+            # 授权，拆成两个开关只会让技能写得更复杂，而企业要么能联网、
+            # 要么不能，不存在「能搜但不能抓」的真实需求。
+            #
+            # 为什么必须有它：web_search 只返回 50~140 字的搜索摘要（结尾
+            # 带「… 阅读更多」），而法规核查这类任务要求逐字引用条款原文。
+            # 缺了这一环，模型只能反复换词重试，最后既拿不到原文又跳过了
+            # 产出步骤 —— 现场表现就是「没有产物可下载」。
+            available.append(_fetch_page_descriptor())
 
         unavailable.extend(
             self._unavailable_explicit_refs(
@@ -514,6 +523,56 @@ def _web_search_descriptor() -> CapabilityDescriptor:
                 },
             },
             "required": ["query"],
+            "additionalProperties": False,
+        },
+        metadata={"provider": "harness", "side_effect": "read"},
+    )
+
+
+def _fetch_page_descriptor() -> CapabilityDescriptor:
+    """网页正文抓取能力描述符（``kind=internal``，Harness 进程内实现）。
+
+    与 ``web_search`` 的分工必须写清楚：``web_search`` 只给搜索摘要
+    （50~140 字、结尾常带「… 阅读更多」），**摘要不足以支撑逐字引用**。
+    要拿到条文原文只能靠它。现场反复出现的错误是模型拿摘要当原文，
+    或在检索里换词循环 —— 描述里直接点明「先搜后抓」的两段式。
+    """
+
+    return CapabilityDescriptor(
+        capability_id="builtin.web.fetch_page",
+        name="fetch_page",
+        kind="internal",
+        description=(
+            "抓取一个已知 URL 的网页正文（去导航/脚本后的纯文本）。"
+            "**web_search 只返回几十字的搜索摘要，不是正文**；凡是需要逐字引用、"
+            "核对条款原文、复述具体条文数字的场合，都要用它把摘要落到原文。"
+            "典型用法：先 web_search 拿到权威来源的 url，再对那个 url 调 fetch_page。"
+            "不要对搜索结果里的每一条都抓——只抓你决定要引用的那一两条。"
+            "只支持 http/https 的文本页面；内网/本地地址、PDF 与二进制会被拒绝。"
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": (
+                        "要抓取的页面地址，通常直接取自 web_search 结果的 url 字段。"
+                        "必须是完整的 http/https 地址。"
+                    ),
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 10000,
+                    "description": (
+                        "正文字符上限，默认 8000，最大 10000。超出会截断并标记 truncated。"
+                        "一般不用改；上限不是随意定的 —— 更大的正文会被调用链截断成"
+                        "读不懂的半截 JSON，反而白抓。"
+                    ),
+                },
+            },
+            "required": ["url"],
             "additionalProperties": False,
         },
         metadata={"provider": "harness", "side_effect": "read"},

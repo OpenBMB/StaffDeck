@@ -96,6 +96,9 @@ _KNOWLEDGE_SOURCE_READ_MAX_CHARS = 12_000
 # 互联网检索：Harness 内部能力，实现见 app/web_search。只在员工级开关打开时
 # 才会出现在 CapabilityManifest 里（见 capability/manifest._web_search_enabled）。
 _WEB_SEARCH_TOOL_NAME = "web_search"
+# 网页正文抓取：与 web_search 同开关、同模块。存在的理由是 web_search 只给
+# 几十字摘要，撑不起「逐字引用条款原文」这类断言（见 app/web_search/page.py）。
+_FETCH_PAGE_TOOL_NAME = "fetch_page"
 
 
 def _workspace_root(
@@ -381,8 +384,14 @@ def _audit_result(result: dict[str, Any]) -> dict[str, Any]:
     if isinstance(data, dict):
         audited["data"] = {
             key: (
+                # ``text`` 是 fetch_page 抓回来的网页正文（可能上万字），
+                # 与 ``content`` 同性质：文档正文不进审计记录，只留
+                # url/title/total_chars/truncated 这些可核对的位置信息。
+                # 正文本身仍在 ``response_cache_json`` 里（那是重放与排查用的），
+                # 所以这里脱敏不减损可追溯性，只是别让调用明细里糊一大段网页。
                 "<redacted>"
-                if str(key).lower() in {"content", "instructions", "stdout", "stderr"}
+                if str(key).lower()
+                in {"content", "text", "instructions", "stdout", "stderr"}
                 else value
             )
             for key, value in data.items()
