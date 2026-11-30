@@ -73,6 +73,11 @@ export type TraceLine = {
   startedAt?: number;
   /** 前端实时计时终点（毫秒时间戳）。 */
   completedAt?: number;
+  /**
+   * 同一状态类事件被合并的次数（目前用于 general_skill instructions_loaded）。
+   * 模型重复 read 同一技能时只保留一行并累计次数，避免轨迹被重复行刷屏。
+   */
+  repeat_count?: number;
 };
 
 export type TurnTrace = {

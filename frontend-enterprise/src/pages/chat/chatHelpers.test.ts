@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ChatMessage, ChatSessionEventRead } from '@/types';
 
 import {
+  GENERAL_SKILL_STATE_PHASES,
   STREAM_TERMINAL_EVENTS,
   MarkdownMessage,
   a2uiFormForMessage,
@@ -736,10 +737,22 @@ describe('chat history consumer contract', () => {
       outputLanguage: 'text',
       outputTitle: '查看命令输出',
     });
-    expect(line?.detail).toContain('非零退出码');
+    // detail 只留一句可操作结论：完整诊断说明收进折叠输出，避免每条失败都
+    // 铺三行解释把轨迹刷满。
+    expect(line?.detail).toBe('查看输出定位原因');
+    expect(line?.collapsible).toBe(true);
     expect(line?.output).toContain('--- tree ---');
     // 原始结果 JSON 不再作为详情展示
     expect(line?.output).not.toContain('command_sha256');
+  });
+
+  it('把「技能说明已加载」归为状态类阶段，允许按固定 id 合并', () => {
+    // 模型反复 read 同一技能时后端会连发 instructions_loaded。若前端逐条新建，
+    // 轨迹里会堆出 4~5 行完全相同的「已加载技能说明」，把真正的失败挤出屏幕。
+    expect(GENERAL_SKILL_STATE_PHASES.has('instructions_loaded')).toBe(true);
+    // 普通动作阶段不能被合并，否则会丢掉每次调用的独立记录。
+    expect(GENERAL_SKILL_STATE_PHASES.has('stdout_chunk')).toBe(false);
+    expect(GENERAL_SKILL_STATE_PHASES.has('plan_created')).toBe(false);
   });
 
   it('keeps a timed-out command as a failed trace line', () => {

@@ -73,6 +73,7 @@ import {
   CHAT_STREAM_IDLE_CHECK_INTERVAL_MS,
   CHAT_STREAM_HEARTBEAT_GRACE_MS,
   CHAT_ZOMBIE_TURN_SILENCE_MS,
+  GENERAL_SKILL_STATE_PHASES,
   HANDOFF_PROJECTION_EVENTS,
   HIDDEN_GENERAL_SKILL_TRACE_PHASES,
   RUNNING_EVENT_RECOVERY_WINDOW_MS,
@@ -2644,14 +2645,31 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
       const trace = getTurnTrace(traceTurnId);
       const sequence = trace.lines.length;
       const isOutputChunk = phase === 'stdout_chunk' || phase === 'stderr_chunk';
+      const isStatePhase = GENERAL_SKILL_STATE_PHASES.has(phase);
+      // 状态类阶段（如 instructions_loaded）用固定 id 收敛成一行：模型重复
+      // read 同一技能会连发多条，逐条新建会把轨迹刷成「已加载技能说明 × N」。
       const id = isOutputChunk
         ? `general_skill_trace_${phase}_${attempt || 'current'}`
-        : `general_skill_trace_${phase}_${attempt || sequence}`;
+        : isStatePhase
+          ? `general_skill_trace_state_${phase}`
+          : `general_skill_trace_${phase}_${attempt || sequence}`;
       const rawDetail = generalSkillTraceDetail(item.data, phase);
       const existing = trace.lines.find((line) => line.id === id);
       const previousOutput = existing?.output || existing?.detail || '';
       const detail = isOutputChunk && previousOutput && rawDetail ? `${previousOutput}${rawDetail}` : rawDetail;
       const outputInfo = generalSkillTraceOutput(item.data, phase, detail);
+      // 状态类阶段被合并时，用重复次数替代「已加载技能说明」的逐条堆叠：
+      // 次数本身就是有效信息（说明模型在反复重读同一技能），但只占一行。
+      if (isStatePhase && existing) {
+        const repeatCount = Number(existing.repeat_count || 1) + 1;
+        upsertVisibleTraceLine({
+          ...existing,
+          id,
+          text: `${text}（第 ${repeatCount} 次）`,
+          repeat_count: repeatCount,
+        });
+        return;
+      }
       const codePhases = new Set(['plan_created', 'plan_failed', 'attempt_started', 'running_code', 'stdout_chunk', 'stderr_chunk', 'code_finished', 'code_timeout']);
       const runningPhases = new Set(['planning', 'repair_planning', 'attempt_started', 'running_code', 'reflection_reviewing', 'replying']);
       upsertVisibleTraceLine({

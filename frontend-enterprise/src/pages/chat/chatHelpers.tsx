@@ -90,6 +90,11 @@ export const CHAT_STREAM_HEARTBEAT_GRACE_MS = 20 * 1000;
 export const CHAT_TRACE_RECOVERY_WINDOW_MS = 10 * 60 * 1000;
 export const STREAM_TERMINAL_EVENTS = new Set(['complete', 'done', 'stream_end', 'stream_cancelled', 'stream_interrupted', 'error', 'error_occurred']);
 export const HIDDEN_GENERAL_SKILL_TRACE_PHASES = new Set(['replying']);
+// 「技能说明已加载」是一次性状态而不是一次动作：模型重复 read 同一条技能时，
+// 后端每次都发 instructions_loaded。若每次都新增一行，轨迹里会出现 4~5 条完全
+// 相同的「已加载技能说明」，把真正的失败挤到屏幕外。这类阶段改用固定行 id
+// 合并成一条，并在文案上标出重复次数。
+export const GENERAL_SKILL_STATE_PHASES = new Set(['instructions_loaded']);
 const DRAFT_SCHEDULE_TYPES = new Set<DraftScheduleType>(['once', 'daily', 'weekly', 'monthly']);
 const DRAFT_SCHEDULE_TYPE_LABELS: Record<DraftScheduleType, string> = {
   once: '一次性',
@@ -1915,18 +1920,30 @@ function commandResultTrace(
   };
   if (timedOut) {
     const limit = typeof data.timeout_seconds === 'number' ? `上限 ${data.timeout_seconds} 秒` : '';
+    const hint = errorHint || errorMessage;
     return {
       ...base,
       text: `命令执行超时${subject}`,
-      detail: [errorCode || 'COMMAND_TIMEOUT', errorHint || errorMessage, limit].filter(Boolean).join(' · ') || undefined,
+      detail: [errorCode || 'COMMAND_TIMEOUT', limit].filter(Boolean).join(' · ') || undefined,
+      output: [hint ? `# 说明\n${hint}` : '', base.output || ''].filter(Boolean).join('\n\n') || undefined,
+      outputTitle: base.output ? '查看命令输出' : '查看诊断说明',
+      collapsible: true,
       state: 'failed',
     };
   }
   if (!success) {
+    // hint 是给模型看的诊断依据（「exit 1 不代表命令失败」那套解释），
+    // 动辄两三行。常驻在 detail 里会把轨迹刷成一大段说明文字，真正要看的
+    // 退出码反而被淹没。这里 detail 只留一句可操作结论，完整 hint 与
+    // stderr 一起收进可折叠输出，需要时再展开。
+    const hint = errorHint || errorMessage;
     return {
       ...base,
       text: `命令返回非零退出码（exit ${exitCode}）${subject}`,
-      detail: errorHint || errorMessage || '非零退出码只表示命令自己报告了失败，stdout 可能仍包含所需信息',
+      detail: '查看输出定位原因',
+      output: [hint ? `# 说明\n${hint}` : '', base.output || ''].filter(Boolean).join('\n\n') || undefined,
+      outputTitle: base.output ? '查看命令输出' : '查看诊断说明',
+      collapsible: true,
       // 非零退出码是命令的语义输出（grep/find/ls 未命中即非零），不是 Harness
       // 能力调用失败：保持可见但不染红，避免用户把正常探测读成系统报错。
       state: 'completed',
