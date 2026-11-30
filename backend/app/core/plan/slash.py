@@ -205,9 +205,11 @@ DISCOVERY_CAPABILITY_NAMES = frozenset({"capability_search", "capability_describ
 # requirements 里（每轮 payload 必带），比改全局 system prompt 少一次缓存失效。
 SKILL_SCRIPT_EXECUTION_GUIDANCE = (
     "当前员工的技能清单已完整加载，capability_search/capability_describe 不可用，"
-    "不要调用。执行技能包内脚本时：写文件用 write_file/edit_file；运行脚本用 "
-    "run_skill_script(script_path, argv, stdin)。禁止 heredoc(<<)、重定向写文件、"
-    "命令替换 $(...)/反引号和后台进程；命令被安全策略拒绝后不要换词重试同类写法。"
+    "不要调用，技能说明也不需要重复 read。执行脚本时：写文件用 write_file/edit_file；"
+    "运行脚本用 exec_command 或 run_skill_script，按脚本实际依赖选择；"
+    "某个工具连续失败就换另一个，不要反复调整同一工具的参数重试。"
+    "禁止 heredoc(<<)、重定向写文件、命令替换 $(...)/反引号和后台进程；"
+    "命令被安全策略拒绝后不要换词重试同类写法。"
 )
 
 # 技能正文里出现这些词，说明它要求「现查法规/联网核验」。单技能画像下若员工

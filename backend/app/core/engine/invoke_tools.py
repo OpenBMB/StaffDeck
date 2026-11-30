@@ -417,8 +417,9 @@ class _ToolPackageMixin:
                 "notice": (
                     "技能说明与小体积参考文件已完整内联在 package.files；"
                     "truncated=false 的文件不要再用 read_file 重复读取。"
-                    "脚本请用 file_paths 中的路径 + run_skill_script 执行，"
-                    "不要用 ls/pwd/exec_command 找文件或手写 shell 包装。"
+                    "执行脚本用 exec_command（可直接跑本包内脚本）或 run_skill_script；"
+                    "两者选一，连续失败就换另一个，不要反复调整同一工具的参数。"
+                    "file_paths 已给出全部路径，无需 ls/pwd 探测。"
                     "直接应用内联的 prompt、规则和示例推进任务；"
                     "Skill 本身不会生成临时代码或启动第二套 runner。"
                 ),

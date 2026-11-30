@@ -450,6 +450,66 @@ def test_srt_network_settings_preserve_exact_modes(
         deny_path.unlink()
 
 
+def test_srt_allow_read_covers_host_interpreter_for_skill_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """脚本执行必须能读到宿主解释器，否则进程起不来。
+
+    线上现场：同一沙箱里 ``exec_command`` 正常（bash 用 PATH 解析到 /usr 下的
+    python3），而 ``run_skill_script`` 每次都非零退出——因为它的 argv 是
+    ``sys.executable`` 的绝对路径，srt 的 allowRead 只放行 workspace，读不到
+    解释器。这里锁住「解释器目录必须进 allowRead」。
+    """
+    monkeypatch.setattr(command_module, "_srt_supports_allow_all", lambda: True)
+
+    interpreter = Path(sys.executable)
+    roots = command_module._runtime_read_roots(
+        [str(interpreter), "script.py"], level="bin"
+    )
+    assert str(interpreter.parent) in roots
+
+    settings_path = command_module._write_srt_settings(
+        tmp_path, network_mode="all", extra_read_paths=roots
+    )
+    try:
+        allow_read = json.loads(settings_path.read_text())["filesystem"]["allowRead"]
+        assert str(interpreter.parent) in allow_read
+        # workspace 仍然在清单里，放行解释器不能把工作目录挤掉。
+        assert str(tmp_path.resolve()) in allow_read
+    finally:
+        settings_path.unlink()
+
+
+def test_srt_allow_read_handles_symlinked_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """venv 里的 python 常是符号链接，链接目录与目标目录都要放行。"""
+    monkeypatch.setattr(command_module, "_srt_supports_allow_all", lambda: True)
+
+    target_dir = tmp_path / "real-python" / "bin"
+    target_dir.mkdir(parents=True)
+    real_python = target_dir / "python3"
+    real_python.write_text("#!/bin/sh\nexit 0\n")
+    real_python.chmod(0o755)
+
+    link_dir = tmp_path / "venv" / "bin"
+    link_dir.mkdir(parents=True)
+    link = link_dir / "python"
+    link.symlink_to(real_python)
+
+    roots = command_module._runtime_read_roots([str(link)], level="bin")
+    assert str(link_dir) in roots
+    assert str(target_dir) in roots
+
+
+def test_runtime_read_roots_ignores_non_interpreter_paths(tmp_path: Path) -> None:
+    """只有固定名字的解释器才放行，模型可控的任意绝对路径不能进清单。"""
+    script = tmp_path / "evil.sh"
+    script.write_text("echo hi\n")
+
+    assert command_module._runtime_read_roots([str(script), str(tmp_path)]) == ()
+
+
 def test_windows_srt_relies_on_dedicated_user_for_profile_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

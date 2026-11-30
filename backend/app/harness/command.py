@@ -372,21 +372,19 @@ def run_sandboxed_process(
                 network_mode=network_mode,
                 allowed_domains=allowed_domains,
                 sandbox_temp=sandbox_temp_path,
+                # srt 不像 bubblewrap 那样按 argv 挂载运行时目录；它只有一份
+                # 静态 allowRead 清单。脚本执行直接传宿主机解释器绝对路径，
+                # 不放行就连 exec 都失败（现场：run_skill_script exit 2，
+                # 而 exec_command 走 PATH 解析的 python3 正常）。
+                extra_read_paths=_runtime_read_roots(argv, level="bin"),
             )
             sandbox_argv = _srt_argv(settings_path=settings_path, command=command)
         else:
-            runtime_roots: list[Path] = []
-            for item in argv:
-                candidate = Path(str(item))
-                if candidate.is_absolute() and candidate.exists():
-                    # Expose only the runtime installation containing a fixed
-                    # interpreter; the generated runner itself lives inside
-                    # the workspace and needs no extra mount.
-                    if candidate.name in {"python", "python3", "python.exe", "node", "node.exe"}:
-                        resolved_candidate = candidate.resolve()
-                        runtime_roots.extend(
-                            (candidate.parent.parent, resolved_candidate.parent.parent)
-                        )
+            runtime_roots: list[Path] = [
+                root
+                for found in _runtime_read_roots(argv, level="install")
+                if (root := Path(found)).exists()
+            ]
             sandbox_argv = _bubblewrap_argv(
                 sandbox_executable=(
                     _bubblewrap_executable()
@@ -523,12 +521,60 @@ def _seatbelt_executable() -> str:
     return str(Path(executable).resolve(strict=True))
 
 
+def _runtime_read_roots(argv: Sequence[str], *, level: str = "install") -> tuple[str, ...]:
+    """解释器安装目录（供沙箱显式放行）。
+
+    ``run_skill_script`` 的 argv 是可信的固定形态：``[解释器绝对路径, 脚本, ...]``。
+    沙箱必须能读到这个解释器，否则连 exec 都无法完成。
+
+    ``level``：
+    - ``"install"``：解释器上一级（venv 根 / node 安装根），兼容此前
+      bubblewrap 的挂载口径，需要覆盖动态库与标准库；
+    - ``"bin"``：解释器所在目录本身，srt 的静态 allowRead 用它即可，
+      范围更小、子路径仍受 denyRead 约束。
+
+    只识别固定的解释器文件名，避免把模型可控的任意绝对路径塞进放行清单。
+    """
+
+    interpreter_names = {
+        "python",
+        "python3",
+        "python.exe",
+        "python3.exe",
+        "node",
+        "node.exe",
+    }
+    roots: list[str] = []
+    for item in argv:
+        candidate = Path(str(item))
+        if not candidate.is_absolute() or not candidate.exists():
+            continue
+        if candidate.name not in interpreter_names:
+            continue
+        resolved = candidate.resolve()
+        # 必须同时放行**字面路径所在目录**和**解析后的真实目录**：
+        # venv 里的 python 通常是符号链接（.venv/bin/python -> 真实解释器），
+        # 读符号链接本身与读取目标文件是两次不同的访问，只放行其中一个仍会失败。
+        directories = (candidate.parent, resolved.parent)
+        if level == "install":
+            directories = (
+                candidate.parent.parent,
+                resolved.parent.parent,
+            )
+        for directory in directories:
+            text_root = str(directory)
+            if text_root not in roots:
+                roots.append(text_root)
+    return tuple(roots)
+
+
 def _write_srt_settings(
     workspace: Path,
     *,
     network_mode: str = "all",
     allowed_domains: tuple[str, ...] = (),
     sandbox_temp: Path | None = None,
+    extra_read_paths: tuple[str, ...] = (),
 ) -> Path:
     if network_mode not in {"all", "allowlist", "deny"}:
         raise HarnessExecutionError("SANDBOX_POLICY_INVALID", "Unknown sandbox network policy.")
@@ -581,6 +627,15 @@ def _write_srt_settings(
     runtime_root = _bundled_runtime_root()
     if runtime_root is not None:
         allow_read.append(str(runtime_root))
+    # 脚本执行（run_skill_script）的 argv 里带的是**宿主机的解释器绝对路径**
+    # （sys.executable 指向 venv，或 node 安装目录）。srt 只放行 workspace 与
+    # 项目内置运行时，这些解释器默认读不到 → 进程起不来、退出码非零。
+    # exec_command 没这个问题：它由 bash 用 PATH 解析 python3，落在 /usr 白名单内。
+    # 因此这里必须显式放行宿主解释器所在目录，且仅放行目录、仍受 denyRead 约束。
+    for item in extra_read_paths:
+        text_value = str(item)
+        if text_value and text_value not in allow_read:
+            allow_read.append(text_value)
     allow_write = ["."]
     if sandbox_temp is not None:
         resolved_temp = str(sandbox_temp.resolve(strict=True))

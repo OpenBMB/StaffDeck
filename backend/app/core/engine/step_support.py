@@ -130,8 +130,8 @@ UNAVAILABLE_TOOL_CORRECTION_GUIDANCE = (
 
 COMMAND_DENIED_CORRECTION_GUIDANCE = (
     "上一条命令被安全策略拒绝，不要换词重试同类 shell 写法。"
-    "写文件用 write_file/edit_file；执行技能包内脚本用 "
-    "run_skill_script(script_path, argv, stdin)。"
+    "写文件用 write_file/edit_file；执行脚本用 exec_command 或 run_skill_script，"
+    "连续失败就换另一个工具，不要反复调整同一工具参数。"
     "禁止 heredoc(<<)、重定向写文件、命令替换 $(...) 和后台进程。"
 )
 

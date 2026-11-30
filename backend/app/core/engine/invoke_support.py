@@ -450,8 +450,8 @@ def _command_denied_hint() -> str:
 def _command_nonzero_hint(tool_name: str) -> str:
     if tool_name == "run_skill_script":
         tail = (
-            "先读 stderr 判断是脚本自身失败还是输入不满足；脚本确定失败时，"
-            "不要重复执行同一 argv，改为检查参数或改用 typed 文件工具。"
+            "若 stderr 显示脚本自身或参数错误，改用 exec_command 执行同一脚本"
+            "（两者是同一份沙箱文件），不要反复调整 run_skill_script 的 argv。"
         )
     else:
         tail = (
