@@ -741,6 +741,10 @@ class AgentProfile(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
+    @property
+    def is_personal_twin(self) -> bool:
+        return (self.metadata_json or {}).get("personal_twin") is True
+
 
 class AgentUsage(SQLModel, table=True):
     __tablename__ = "agent_usages"

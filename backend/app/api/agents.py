@@ -172,6 +172,8 @@ def create_agent(
     ensure_tenant(db, request.tenant_id)
     user = current_user
     _ensure_request_tenant(request.tenant_id, user)
+    if request.personal_twin and request.is_overall:
+        raise HTTPException(400, "个人分身不能作为开放广场")
     if request.is_overall and not _is_admin_user(user):
         raise HTTPException(status_code=403, detail="Only administrator can create overall agent")
     name = str(request.name or "").strip()
@@ -184,21 +186,28 @@ def create_agent(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail="已存在同名数字员工，请换一个名称")
+    metadata = _metadata_with_creator(request.metadata, user)
+    metadata.pop("personal_twin", None)
+    if request.personal_twin:
+        metadata = _personal_twin_metadata(metadata)
     row = AgentProfile(
         tenant_id=request.tenant_id,
         name=name,
         description=request.description,
-        persona_prompt=request.persona_prompt,
+        persona_prompt=(
+            request.description if request.personal_twin and request.persona_prompt is None
+            else request.persona_prompt
+        ),
         is_overall=request.is_overall,
         status="active",
         harness_max_actions=request.harness_max_actions,
-        metadata_json=_metadata_with_creator(request.metadata or {}, user),
+        metadata_json=metadata,
     )
     db.add(row)
     db.flush()
     if not row.is_overall:
         copy_from_agent_id = request.copy_from_agent_id
-        if request.source_mode == "blank":
+        if request.personal_twin or request.source_mode == "blank":
             pass
         elif copy_from_agent_id:
             source_agent = _get_agent(db, request.tenant_id, copy_from_agent_id)
@@ -435,6 +444,7 @@ def update_agent(
     row = _get_agent(db, request.tenant_id, agent_id)
     user = current_user
     _ensure_can_manage_agent(row, user)
+    personal_twin = row.is_personal_twin
     if request.name is not None:
         name = request.name.strip()
         if not name:
@@ -465,6 +475,10 @@ def update_agent(
         row.metadata_json = _metadata_preserving_creator(
             row.metadata_json or {}, without_directory_projection(incoming), user
         )
+        if personal_twin:
+            row.metadata_json = _personal_twin_metadata(row.metadata_json)
+        else:
+            row.metadata_json.pop("personal_twin", None)
     row.updated_at = utc_now()
     db.add(row)
     if request.metadata is not None and "module_bindings" in request.metadata:
@@ -1221,6 +1235,8 @@ def _agent_api_credential_read(row: APICredential) -> AgentAPICredentialRead:
 def _agent_visible_to_user(row: AgentProfile, user: User) -> bool:
     if _agent_hidden_from_staffdeck(row):
         return False
+    if row.is_personal_twin:
+        return _agent_owned_by_user(row, user)
     if _is_admin_user(user):
         return True
     if row.is_overall:
@@ -1290,6 +1306,8 @@ def _chat_agent_selectable_to_user(row: AgentProfile, user: User, used_agent_ids
         return False
     if _agent_owned_by_user(row, user):
         return True
+    if row.is_personal_twin:
+        return False
     if _agent_published_to_gallery(row):
         return row.id in used_agent_ids
     return _is_admin_user(user)
@@ -1325,6 +1343,8 @@ def _ensure_can_copy_from_agent(row: AgentProfile, user: User) -> None:
 
 def _ensure_can_manage_agent(row: AgentProfile, user: User) -> None:
     _ensure_request_tenant(row.tenant_id, user)
+    if row.is_personal_twin and not _agent_owned_by_user(row, user):
+        raise HTTPException(403, "只有本人可以管理个人分身")
     if _is_admin_user(user):
         return
     if row.is_overall:
@@ -1349,6 +1369,16 @@ def _ensure_admin_user(tenant_id: str, user: User) -> None:
         raise HTTPException(
             status_code=403, detail="Only administrator can update the open gallery"
         )
+
+
+def _personal_twin_metadata(metadata: dict[str, object]) -> dict[str, object]:
+    return {
+        **metadata,
+        "personal_twin": True,
+        "published_to_gallery": False,
+        "shared_user_ids": [],
+        "blank_onboarding": False,
+    }
 
 
 def _metadata_with_creator(metadata: dict[str, object], user: User) -> dict[str, object]:

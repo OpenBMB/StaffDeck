@@ -40,6 +40,7 @@ from app.db.models import (
 )
 from app.llm.model_config_resolver import resolve_model_config_for_runtime
 from app.knowledge.schema import (
+    FeishuDocumentImportRequest,
     KnowledgeBucketRead,
     KnowledgeChunkRead,
     KnowledgeChunkUpdateRequest,
@@ -68,6 +69,8 @@ from app.knowledge.service import (
     chunk_read,
     validate_discovered_skill,
 )
+from app.lark_cli.documents import read_feishu_document
+from app.lark_cli.runner import LarkCliRunError
 from app.security.auth import ensure_current_user_tenant, get_current_user
 from app.security.permissions import (
     ensure_agent_scope_manager,
@@ -126,6 +129,40 @@ def upload_document(
         metadata={"tenant_id": request.tenant_id, "filename": request.filename},
     )
     return job_read(job)
+
+
+@router.post("/documents/feishu", response_model=KnowledgeIngestJobRead)
+def import_feishu_document(
+    request: FeishuDocumentImportRequest,
+    agent_id: str = Query(..., min_length=1),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> KnowledgeIngestJobRead:
+    agent = ensure_agent_scope_manager(db, request.tenant_id, agent_id, current_user)
+    if agent is None or not agent.is_personal_twin or agent.status != "active":
+        raise HTTPException(400, "请先选择自己的个人分身。")
+    try:
+        document = read_feishu_document(
+            db, tenant_id=request.tenant_id, user_id=current_user.id, agent_id=agent_id,
+            url=request.url,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LarkCliRunError as exc:
+        raise HTTPException(422, exc.message) from exc
+    return upload_document(
+        KnowledgeDocumentUploadRequest(
+            tenant_id=request.tenant_id,
+            filename=f"feishu-{document.token}.md",
+            title=document.title,
+            content_base64=base64.b64encode(document.markdown.encode()).decode(),
+            capability_scope=request.capability_scope,
+            metadata={"source_provider": "feishu", "source_url": document.source_url},
+        ),
+        agent_id=agent_id,
+        db=db,
+        current_user=current_user,
+    )
 
 
 @router.post("/okf/import")

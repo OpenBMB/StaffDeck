@@ -16,6 +16,7 @@ class AgentProfileCreateRequest(BaseModel):
     description: Optional[str] = None
     persona_prompt: Optional[str] = None
     is_overall: bool = False
+    personal_twin: bool = False
     source_mode: Literal["copy", "blank"] = "copy"
     copy_from_agent_id: Optional[str] = None
     harness_max_actions: int = Field(default=32, ge=1, le=100)

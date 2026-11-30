@@ -1747,6 +1747,9 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
   const [jobs, setJobs] = useState<Record<string, KnowledgeIngestJobRead>>({});
   const [agentId, setAgentId] = useState(readEmployeeScope);
   const [agentScopeLoaded, setAgentScopeLoaded] = useState(false);
+  const [personalTwinIds, setPersonalTwinIds] = useState<string[]>([]);
+  const [feishuUrl, setFeishuUrl] = useState('');
+  const [importingFeishu, setImportingFeishu] = useState(false);
   const [checkedDiscoveryJobIds, setCheckedDiscoveryJobIds] = useState<string[]>([]);
   const [pendingDiscoveries, setPendingDiscoveries] = useState<KnowledgeDiscoveryRead[]>([]);
   const [discoveryModalOpen, setDiscoveryModalOpen] = useState(false);
@@ -1772,6 +1775,9 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
     loadEmployeeDirectory()
       .then((agentRows) => {
         if (!active) return;
+        setPersonalTwinIds(agentRows
+          .filter((agent) => agent.metadata?.personal_twin === true)
+          .map((agent) => agent.id));
         const resolvedAgentId = resolveKnowledgeAgentScope(agentRows, currentUser, agentId);
         if (resolvedAgentId !== agentId) {
           if (resolvedAgentId) {
@@ -1887,6 +1893,25 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       notify.success('已创建知识库和入库任务');
     } catch (error) {
       notify.error(error instanceof Error ? error.message : '上传失败');
+    }
+  }
+
+  async function importFeishu() {
+    if (!feishuUrl.trim() || importingFeishu || !personalTwinIds.includes(agentId)) return;
+    setImportingFeishu(true);
+    try {
+      const job = await api.post<KnowledgeIngestJobRead>(
+        `/api/enterprise/knowledge/documents/feishu?agent_id=${encodeURIComponent(agentId)}`,
+        { tenant_id: TENANT_ID, url: feishuUrl.trim(), capability_scope: capabilityScope },
+      );
+      setJobs((prev) => ({ ...prev, [job.id]: job }));
+      setFeishuUrl('');
+      void refreshKnowledgeBases();
+      notify.success('已开始导入飞书文档');
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : '导入飞书文档失败');
+    } finally {
+      setImportingFeishu(false);
     }
   }
 
@@ -2007,6 +2032,32 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
             </div>
           </div>
         </FileDropzone>
+        {agentScopeLoaded && personalTwinIds.includes(agentId) && (
+          <form
+            className="flex flex-col gap-2 border-t border-border pt-4"
+            onSubmit={(event) => { event.preventDefault(); void importFeishu(); }}
+          >
+            <label className="text-sm font-semibold" htmlFor="personal-twin-feishu-url">
+              导入飞书文档
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                id="personal-twin-feishu-url"
+                className="min-w-52 flex-1"
+                type="url"
+                maxLength={2048}
+                value={feishuUrl}
+                onChange={(event) => setFeishuUrl(event.target.value)}
+              />
+              <UIButton type="submit" disabled={importingFeishu || !feishuUrl.trim()}>
+                {importingFeishu ? '正在读取飞书文档' : '导入'}
+              </UIButton>
+            </div>
+            <span className="text-xs text-muted-foreground">
+              粘贴云文档或知识库文档链接。使用你在 StaffDeck 中已授权的飞书账号读取正文。
+            </span>
+          </form>
+        )}
         </KCard>
 
         <KCard title="入库任务">
