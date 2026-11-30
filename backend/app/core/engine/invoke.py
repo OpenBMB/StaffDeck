@@ -175,6 +175,11 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
         self.task_frame_id = task_frame_id
         self.model_config = model_config
         self.manifest = manifest
+        # 授权校验用的「当前清单」在一次 run 内只重建一次。Harness 本来就
+        # 跑在冻结快照上（snapshot_revision + 每个能力的 digest），run 期间
+        # 管理员改绑定不该让正在执行的任务半途失信；此前每个 invoke 都全量
+        # build 一次（实测 100ms/次，16 步就是 1.6s），这 1.6s 纯属重复查询。
+        self._authorized_manifest_cache: CapabilityManifest | None = None
         self.active_skill = active_skill
         self.active_skill_id = (
             active_skill.skill_id if active_skill is not None else None
@@ -510,16 +515,20 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
         self,
         frozen: CapabilityDescriptor,
     ) -> CapabilityDescriptor | None:
-        try:
-            current = CapabilityManifestBuilder(self.db).build(
-                self.tenant_id,
-                self.agent_id,
-                self.active_skill,
-                self.active_step_id,
-                web_search=self.web_search_enabled,
-            )
-        except CapabilityAuthorizationError:
-            return None
+        if self._authorized_manifest_cache is None:
+            try:
+                self._authorized_manifest_cache = CapabilityManifestBuilder(
+                    self.db
+                ).build(
+                    self.tenant_id,
+                    self.agent_id,
+                    self.active_skill,
+                    self.active_step_id,
+                    web_search=self.web_search_enabled,
+                )
+            except CapabilityAuthorizationError:
+                return None
+        current = self._authorized_manifest_cache
         return next(
             (
                 item

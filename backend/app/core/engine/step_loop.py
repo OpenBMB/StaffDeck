@@ -105,6 +105,7 @@ class HarnessTaskAgent:
         slot_submission: Mapping[str, Any] | None = None,
         laya_router: Any = None,
         reply_preview_sink: Callable[[str], None] | None = None,
+        forced_actions: list[HarnessAction] | None = None,
     ) -> TaskExecutionResult:
         max_actions = max(1, min(int(max_actions), 100))
         checkpoint = dict(checkpoint or {})
@@ -157,6 +158,10 @@ class HarnessTaskAgent:
         # I2：system prompt 经 lru_cache 缓存，逐字节稳定以命中上游 prompt cache。
         system_prompt = harness_system_prompt()
         pending_actions: list[HarnessAction] = []
+        # 外部强制动作（当前只有「用户显式 /skill」和「单技能自动触发」两种）：
+        # 仅在新帧首轮注入，同帧续轮从 checkpoint 恢复 transcript 后不重复执行。
+        if forced_actions and not transcript:
+            pending_actions.extend(forced_actions)
         # SOP 确定性执行器（P1）：预检索/纯流转/缺槽询问三类场景由代码直接判定，
         # 预填动作序列跳过首轮 task_action LLM 决策；不可判定返回空，走现有链路。
         # 恢复到同一步骤且上次终点是 awaiting_user（等槽位）时，放行场景 A

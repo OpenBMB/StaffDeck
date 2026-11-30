@@ -23,6 +23,7 @@ from app.core.capability.manifest import CapabilityManifestBuilder
 from app.core.base.conversation_projection import ConversationProjection
 from app.core.engine.step_loop import (
     MODEL_UNAVAILABLE_FAILURE_CODE,
+    HarnessAction,
     HarnessExecutionCancelled,
     HarnessExecutionFenced,
     HarnessTaskAgent,
@@ -647,6 +648,7 @@ class _FrameExecutionMixin:
                 ),
                 out_of_scope_task_intents=_sibling_task_intents(self.db, row),
             )
+            forced_skill_action: HarnessAction | None = None
             if (
                 self.slash_command
                 and self.slash_command.kind in {"skill", "tool"}
@@ -659,6 +661,23 @@ class _FrameExecutionMixin:
                     model_manifest,
                     forced,
                 )
+                # 通用技能走「渐进披露」时模型要先 describe 再 read，白白多一轮
+                # task_action 决策。这里把 read 预填成首个动作：技能说明在模型
+                # 第一次决策前就已在 transcript 里，用户显式 /skill 与单技能
+                # 自动触发都受益。工具能力没有这一层，不预填。
+                if forced.kind == "general_skill":
+                    forced_skill_action = HarnessAction(
+                        action="tool",
+                        tool_name=forced.name,
+                        arguments={
+                            "query": (
+                                self.slash_command.prompt
+                                or requirement.source_user_message
+                                or str(request.message)
+                            ),
+                            "operation": "read",
+                        },
+                    )
             self.store.save_requirement(
                 row,
                 requirement.model_dump(mode="json"),
@@ -779,6 +798,9 @@ class _FrameExecutionMixin:
                         request.slot_submission
                         if row.source_turn_id == self.user_message_id
                         else None
+                    ),
+                    forced_actions=(
+                        [forced_skill_action] if forced_skill_action is not None else None
                     ),
                     # 流式轮次：2026-10-19 起关闭「决策 JSON 正文预览」通道。
                     # 预览会让正文跟随上游分包节奏抖动；改为不流式生成，由

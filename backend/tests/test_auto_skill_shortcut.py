@@ -1,0 +1,383 @@
+"""「只绑一个技能就自动调用」快捷路径的守卫测试。
+
+线上 session 的教训：员工只绑了 1 个通用技能，用户直接 describe 业务描述时
+模型走了 16 步（3 次空的知识库搜索 + 11 次 exec_command）撞上动作上限，
+回复只有一句「已达到本轮自动执行上限」。这里逐条锁住快捷路径的守卫，防止
+后续放宽导致有 SOP / 知识库 / 场景的员工被误抢。
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+from app.core.base.request_compiler import (
+    CapabilityDescriptor,
+    CapabilityManifest,
+    TaskRequirement,
+)
+from app.core.engine import step_loop as harness_agent_module
+from app.core.engine.step_defs import HarnessAction
+from app.core.engine.step_loop import HarnessTaskAgent
+from app.core.plan.slash import auto_skill_selection
+from app.db.models import ChatSession, ModelConfig, Skill
+
+
+class _FakeDB:
+    """快捷路径只查一次场景绑定；空结果表示没有场景。"""
+
+    def __init__(self, *, scene_rows: list[Any] | None = None) -> None:
+        self.scene_rows = scene_rows or []
+
+    def exec(self, _statement: Any) -> Any:
+        return SimpleNamespace(all=lambda: list(self.scene_rows))
+
+
+def _session(**updates: Any) -> ChatSession:
+    values: dict[str, Any] = {
+        "id": "session-1",
+        "tenant_id": "tenant-demo",
+        "user_id": "user-1",
+        "agent_id": "agent-1",
+    }
+    values.update(updates)
+    return ChatSession(**values)
+
+
+def _skill_descriptor(slug: str = "risk-description-checker") -> CapabilityDescriptor:
+    return CapabilityDescriptor(
+        capability_id="genskill-1",
+        name=f"general_skill.{slug}",
+        kind="general_skill",
+        metadata={"slug": slug},
+    )
+
+
+def _manifest(*descriptors: CapabilityDescriptor) -> CapabilityManifest:
+    return CapabilityManifest(available=list(descriptors))
+
+
+def _sop() -> Skill:
+    return Skill(
+        tenant_id="tenant-demo",
+        skill_id="refund",
+        name="退款流程",
+        status="published",
+        content_json={"start_node_id": "start", "nodes": []},
+    )
+
+
+def test_auto_skill_hits_when_only_one_skill_is_bound() -> None:
+    traces: list[tuple[str, dict[str, Any]]] = []
+    selection = auto_skill_selection(
+        _FakeDB(),
+        _session(),
+        "储值金额人民币30,000元，赠送滑雪权益50次",
+        _manifest(_skill_descriptor()),
+        [],
+        None,
+        "normal",
+        on_trace=lambda text, extra: traces.append((text, extra)),
+    )
+
+    assert selection is not None
+    assert selection.kind == "skill"
+    assert selection.target == "risk-description-checker"
+    assert selection.prompt == "储值金额人民币30,000元，赠送滑雪权益50次"
+    assert selection.raw == "/skill risk-description-checker"
+    assert traces and traces[0][1]["auto_triggered"] is True
+
+
+def test_auto_skill_skips_when_two_skills_are_bound() -> None:
+    assert (
+        auto_skill_selection(
+            _FakeDB(),
+            _session(),
+            "帮我核查这段话",
+            _manifest(
+                _skill_descriptor("checker-a"),
+                _skill_descriptor("checker-b"),
+            ),
+            [],
+            None,
+            "normal",
+        )
+        is None
+    )
+
+
+def test_auto_skill_skips_when_knowledge_or_tool_is_bound() -> None:
+    """有知识库/工具时决策空间非空：不能靠快捷路径替用户选能力。"""
+
+    knowledge = CapabilityDescriptor(
+        capability_id="kb.search",
+        name="knowledge_search",
+        kind="knowledge",
+    )
+    tool = CapabilityDescriptor(
+        capability_id="tool-1",
+        name="tool.web_search",
+        kind="tool",
+    )
+    for extra in (knowledge, tool):
+        assert (
+            auto_skill_selection(
+                _FakeDB(),
+                _session(),
+                "帮我核查这段话",
+                _manifest(_skill_descriptor(), extra),
+                [],
+                None,
+                "normal",
+            )
+            is None
+        )
+
+
+def test_auto_skill_skips_when_sop_or_scene_is_bound() -> None:
+    assert (
+        auto_skill_selection(
+            _FakeDB(),
+            _session(),
+            "帮我核查这段话",
+            _manifest(_skill_descriptor()),
+            [_sop()],
+            None,
+            "normal",
+        )
+        is None
+    )
+    assert (
+        auto_skill_selection(
+            _FakeDB(scene_rows=["scene-1"]),
+            _session(),
+            "帮我核查这段话",
+            _manifest(_skill_descriptor()),
+            [],
+            None,
+            "normal",
+        )
+        is None
+    )
+
+
+def test_auto_skill_skips_smalltalk_handoff_and_slash() -> None:
+    for text in ("你好", "谢谢", "转人工", "/skill risk-description-checker 核查这段话"):
+        assert (
+            auto_skill_selection(
+                _FakeDB(),
+                _session(),
+                text,
+                _manifest(_skill_descriptor()),
+                [],
+                None,
+                "normal",
+            )
+            is None
+        ), text
+
+
+def test_auto_skill_skips_active_sop_and_pending_context() -> None:
+    cases = [
+        _session(active_skill_id="refund"),
+        _session(active_step_id="confirm"),
+        _session(pending_tasks_json=[{"task_id": "t1"}]),
+        _session(awaiting_input_json={"question": "哪天？"}),
+    ]
+    for session in cases:
+        assert (
+            auto_skill_selection(
+                _FakeDB(),
+                session,
+                "帮我核查这段话",
+                _manifest(_skill_descriptor()),
+                [],
+                None,
+                "normal",
+            )
+            is None
+        )
+
+
+def test_auto_skill_allows_handoff_frame_like_faq_shortcut() -> None:
+    """转人工挂起帧不挡：与 FAQ 短路一致，用户继续提问仍该走技能。"""
+
+    frames = [{"kind": "conversation", "status": "handoff"}]
+    assert (
+        auto_skill_selection(
+            _FakeDB(),
+            _session(),
+            "帮我核查这段话",
+            _manifest(_skill_descriptor()),
+            [],
+            frames,
+            "normal",
+        )
+        is not None
+    )
+
+
+def _model_config() -> ModelConfig:
+    return ModelConfig(
+        id="model-test",
+        tenant_id="tenant-demo",
+        name="测试模型",
+        api_key_encrypted="test",
+        model="test-model",
+    )
+
+
+def test_forced_action_runs_before_first_llm_decision(monkeypatch: Any) -> None:
+    """预填的技能加载动作必须是第一个工具调用，且不消耗决策轮。"""
+
+    decisions: list[Any] = []
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig) -> None:
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, _payload: dict[str, Any]
+        ) -> dict[str, Any]:
+            decisions.append(1)
+            return {
+                "action": "finish",
+                "status": "completed",
+                "task_summary": "已核查",
+                "reply_fragment": "完成",
+            }
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+    invoked: list[tuple[str, dict[str, Any]]] = []
+
+    def _invoke(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        invoked.append((name, arguments))
+        return {"success": True}
+
+    result = HarnessTaskAgent().run(
+        TaskRequirement(
+            task_frame_id="task-auto-skill",
+            kind="conversation",
+            goal="核查储值描述",
+            source_user_message="储值金额30,000元，赠送滑雪权益50次",
+            capability_manifest=_manifest(_skill_descriptor()),
+        ),
+        _model_config(),
+        _invoke,
+        max_actions=4,
+        forced_actions=[
+            HarnessAction(
+                action="tool",
+                tool_name="general_skill.risk-description-checker",
+                arguments={
+                    "query": "储值金额30,000元，赠送滑雪权益50次",
+                    "operation": "read",
+                },
+            )
+        ],
+    )
+
+    assert invoked[0][0] == "general_skill.risk-description-checker"
+    assert invoked[0][1]["operation"] == "read"
+    assert len(decisions) == 1  # 首个动作零 LLM，只有 finish 走了一次决策
+    assert result.status == "completed"
+
+
+def test_forced_action_not_replayed_on_resumed_frame(monkeypatch: Any) -> None:
+    """同帧续轮 checkpoint 已有 transcript，不能再把技能读一遍。"""
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig) -> None:
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, _payload: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {
+                "action": "finish",
+                "status": "completed",
+                "task_summary": "续轮完成",
+                "reply_fragment": "完成",
+            }
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+    invoked: list[str] = []
+    HarnessTaskAgent().run(
+        TaskRequirement(
+            task_frame_id="task-auto-skill",
+            kind="conversation",
+            goal="核查储值描述",
+            capability_manifest=_manifest(_skill_descriptor()),
+        ),
+        _model_config(),
+        lambda name, _arguments: invoked.append(name) or {"success": True},
+        max_actions=4,
+        checkpoint={
+            "task_frame_id": "task-auto-skill",
+            "transcript": [{"role": "assistant", "content": "上一轮已加载技能"}],
+        },
+        forced_actions=[
+            HarnessAction(
+                action="tool",
+                tool_name="general_skill.risk-description-checker",
+                arguments={"query": "x", "operation": "read"},
+            )
+        ],
+    )
+
+    assert "general_skill.risk-description-checker" not in invoked
+
+
+def test_authorized_manifest_rebuilt_once_per_run(monkeypatch: Any) -> None:
+    """预热判断：一次 run 里授权清单只重建一次，而不是每个工具调用都重建。"""
+
+    from app.core.engine import invoke as invoke_module
+
+    builds: list[Any] = []
+
+    class FakeBuilder:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        def build(self, *_args: Any, **_kwargs: Any) -> CapabilityManifest:
+            builds.append(1)
+            return _manifest(_skill_descriptor())
+
+    monkeypatch.setattr(invoke_module, "CapabilityManifestBuilder", FakeBuilder)
+
+    invoker = invoke_module.HarnessCapabilityInvoker.__new__(
+        invoke_module.HarnessCapabilityInvoker
+    )
+    invoker.db = None
+    invoker.tenant_id = "tenant-demo"
+    invoker.agent_id = "agent-1"
+    invoker.active_skill = None
+    invoker.active_step_id = None
+    invoker.web_search_enabled = False
+    invoker._authorized_manifest_cache = None
+    descriptor = _skill_descriptor()
+
+    for _ in range(4):
+        assert invoker._currently_authorized_descriptor(descriptor) is not None
+
+    assert len(builds) == 1
+
+
+def test_empty_capability_search_tells_model_to_stop_searching() -> None:
+    """零结果必须明说「未配置」，否则模型会连续换词搜索空能力。"""
+
+    from app.core.engine.invoke import HarnessCapabilityInvoker
+
+    invoker = HarnessCapabilityInvoker.__new__(HarnessCapabilityInvoker)
+    invoker.manifest = CapabilityManifest(snapshot_revision="rev-1")
+    invoker._descriptors = {}
+    invoker._emit_trace = lambda *_args, **_kwargs: None
+
+    payload = invoker._search_capabilities(
+        {"query": "knowledge_search 知识检索 法规库", "kinds": ["knowledge"]}
+    )
+
+    assert payload["success"] is True
+    assert payload["data"]["match_count"] == 0
+    assert "未配置此类能力" in payload["data"]["notice"]
+    assert "请勿换词反复搜索" in payload["data"]["notice"]

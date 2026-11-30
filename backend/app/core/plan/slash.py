@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel
 
@@ -11,7 +11,7 @@ from app.core.base.request_compiler import (
     CapabilityManifest,
     TaskRequirement,
 )
-from app.db.models import ChatSession, Skill, new_id
+from app.db.models import AgentResourceBinding, ChatSession, Skill, new_id
 from app.session.session_schema import PlannedTaskFrame, TurnPlan
 
 
@@ -195,6 +195,124 @@ def build_slash_turn_plan(
                 source_message=message,
             )
         ],
+    )
+
+
+def auto_skill_selection(
+    db: Any,
+    session: ChatSession,
+    message: str,
+    manifest: CapabilityManifest,
+    available_skills: list[Skill],
+    task_frame_state: list[dict[str, Any]] | None,
+    interaction_mode: str,
+    *,
+    on_trace: Callable[[str, dict[str, Any]], None] | None = None,
+) -> SlashCommandSelection | None:
+    """「这个数字员工只绑了一个技能」时，把本轮当成用户显式 ``/skill`` 处理。
+
+    为什么值得做：只绑一个通用技能（无 SOP、无知识库、无工具、无场景）时，
+    LLM 在规划阶段没有任何路由决策空间，Harness 里也没有第二个业务能力可
+    选。但现状仍要先花一次 planner LLM，再花一次 task_action 决策去
+    ``capability_describe``，然后模型往往还会连搜几轮根本不存在的知识库/
+    联网工具——生产 session 里实测 16 步撞上动作上限，回复只有一句
+    「已达到本轮自动执行上限」。
+
+    命中后返回一个虚拟的 ``/skill <slug>`` selection，下游完全复用显式斜杠
+    的能力强制注入路径（``force_capability_for_requirement``），不新增
+    execution_mode，也不需要持久化任何新字段。FAQ 优先级由调用方保证：
+    本函数只在 FAQ 短路未命中之后才评估。
+
+    守卫逐条都不能少（任何一条不满足即返回 None，回落原链路）：
+    - normal 模式、无活跃 SOP / 待处理任务 / 待补槽 / 进行中帧；
+    - 消息非空、非 ``/`` 开头（显式命令已有自己的路径）、非转人工、非寒暄；
+    - manifest 里恰好一个可用通用技能，且没有可用工具 / 知识库能力；
+    - 没有激活的场景实例（场景直通已在更前面评估，未命中也说明本轮有其他
+      业务语义，不抢）。
+    """
+
+    from app.core.knowledge_flow.prefetch import is_smalltalk
+    from app.core.plan.planner_fastpath import is_handoff_intent
+
+    if interaction_mode != "normal":
+        return None
+    if (
+        str(session.active_skill_id or "").strip()
+        or str(session.active_step_id or "").strip()
+        or session.pending_tasks_json
+        or session.awaiting_input_json
+        or available_skills
+    ):
+        return None
+    blocking_frames = [
+        frame
+        for frame in (task_frame_state or [])
+        if not (
+            str(frame.get("kind") or "") == "conversation"
+            and str(frame.get("status") or "") == "handoff"
+        )
+    ]
+    if blocking_frames:
+        return None
+    text = " ".join(str(message or "").split()).strip()
+    if not text or text.startswith("/") or is_smalltalk(text) or is_handoff_intent(text):
+        return None
+
+    available = [
+        item
+        for item in manifest.available
+        if getattr(item, "available", True)
+    ]
+    # sop_specific 技能是给某个流程节点显式授权的，不属于「员工随身技能」。
+    skills = [
+        item
+        for item in available
+        if item.kind == "general_skill"
+        and getattr(item, "capability_scope", "general") == "general"
+    ]
+    other_business = [
+        item for item in available if item.kind in {"tool", "knowledge"}
+    ]
+    if len(skills) != 1 or other_business:
+        return None
+    target = skills[0]
+    slug = str((target.metadata or {}).get("slug") or "").strip()
+    if not slug:
+        slug = str(target.name or "").removeprefix("general_skill.").strip()
+    if not slug:
+        return None
+
+    # 场景绑定不进 manifest；有场景就说明「只绑了一个技能」这个前提不成立。
+    from sqlmodel import select
+
+    try:
+        scene_rows = db.exec(
+            select(AgentResourceBinding.id).where(
+                AgentResourceBinding.tenant_id == session.tenant_id,
+                AgentResourceBinding.agent_id == (session.agent_id or ""),
+                AgentResourceBinding.resource_type == "scene",
+                AgentResourceBinding.status == "active",
+            )
+        ).all()
+    except Exception:  # noqa: BLE001 - 查询失败按「有场景」保守回落
+        return None
+    if scene_rows:
+        return None
+
+    if on_trace is not None:
+        on_trace(
+            f"仅绑定一个技能，自动调用：{slug}",
+            {
+                "auto_skill": slug,
+                "auto_triggered": True,
+                "query": text,
+            },
+        )
+    return SlashCommandSelection(
+        kind="skill",
+        target=slug,
+        prompt=text,
+        raw=f"/skill {slug}",
     )
 
 

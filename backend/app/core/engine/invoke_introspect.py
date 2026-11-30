@@ -493,6 +493,18 @@ class _CapabilityInfoMixin:
             kinds=kinds,
             limit=limit,
         )
+        if matches:
+            notice = "搜索结果仍未激活；选择后调用 capability_describe 加载完整 schema。"
+        else:
+            # 生产 session 实测：员工只绑了 1 个技能时，模型连续 8 次
+            # capability_search 找根本不存在的「知识库 / 联网检索」，每次
+            # match_count=0 却仍收到「选择后 describe」的提示，于是继续搜。
+            # 零结果必须明确说「这里没有」，否则是在鼓励重复搜索。
+            notice = (
+                "当前数字员工未配置此类能力（match_count=0）；请勿换词反复搜索。"
+                "请只使用 task_requirement.capability_manifest 中已列出的能力完成任务，"
+                "或说明当前能力无法完成。"
+            )
         payload = {
             "snapshot_revision": self.manifest.snapshot_revision,
             "query": query,
@@ -500,9 +512,7 @@ class _CapabilityInfoMixin:
                 catalog_entry(item).model_dump(mode="json") for item in matches
             ],
             "match_count": len(matches),
-            "notice": (
-                "搜索结果仍未激活；选择后调用 capability_describe 加载完整 schema。"
-            ),
+            "notice": notice,
         }
         self._emit_trace(
             "capability_search_completed",

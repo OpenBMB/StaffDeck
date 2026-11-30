@@ -48,6 +48,7 @@ from app.core.engine.session import HarnessTurnStore
 from app.core.plan.slash import (
     SlashCommandError,
     SlashCommandSelection,
+    auto_skill_selection,
     build_slash_turn_plan,
     force_capability_for_requirement,
     parse_slash_command,
@@ -369,51 +370,83 @@ class _TurnRunMixin:
                             request.interaction_mode,
                         )
                     else:
-                        # 意图识别缓存：指纹含全部 planner 输入，命中即省一次模型调用；
-                        # Redis 不可用/指纹不可算 → 直接走原调用，行为与改造前一致。
-                        plan = None
-                        intent_cache_key = _intent_cache_key(
+                        # 单技能直通：FAQ 未命中之后、意图缓存之前。只绑了一个
+                        # 通用技能（无 SOP / 知识库 / 工具 / 场景）时，规划阶段
+                        # 没有路由决策空间，直接当成用户显式 /skill 处理；下游
+                        # 复用 slash 的能力强制注入，不必再让模型「发现」技能。
+                        auto_selection = auto_skill_selection(
+                            self.db,
                             session,
+                            execution_request.message,
+                            self.manifests.build(
+                                request.tenant_id,
+                                session.agent_id,
+                                None,
+                                None,
+                                light=True,
+                            ),
                             routing_skills,
-                            request,
-                            conversation_context,
-                            memory_context,
                             planner_state,
+                            request.interaction_mode,
+                            on_trace=lambda text, extra: self._emit_stream_status(
+                                "skill", text, **(extra or {})
+                            ),
                         )
-                        if intent_cache_key:
-                            cached_plan = get_json(intent_cache_key)
-                            if isinstance(cached_plan, dict):
-                                try:
-                                    plan = TurnPlan.model_validate(cached_plan)
-                                except Exception:  # noqa: BLE001 - 缓存损坏按未命中处理
-                                    plan = None
-                        if plan is None:
-                            # planner 是在 user_message_received 事件转发到 stream worker
-                            # 之前执行的，其 LLM span 若不显式携带 turn_id，诊断脚本就无法
-                            # 把 planner 慢调用归因到具体 turn（观测缺口）。ContextVar
-                            # 属性合并机制允许这里直接注入。
-                            from app.observability.spans import llm_span_attributes
-
-                            with llm_span_attributes(
-                                turn_id=self.user_message_id,
-                                user_message_id=self.user_message_id,
-                            ):
-                                plan = self.planner.plan(
-                                    _turn_planner_message(request),
-                                    session,
-                                    routing_skills,
-                                    planner_model_config,
-                                    deepcopy(conversation_context),
-                                    memory_context,
-                                    planner_state,
-                                    interaction_mode=request.interaction_mode,
-                                )
+                        if auto_selection is not None:
+                            self.slash_command = auto_selection
+                            plan = build_slash_turn_plan(
+                                auto_selection,
+                                execution_request.message,
+                                session,
+                                routing_skills,
+                                planner_state,
+                            )
+                        else:
+                            # 意图识别缓存：指纹含全部 planner 输入，命中即省一次模型调用；
+                            # Redis 不可用/指纹不可算 → 直接走原调用，行为与改造前一致。
+                            plan = None
+                            intent_cache_key = _intent_cache_key(
+                                session,
+                                routing_skills,
+                                request,
+                                conversation_context,
+                                memory_context,
+                                planner_state,
+                            )
                             if intent_cache_key:
-                                set_json(
-                                    intent_cache_key,
-                                    plan.model_dump(mode="json"),
-                                    ttl_seconds=INTENT_CACHE_TTL_SECONDS,
-                                )
+                                cached_plan = get_json(intent_cache_key)
+                                if isinstance(cached_plan, dict):
+                                    try:
+                                        plan = TurnPlan.model_validate(cached_plan)
+                                    except Exception:  # noqa: BLE001 - 缓存损坏按未命中处理
+                                        plan = None
+                            if plan is None:
+                                # planner 是在 user_message_received 事件转发到 stream worker
+                                # 之前执行的，其 LLM span 若不显式携带 turn_id，诊断脚本就无法
+                                # 把 planner 慢调用归因到具体 turn（观测缺口）。ContextVar
+                                # 属性合并机制允许这里直接注入。
+                                from app.observability.spans import llm_span_attributes
+
+                                with llm_span_attributes(
+                                    turn_id=self.user_message_id,
+                                    user_message_id=self.user_message_id,
+                                ):
+                                    plan = self.planner.plan(
+                                        _turn_planner_message(request),
+                                        session,
+                                        routing_skills,
+                                        planner_model_config,
+                                        deepcopy(conversation_context),
+                                        memory_context,
+                                        planner_state,
+                                        interaction_mode=request.interaction_mode,
+                                    )
+                                if intent_cache_key:
+                                    set_json(
+                                        intent_cache_key,
+                                        plan.model_dump(mode="json"),
+                                        ttl_seconds=INTENT_CACHE_TTL_SECONDS,
+                                    )
         self._renew_session_lease()
         self._raise_if_cancelled(request, session)
         slot_hydration = SlotHydrationPolicy.hydrate_plan(
