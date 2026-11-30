@@ -473,6 +473,22 @@ def _command_timeout_message(data: dict[str, Any]) -> str:
 
 
 def _is_user_facing_workspace_file(path: str) -> bool:
+    """自动发现时，判断一个变更文件是否应该出现在「生成文件」列表里。
+
+    设计意图：``write_file`` 明确提示「文件已写入隔离工作区；如需提供给用户
+    下载，请在校验完成后显式调用 publish_artifact」。也就是说**下载列表本应
+    由显式声明驱动**，自动发现只是「模型忘了调用」时的兜底。
+
+    但兜底不能等于「把所有变过的文件都端给用户」。现场故障（2026-11）：
+    技能先用 ``write_file`` 写 ``risk_report.json`` 作为 ``generate_report.py``
+    的输入，再生成 ``风险描述核查报告.docx``。中间 JSON 也被登记进产物，
+    用户下到「生成文件」里混着两个文件，删都删不掉（登记记录只增不删）。
+
+    所以这里在原有「目录/后缀」过滤之上，再排除**中间产物形态**：结构化
+    数据文件（json/jsonl/yaml/csv 等）。它们对模型是工作数据，对用户不是
+    交付物；真需要交付时，模型可以显式 ``publish_artifact`` 声明。
+    """
+
     parts = Path(path).parts
     if not parts:
         return False
@@ -494,4 +510,32 @@ def _is_user_facing_workspace_file(path: str) -> bool:
         for part in parts
     ):
         return False
-    return Path(path).suffix.lower() not in {".pyc", ".pyo", ".part", ".tmp"}
+    suffix = Path(path).suffix.lower()
+    if suffix in {".pyc", ".pyo", ".part", ".tmp"}:
+        return False
+    # 中间产物：脚本的输入数据与临时配置，不是给用户下载的成品。
+    return suffix not in _INTERMEDIATE_ARTIFACT_SUFFIXES
+
+
+#: 自动发现时视为「中间产物」的后缀。判据是「机器消费的工作数据」——
+#: 它们由模型/脚本产出再消费，用户要的是最终报告（docx/pdf/xlsx/图片等）。
+#: 需要交付这类文件时走显式 ``publish_artifact``，不受本名单限制。
+_INTERMEDIATE_ARTIFACT_SUFFIXES = frozenset(
+    {
+        ".json",
+        ".jsonl",
+        ".ndjson",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".csv",
+        ".tsv",
+        ".log",
+        ".lock",
+        ".sqlite",
+        ".sqlite3",
+        ".parquet",
+    }
+)

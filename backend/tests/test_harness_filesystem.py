@@ -704,6 +704,30 @@ def _execute(
     return dict(result.data)
 
 
+def test_delete_missing_file_is_not_retryable(tmp_path: Path) -> None:
+    """删一个已不存在的文件：报 NOT_FOUND，但必须标成不可重试。
+
+    清理场景（技能收尾删中间产物）里，路径对不上是常态而不是故障。
+    若这里标成可重试，模型会换写法反复删，把动作预算耗在清理上，
+    最后以「次数上限」收场 —— 这正是 2026-11 的现场故障。
+    """
+
+    executor, context = _harness(tmp_path)
+    result = executor.execute(
+        context,
+        HarnessToolCall(
+            call_id="call-delete-missing",
+            name="delete_file",
+            arguments={"path": "risk_report.json"},
+        ),
+    )
+
+    assert result.success is False
+    assert result.error is not None
+    assert result.error.code == "NOT_FOUND"
+    assert result.error.retryable is False
+
+
 def _execute_failure(
     executor: HarnessExecutor,
     context: HarnessToolContext,

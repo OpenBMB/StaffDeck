@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -22,12 +23,17 @@ from app.core.engine.step_loop import (
     MODEL_UNAVAILABLE_FAILURE_CODE,
     HarnessExecutionFenced,
 )
+from app.core.engine.session import harness_task_workspace_path
 from app.core.sop.slots.form import build_slot_form
 from app.db.models import (
     ChatSession,
     HarnessTaskFrameRecord,
     Message,
     Skill,
+)
+from app.harness.artifacts import (
+    HarnessArtifactAccessError,
+    normalize_harness_artifact_path,
 )
 from app.knowledge.citations import citation_identity, renumber_citations
 from app.session.session_schema import ChatTurnRequest, StepAgentResult
@@ -420,6 +426,75 @@ def _aggregate_artifacts(
             if len(artifacts) >= 20:
                 return artifacts
     return artifacts
+
+
+def _drop_deleted_artifacts(
+    artifacts: list[dict[str, Any]],
+    db: Any,
+    *,
+    tenant_id: str,
+    session_id: str,
+) -> list[dict[str, Any]]:
+    """剔除「登记过但文件已经不在」的产物条目。
+
+    产物列表在单轮内是**只增不删**的：``_merge_discovered_artifacts`` 只会
+    append，``delete_file`` 也只是把文件移进 ``.harness-trash``，不会撤销
+    登记。于是模型「生成 JSON → 再删掉」之后，文件没了、下载列表里却还挂着
+    一个点不动的条目——用户的要求是「下载里不应该有中间产物」。
+
+    这里做最后一道闸门：交付前确认文件仍然存在。非 ``workspace_file``
+    类型的条目（``human_handoff`` 等）没有文件，原样保留。
+
+    路径不可信时**保留**条目而不是丢弃：``normalize`` 失败只说明这条记录
+    形态异常，直接删会让用户看到「明明生成了却没有」——那是更糟的失败。
+    """
+
+    kept: list[dict[str, Any]] = []
+    roots: dict[str, Path | None] = {}
+    for artifact in artifacts:
+        if artifact.get("type") != "workspace_file":
+            kept.append(artifact)
+            continue
+        try:
+            relative = normalize_harness_artifact_path(str(artifact.get("path") or ""))
+        except HarnessArtifactAccessError:
+            kept.append(artifact)
+            continue
+        frame_id = str(artifact.get("task_frame_id") or "").strip()
+        if frame_id not in roots:
+            roots[frame_id] = _artifact_workspace_root(
+                db, tenant_id=tenant_id, session_id=session_id, task_frame_id=frame_id
+            )
+        root = roots[frame_id]
+        if root is None:
+            # 解析不出工作区就无从判断，保守保留（宁多一个也不要吞掉真产物）。
+            kept.append(artifact)
+            continue
+        if (root / relative).is_file():
+            kept.append(artifact)
+    return kept
+
+
+def _artifact_workspace_root(
+    db: Any,
+    *,
+    tenant_id: str,
+    session_id: str,
+    task_frame_id: str,
+) -> Path | None:
+    """按产物所属任务帧解析它的工作区根目录；解析失败返回 ``None``。"""
+
+    if not task_frame_id:
+        return None
+    try:
+        return harness_task_workspace_path(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            task_frame_id=task_frame_id,
+            db=db,
+        )
+    except (OSError, ValueError):
+        return None
 
 
 def _merge_discovered_artifacts(

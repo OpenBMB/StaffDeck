@@ -229,6 +229,21 @@ class _ToolPackageMixin:
         }
         if error_code in {"COMMAND_DENIED"}:
             error["hint"] = _command_denied_hint()
+        if name == "delete_file" and error_code == "NOT_FOUND":
+            # 「删一个已经不存在的文件」在清理场景下是**已完成**，不是失败。
+            #
+            # 现场故障（2026-11）：技能让模型在生成报告后删掉中间的
+            # risk_report.json。路径一旦对不上（写到别处 / 已被收走），
+            # 模型看到 NOT_FOUND 就换写法重试，甚至改用 exec_command rm，
+            # 把动作预算耗在清理上，最后以「次数上限」收场。
+            #
+            # 所以这里直接给出「跳过」的判定，而不是让它自己猜该不该重试。
+            error["message"] = "目标文件不存在（可能已被删除或路径不同）。"
+            error["hint"] = (
+                "若这是清理临时文件的收尾步骤，请直接视为已完成并继续回复用户；"
+                "不要重试 delete_file，也不要改用 exec_command rm。"
+            )
+            error["retryable"] = False
         return {
             "success": False,
             "error": error,

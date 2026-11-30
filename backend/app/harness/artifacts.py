@@ -163,8 +163,16 @@ def publish_harness_artifacts(
     operation: str = "publish_artifact",
     max_artifacts: int = 20,
     max_file_bytes: int = 50 * 1024 * 1024,
+    skip_missing: bool = False,
 ) -> list[dict[str, object]]:
-    """Validate explicitly declared workspace files and build public metadata."""
+    """Validate explicitly declared workspace files and build public metadata.
+
+    ``skip_missing`` 为真时，遇到「文件已不存在」的声明就跳过该条而不是抛错。
+    自动发现（``publish_changed_harness_artifacts``）必须用它：快照 diff
+    是在命令结束后算的，期间又被删掉/移走的文件会让整批发现失败，
+    结果是**一个被删的中间产物把同批其它正常产物一起吞掉**。
+    """
+
     published: list[dict[str, object]] = []
     seen: set[str] = set()
     for declaration in declarations[:max_artifacts]:
@@ -176,7 +184,12 @@ def publish_harness_artifacts(
         path = normalize_harness_artifact_path(str(raw_path or ""))
         if path in seen:
             continue
-        opened = open_harness_artifact(workspace_root, path)
+        try:
+            opened = open_harness_artifact(workspace_root, path)
+        except HarnessArtifactAccessError:
+            if skip_missing:
+                continue
+            raise
         try:
             if opened.size > max_file_bytes:
                 raise HarnessArtifactAccessError("Harness artifact exceeds the file-size limit.")
@@ -261,6 +274,9 @@ def publish_changed_harness_artifacts(
         operation=operation,
         max_artifacts=max_artifacts,
         max_file_bytes=max_file_bytes,
+        # 自动发现必须容忍「发现时文件已不在」：命令跑完与被发现之间还有
+        # 删除/移动，抛错会让整批发现失败，把同批正常产物一起吞掉。
+        skip_missing=True,
     )
 
 

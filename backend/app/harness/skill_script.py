@@ -69,7 +69,19 @@ def run_skill_script(
         workspace=workspace,
         argv=command,
         stdin_bytes=arguments.stdin.encode("utf-8"),
-        cwd=script.parent,
+        # cwd 必须是**工作区根**，不能是 script.parent。
+        #
+        # 现场故障（2026-11）：技能说明里的调用写法是
+        #   python3 <skill目录>/scripts/generate_report.py \
+        #     --input risk_report.json --output 风险描述核查报告.docx
+        # 相对路径是相对工作区写的。但旧实现传 cwd=script.parent，脚本
+        # 于是去 .harness/skill-packages/<pkg>/scripts/ 里找 risk_report.json，
+        # 直接报「找不到输入文件」。模型只好改用绝对路径、把中间产物写到
+        # 别处，甚至改用 exec_command 绕过——链路因此变得更不稳定。
+        #
+        # 与 exec_command 保持一致（那边默认 cwd 就是工作区根），同一个技能
+        # 无论走哪个工具，相对路径的解析结果都一样。
+        cwd=workspace,
         timeout_seconds=arguments.timeout_seconds,
         output_limit=max(
             1,

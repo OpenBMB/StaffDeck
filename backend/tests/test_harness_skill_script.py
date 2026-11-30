@@ -69,6 +69,13 @@ def test_run_skill_script_uses_typed_argv_for_materialized_python(
     assert result.data["ok"] is True
     assert captured["argv"] == ["python-runtime", str(script), "--city", "北京"]
     assert captured["stdin_bytes"] == b"input"
+    # cwd 必须是工作区根，不能是 script.parent。
+    #
+    # 现场故障（2026-11）：技能说明写的是相对路径调用
+    #   python3 <skill>/scripts/generate_report.py --input risk_report.json
+    # 旧实现传 cwd=script.parent，脚本于是去 skill-packages/<pkg>/scripts/
+    # 里找 risk_report.json，直接报「找不到输入文件」。
+    assert captured["cwd"] == tmp_path.resolve()
 
 
 def test_run_skill_script_reports_nonzero_exit_as_failed_status(

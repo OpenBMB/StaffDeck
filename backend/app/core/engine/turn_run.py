@@ -108,6 +108,7 @@ from app.core.engine.turn_support import (
     _combine_results,
     _defer_failed_step_after_completed_checkpoint,
     _dependency_order,
+    _drop_deleted_artifacts,
     _enforce_required_slots,
     _globalize_citations,
     _inject_handoff_context,
@@ -814,7 +815,12 @@ class _TurnRunMixin:
         # 与 agent_loop 同一口径：租户关掉「展示知识来源」时正文里不留 [n] 编号
         if knowledge_citations_hidden(self.db, request.tenant_id):
             reply = strip_citation_markers(reply)
-        artifacts = _aggregate_artifacts(execution_results)
+        artifacts = _drop_deleted_artifacts(
+            _aggregate_artifacts(execution_results),
+            self.db,
+            tenant_id=request.tenant_id,
+            session_id=session.id,
+        )
         assistant_metadata: dict[str, Any] = {
             "execution_engine": "harness_v2",
             "task_frame_ids": [row.task_id for row in records],
