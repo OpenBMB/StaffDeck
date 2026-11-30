@@ -198,6 +198,98 @@ def build_slash_turn_plan(
     )
 
 
+DISCOVERY_CAPABILITY_NAMES = frozenset({"capability_search", "capability_describe"})
+
+# 单技能场景的脚本执行约束：技能正文常给 shell 示例，模型照抄会用 heredoc /
+# 重定向写文件，触发安全策略后再换词重试，错误率被放大。首轮就写在
+# requirements 里（每轮 payload 必带），比改全局 system prompt 少一次缓存失效。
+SKILL_SCRIPT_EXECUTION_GUIDANCE = (
+    "执行技能包内脚本时：写文件用 write_file/edit_file；运行脚本用 "
+    "run_skill_script(script_path, argv, stdin)。禁止 heredoc(<<)、重定向写文件、"
+    "命令替换 $(...)/反引号和后台进程；命令被安全策略拒绝后不要换词重试同类写法。"
+)
+
+# 技能正文里出现这些词，说明它要求「现查法规/联网核验」。单技能画像下若员工
+# 没有对应能力，模型会按技能说明反复空搜 knowledge/web_search，必须首轮就明说。
+_RETRIEVAL_DIRECTIVE_RE = re.compile(
+    r"联网检索|联网核查|现查|实时检索|网页抓取|知识库|知识检索|检索渠道|web[_ ]?search|knowledge[_ ]?search",
+    re.IGNORECASE,
+)
+
+
+def retrieval_capability_gap(
+    skill_markdown: str,
+    manifest: CapabilityManifest,
+    *,
+    web_search_enabled: bool = False,
+) -> str | None:
+    """技能要求检索、但该员工没有可用检索能力时返回给模型的明确提示。
+
+    ``None`` 表示无需提示：技能不要求检索，或员工确实绑了知识库/联网能力。
+    """
+    if not _RETRIEVAL_DIRECTIVE_RE.search(skill_markdown or ""):
+        return None
+    has_retrieval = web_search_enabled or any(
+        item.kind in {"knowledge", "tool"}
+        and getattr(item, "available", True)
+        for item in manifest.available
+    )
+    if has_retrieval:
+        return None
+    return (
+        "【能力边界提示】该技能说明要求联网或知识库检索，但当前数字员工未配置"
+        "任何知识库、联网检索或外部查询能力；请勿调用 capability_search、"
+        "knowledge_search 或 web_search，也不要反复换词寻找检索工具。"
+        "请只依据技能包内 references 示例与自身知识完成核查，"
+        "并在法条/数字处明确标注「需人工复核」，禁止编造条款号或原文摘录。"
+    )
+
+
+def single_general_skill_profile(manifest: CapabilityManifest) -> CapabilityDescriptor | None:
+    """清单里恰好一个「随身」通用技能、且没有任何工具/知识库时返回该技能。
+
+    这是「无需能力发现」的画像：既然只有一个已强制注入的技能，模型再调
+    ``capability_search`` / ``capability_describe`` 只会空搜。调用方据此把
+    这两个发现类能力从模型可见清单里裁掉，节省白跑的决策轮。
+    """
+    available = [
+        item for item in manifest.available if getattr(item, "available", True)
+    ]
+    skills = [
+        item
+        for item in available
+        if item.kind == "general_skill"
+        and getattr(item, "capability_scope", "general") == "general"
+    ]
+    other_business = [
+        item for item in available if item.kind in {"tool", "knowledge"}
+    ]
+    if len(skills) != 1 or other_business:
+        return None
+    return skills[0]
+
+
+def drop_discovery_capabilities(manifest: CapabilityManifest) -> bool:
+    """从模型可见清单移除能力发现工具；返回是否实际改动。
+
+    只裁剪投影给模型的 manifest，不碰 Harness 的完整授权快照——后者仍保留
+    发现工具用于其它场景的授权校验，此处仅让当前 TaskFrame 的模型无从空搜。
+    """
+    before = len(manifest.available) + len(manifest.catalog)
+    manifest.available = [
+        item
+        for item in manifest.available
+        if item.name not in DISCOVERY_CAPABILITY_NAMES
+    ]
+    manifest.catalog = [
+        item
+        for item in manifest.catalog
+        if item.name not in DISCOVERY_CAPABILITY_NAMES
+    ]
+    manifest.catalog_total = len(manifest.catalog)
+    return len(manifest.available) + len(manifest.catalog) != before
+
+
 def auto_skill_selection(
     db: Any,
     session: ChatSession,
@@ -258,24 +350,10 @@ def auto_skill_selection(
     if not text or text.startswith("/") or is_smalltalk(text) or is_handoff_intent(text):
         return None
 
-    available = [
-        item
-        for item in manifest.available
-        if getattr(item, "available", True)
-    ]
     # sop_specific 技能是给某个流程节点显式授权的，不属于「员工随身技能」。
-    skills = [
-        item
-        for item in available
-        if item.kind == "general_skill"
-        and getattr(item, "capability_scope", "general") == "general"
-    ]
-    other_business = [
-        item for item in available if item.kind in {"tool", "knowledge"}
-    ]
-    if len(skills) != 1 or other_business:
+    target = single_general_skill_profile(manifest)
+    if target is None:
         return None
-    target = skills[0]
     slug = str((target.metadata or {}).get("slug") or "").strip()
     if not slug:
         slug = str(target.name or "").removeprefix("general_skill.").strip()

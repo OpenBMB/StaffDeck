@@ -84,6 +84,7 @@ from app.core.engine.invoke_support import (
     _audit_arguments,
     _audit_result,
     _clip_for_read,
+    _command_denied_hint,
     _command_nonzero_hint,
     _command_nonzero_message,
     _command_timeout_message,
@@ -215,18 +216,22 @@ class _ToolPackageMixin:
                 "artifacts": artifacts,
                 "duration_ms": result.duration_ms,
             }
+        error_code = result.error.code if result.error else "FILE_TOOL_ERROR"
+        error = {
+            "code": error_code,
+            "message": (
+                result.error.message
+                if result.error
+                else "文件工具执行失败。"
+            ),
+            "retryable": bool(result.error.retryable) if result.error else False,
+            "details": dict(result.error.details) if result.error else {},
+        }
+        if error_code in {"COMMAND_DENIED"}:
+            error["hint"] = _command_denied_hint()
         return {
             "success": False,
-            "error": {
-                "code": result.error.code if result.error else "FILE_TOOL_ERROR",
-                "message": (
-                    result.error.message
-                    if result.error
-                    else "文件工具执行失败。"
-                ),
-                "retryable": bool(result.error.retryable) if result.error else False,
-                "details": dict(result.error.details) if result.error else {},
-            },
+            "error": error,
             "duration_ms": result.duration_ms,
         }
 

@@ -28,6 +28,7 @@ from app.core.capability.discovery import (
     model_descriptor,
     search_capability_descriptors,
 )
+from app.core.engine.step_support import COMMAND_DENIED_CORRECTION_GUIDANCE
 from app.core.capability.manifest import (
     CapabilityAuthorizationError,
     CapabilityManifestBuilder,
@@ -414,6 +415,11 @@ def _command_nonzero_message(data: dict[str, Any], tool_name: str) -> str:
     if isinstance(exit_code, int):
         return f"{subject}执行完成，但返回非零退出码（exit {exit_code}）。"
     return f"{subject}执行完成，但报告了失败状态。"
+
+
+def _command_denied_hint() -> str:
+    """安全策略拒绝命令时给模型的唯一正确纠正方向。"""
+    return COMMAND_DENIED_CORRECTION_GUIDANCE
 
 
 def _command_nonzero_hint(tool_name: str) -> str:

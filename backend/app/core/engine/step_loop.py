@@ -52,6 +52,7 @@ from app.core.engine.step_defs import (
 )
 from app.core.engine.step_defs import TraceSink, CancellationCheck  # noqa: F401
 from app.core.engine.step_support import (  # noqa: F401  (re-export)
+    COMMAND_DENIED_CORRECTION_GUIDANCE,
     _requirement_step_id,
     _dict_items,
     _activate_described_capabilities,
@@ -568,19 +569,53 @@ class HarnessTaskAgent:
 
             tool_name = str(action.tool_name or "").strip()
             if not tool_name or tool_name not in allowed_names:
-                transcript.append(
-                    {
-                        "role": "tool",
-                        "tool_name": tool_name,
-                        "result": {
-                            "success": False,
-                            "error": {
-                                "code": "TOOL_NOT_AVAILABLE",
-                                "message": "该能力不在当前 TaskFrame 的冻结清单中。",
+                # 白跑一轮的根因：旧实现只往 transcript 塞一句模糊错误就 continue，
+                # 既不发 tool_completed 事件（UI 误把下一轮 LLM 思考显示成「调用
+                # 该能力 6.8s」），也不告诉模型当前到底有哪些能力可用。这里把
+                # 冻结清单随错误一起回给模型，让它下一轮直接改选而不是换词瞎试。
+                ordered_names = sorted(allowed_names)
+                available_hint = "、".join(ordered_names[:24]) or "无"
+                if len(ordered_names) > 24:
+                    available_hint += f" 等（共 {len(ordered_names)} 项）"
+                unavailable_error = {
+                    "code": "TOOL_NOT_AVAILABLE",
+                    "message": (
+                        f"能力「{tool_name or '（空）'}」不在当前 TaskFrame 的冻结清单中，"
+                        "本次未执行。当前可用能力：" + available_hint + "。"
+                        "请改用上述能力完成原始需求，或直接用已有信息作答；"
+                        "不要重复调用不存在的能力。"
+                    ),
+                    "retryable": False,
+                }
+                transcript.extend(
+                    [
+                        {
+                            "role": "assistant",
+                            "action": "tool",
+                            "tool_name": tool_name,
+                            "arguments": action.arguments,
+                        },
+                        {
+                            "role": "tool",
+                            "tool_name": tool_name,
+                            "result": {
+                                "success": False,
+                                "error": unavailable_error,
                             },
                         },
-                    }
+                    ]
                 )
+                if trace_sink:
+                    trace_sink(
+                        "harness_tool_completed",
+                        {
+                            "iteration": iteration,
+                            "tool_name": tool_name,
+                            "success": False,
+                            "error": unavailable_error,
+                            "result": None,
+                        },
+                    )
                 continue
 
             if (
@@ -648,6 +683,31 @@ class HarnessTaskAgent:
                         }
                     if _is_non_retryable_failure(result):
                         non_retryable_action_signatures.add(action_signature)
+            # 安全拒绝 / 瞎编工具 / 重复失败动作都说明模型正沿着错误路径继续。
+            # 只把“换成 typed 工具”的建议放在单次 tool 结果里不够——下一轮
+            # 决策还会重新生成动作；写进 requirements 才能每轮可见、持续生效。
+            error_obj = result.get("error")
+            error_code = (
+                str(error_obj.get("code") or "")
+                if isinstance(error_obj, dict)
+                else ""
+            )
+            if error_code in {
+                "COMMAND_DENIED",
+                "TOOL_NOT_AVAILABLE",
+                "NON_RETRYABLE_ACTION_REPEATED",
+            }:
+                guidance = (
+                    COMMAND_DENIED_CORRECTION_GUIDANCE
+                    if error_code == "COMMAND_DENIED"
+                    else (
+                        "上一次动作失败且不可重复：请勿再次提交相同工具与参数；"
+                        "改用当前 capability_manifest 里已列出的 typed 能力，"
+                        "或直接用 finish 结束并说明限制。"
+                    )
+                )
+                if guidance not in requirement.requirements:
+                    requirement.requirements.append(guidance)
             bounded_result = _bounded_capability_result(tool_name, result)
             if _is_loaded_general_skill_result(tool_name, result):
                 loaded_general_skill_names.append(tool_name)

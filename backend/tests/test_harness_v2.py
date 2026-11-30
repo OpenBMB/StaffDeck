@@ -3443,8 +3443,13 @@ def test_harness_agent_enforces_tool_allowlist_and_keeps_an_isolated_transcript(
     assert result.reply_fragment == "已完成查询。"
     assert result.citations == [{"source": "logistics"}]
     assert invoked == [("allowed.tool", {"query": "ORDER-1"})]
+    # 白名单拒绝现在也会发 harness_tool_completed（success=False + 可用清单），
+    # 取实际执行的那一条，而不是第一个。
     completed = next(
-        payload for event_type, payload in trace_events if event_type == "harness_tool_completed"
+        payload
+        for event_type, payload in trace_events
+        if event_type == "harness_tool_completed"
+        and (payload.get("result") or {}).get("success") is True
     )
     assert completed["result"] == {
         "tool_name": "allowed.tool",
@@ -3468,8 +3473,12 @@ def test_harness_agent_enforces_tool_allowlist_and_keeps_an_isolated_transcript(
     assert payloads[0]["harness_transcript"] == []
     second_transcript = payloads[1]["harness_transcript"]
     assert isinstance(second_transcript, list)
+    # 被拒工具现在成对写入 transcript：先 assistant 动作，再 tool 回错。
+    assert second_transcript[0]["action"] == "tool"
     assert second_transcript[0]["tool_name"] == "forbidden.tool"
-    assert second_transcript[0]["result"]["error"]["code"] == "TOOL_NOT_AVAILABLE"
+    assert second_transcript[1]["tool_name"] == "forbidden.tool"
+    assert second_transcript[1]["result"]["error"]["code"] == "TOOL_NOT_AVAILABLE"
+    assert "allowed.tool" in second_transcript[1]["result"]["error"]["message"]
     assert "OUTER_CONTEXT_MUST_NOT_LEAK" not in json.dumps(payloads, ensure_ascii=False)
     assert "不得为了“更精准”而在零检索、零工具结果时提前结束" in system_prompts[0]
     assert "GeneralSkill 是工作流说明包" in system_prompts[0]

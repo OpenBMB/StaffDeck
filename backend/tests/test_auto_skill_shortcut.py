@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.core.base.request_compiler import (
+    CapabilityCatalogEntry,
     CapabilityDescriptor,
     CapabilityManifest,
     TaskRequirement,
@@ -19,7 +20,7 @@ from app.core.base.request_compiler import (
 from app.core.engine import step_loop as harness_agent_module
 from app.core.engine.step_defs import HarnessAction
 from app.core.engine.step_loop import HarnessTaskAgent
-from app.core.plan.slash import auto_skill_selection
+from app.core.plan.slash import auto_skill_selection, single_general_skill_profile
 from app.db.models import ChatSession, ModelConfig, Skill
 
 
@@ -381,3 +382,233 @@ def test_empty_capability_search_tells_model_to_stop_searching() -> None:
     assert payload["data"]["match_count"] == 0
     assert "未配置此类能力" in payload["data"]["notice"]
     assert "请勿换词反复搜索" in payload["data"]["notice"]
+
+
+# ---------------------------------------------------------------------------
+# 三个提速点：无效工具名回错 / 裁剪 discovery / 能力缺口提示
+# ---------------------------------------------------------------------------
+
+
+def _descriptor(name: str, kind: str, **metadata: Any) -> CapabilityDescriptor:
+    return CapabilityDescriptor(
+        capability_id=f"cap-{name}",
+        name=name,
+        kind=kind,
+        metadata=metadata,
+    )
+
+
+def test_single_general_skill_profile_ignores_sop_specific_and_other_business() -> None:
+    """画像判定：恰好一个随身技能、且无工具/知识库才成立。"""
+    from app.core.plan.slash import single_general_skill_profile
+
+    skill = _skill_descriptor()
+    assert single_general_skill_profile(_manifest(skill)) is skill
+
+    # 多了知识库 → 画像不成立（不能裁 discovery，员工确实有检索能力）
+    kb = _descriptor("knowledge.kb-1", "knowledge")
+    assert single_general_skill_profile(_manifest(skill, kb)) is None
+
+    # 两个通用技能 → 画像不成立
+    second = _skill_descriptor("another-skill")
+    assert single_general_skill_profile(_manifest(skill, second)) is None
+
+    # sop_specific 不算随身技能
+    scoped = _descriptor("general_skill.sop-only", "general_skill")
+    scoped.capability_scope = "sop_specific"
+    assert single_general_skill_profile(_manifest(scoped)) is None
+
+
+def test_drop_discovery_capabilities_removes_both_available_and_catalog() -> None:
+    """裁剪同时作用于 available 与 catalog，且不动技能本身。"""
+    from app.core.plan.slash import drop_discovery_capabilities
+
+    skill = _skill_descriptor()
+    search = _descriptor("capability_search", "internal")
+    describe = _descriptor("capability_describe", "internal")
+
+    def _catalog_entry(name: str) -> CapabilityCatalogEntry:
+        return CapabilityCatalogEntry(
+            capability_id=f"cap-{name}",
+            name=name,
+            kind="internal",
+            description="",
+        )
+
+    manifest = CapabilityManifest(
+        available=[skill, search, describe],
+        catalog=[
+            _catalog_entry("capability_search"),
+            _catalog_entry("capability_describe"),
+        ],
+        catalog_total=2,
+    )
+    assert drop_discovery_capabilities(manifest) is True
+    assert [item.name for item in manifest.available] == [skill.name]
+    assert manifest.catalog == []
+    assert manifest.catalog_total == 0
+    assert drop_discovery_capabilities(manifest) is False  # 幂等
+
+
+def test_retrieval_capability_gap_detects_directive_without_capability() -> None:
+    """技能要求联网检索但员工无能力 → 返回明确提示。"""
+    from app.core.plan.slash import retrieval_capability_gap
+
+    markdown = "步骤4：必须用联网检索实际查证，严禁凭记忆写出条款号。"
+    notice = retrieval_capability_gap(markdown, _manifest(_skill_descriptor()))
+    assert notice is not None
+    assert "未配置" in notice
+    assert "请勿调用" in notice
+    assert "需人工复核" in notice
+
+
+def test_retrieval_capability_gap_silent_when_capability_or_web_search_present() -> None:
+    """有知识库或开了联网 → 不提示（避免误导模型不去用真能力）。"""
+    from app.core.plan.slash import retrieval_capability_gap
+
+    markdown = "必须用联网检索实际查证法规。"
+    kb = _descriptor("knowledge.kb-1", "knowledge")
+    assert retrieval_capability_gap(markdown, _manifest(_skill_descriptor(), kb)) is None
+    assert retrieval_capability_gap(
+        markdown, _manifest(_skill_descriptor()), web_search_enabled=True
+    ) is None
+    assert retrieval_capability_gap("请整理文档", _manifest(_skill_descriptor())) is None
+
+
+def test_unknown_tool_returns_error_with_available_list_and_trace(monkeypatch: Any) -> None:
+    """模型瞎编 knowledge_search 时：显式回错、带可用清单、发 UI 事件。"""
+    from app.db.models import ModelConfig
+
+    decisions: list[Any] = []
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig) -> None:
+            pass
+
+        def generate_json(
+            self, _system_prompt: str, _payload: dict[str, Any]
+        ) -> dict[str, Any]:
+            decisions.append(1)
+            if len(decisions) == 1:
+                return {
+                    "action": "tool",
+                    "tool_name": "knowledge_search",
+                    "arguments": {"query": "法规"},
+                }
+            return {
+                "action": "finish",
+                "status": "completed",
+                "task_summary": "done",
+                "reply_fragment": "已用技能内置参考完成",
+            }
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+
+    traces: list[tuple[str, dict[str, Any]]] = []
+    requirement = TaskRequirement(
+        task_frame_id="task-1",
+        kind="conversation",
+        goal="核查风险描述",
+        capability_manifest=_manifest(_skill_descriptor()),
+    )
+    invoked: list[str] = []
+    result = HarnessTaskAgent().run(
+        requirement,
+        ModelConfig(id="m", tenant_id="t", name="n", api_key_encrypted="k", model="m"),
+        lambda name, _args: invoked.append(name) or {"success": True},
+        max_actions=4,
+        trace_sink=lambda name, payload: traces.append((name, payload)),
+    )
+
+    assert invoked == []  # 不存在的工具没有真的执行
+    assert result.status == "completed"
+    assert len(decisions) == 2  # 一次回错 + 一次纠正
+
+    completed = [p for n, p in traces if n == "harness_tool_completed"]
+    assert len(completed) == 1
+    error = completed[0]["error"]
+    assert error["code"] == "TOOL_NOT_AVAILABLE"
+    assert "general_skill.risk-description-checker" in error["message"]
+    assert "knowledge_search" in error["message"]
+    assert error["retryable"] is False
+
+
+def test_projected_manifest_hides_general_skill_from_profile() -> None:
+    """回归：通用技能经渐进披露后只进 catalog，画像判定必须用完整 manifest。"""
+    from app.core.capability.discovery import model_descriptor, project_capability_manifest
+
+    skill = _skill_descriptor()
+    full = _manifest(skill)
+    projected = project_capability_manifest(full)
+    assert single_general_skill_profile(full) is skill
+    # 投影后技能不在 available，直接拿投影判定会漏（这正是生产踩过的坑）
+    assert single_general_skill_profile(projected) is None
+    assert model_descriptor(skill).name in {item.name for item in projected.catalog}
+
+
+def test_command_denied_appends_correction_guidance_to_requirement(monkeypatch: Any) -> None:
+    """安全拒绝后把纠正方向写进 requirements，避免下一轮继续错。"""
+    from app.db.models import ModelConfig
+
+    decisions: list[Any] = []
+
+    class FakeLLMClient:
+        def __init__(self, _model_config: ModelConfig) -> None:
+            pass
+
+        def generate_json(self, _system_prompt: str, _payload: dict[str, Any]) -> dict[str, Any]:
+            decisions.append(1)
+            if len(decisions) == 1:
+                return {
+                    "action": "tool",
+                    "tool_name": "exec_command",
+                    "arguments": {"command": "cat > a.json <<'EOF'\n{}\nEOF"},
+                }
+            return {
+                "action": "finish",
+                "status": "completed",
+                "task_summary": "改用 write_file 完成",
+                "reply_fragment": "完成",
+            }
+
+    monkeypatch.setattr(harness_agent_module, "LLMClient", FakeLLMClient)
+
+    requirement = TaskRequirement(
+        task_frame_id="task-denied",
+        kind="conversation",
+        goal="写报告",
+        capability_manifest=_manifest(
+            _descriptor("exec_command", "internal"),
+        ),
+    )
+
+    def _invoke(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        assert name == "exec_command"
+        return {
+            "success": False,
+            "error": {
+                "code": "COMMAND_DENIED",
+                "message": "Unsafe shell redirection is not allowed.",
+                "retryable": False,
+            },
+        }
+
+    result = HarnessTaskAgent().run(
+        requirement,
+        ModelConfig(id="m", tenant_id="t", name="n", api_key_encrypted="k", model="m"),
+        _invoke,
+        max_actions=3,
+    )
+
+    assert result.status == "completed"
+    assert any("heredoc" in item for item in requirement.requirements)
+    assert any("run_skill_script" in item for item in requirement.requirements)
+
+
+def test_command_denied_hint_points_to_typed_tools() -> None:
+    from app.core.engine.invoke_support import _command_denied_hint
+
+    hint = _command_denied_hint()
+    assert "write_file" in hint
+    assert "run_skill_script" in hint
+    assert "heredoc" in hint

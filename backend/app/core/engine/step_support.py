@@ -120,6 +120,14 @@ def _is_loaded_general_skill_result(
     )
 
 
+COMMAND_DENIED_CORRECTION_GUIDANCE = (
+    "上一条命令被安全策略拒绝，不要换词重试同类 shell 写法。"
+    "写文件用 write_file/edit_file；执行技能包内脚本用 "
+    "run_skill_script(script_path, argv, stdin)。"
+    "禁止 heredoc(<<)、重定向写文件、命令替换 $(...) 和后台进程。"
+)
+
+
 def _action_signature(tool_name: str, arguments: dict[str, Any]) -> str:
     return json.dumps(
         {"tool_name": tool_name, "arguments": arguments},

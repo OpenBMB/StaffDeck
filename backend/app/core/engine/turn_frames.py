@@ -48,12 +48,17 @@ from app.core.engine.session import (
 )
 from app.core.engine.session import HarnessTurnStore
 from app.core.plan.slash import (
+    DISCOVERY_CAPABILITY_NAMES,
     SlashCommandError,
     SlashCommandSelection,
     build_slash_turn_plan,
+    drop_discovery_capabilities,
     force_capability_for_requirement,
     parse_slash_command,
     resolve_capability,
+    retrieval_capability_gap,
+    SKILL_SCRIPT_EXECUTION_GUIDANCE,
+    single_general_skill_profile,
     slash_command_message,
 )
 from app.core.sop.slots.form import build_slot_form
@@ -629,6 +634,25 @@ class _FrameExecutionMixin:
             # while compiling the TaskRequirement only from the safe model
             # projection. capability_describe can activate schemas later.
             model_manifest = project_capability_manifest(manifest)
+            # 「员工只绑了一个技能、无知识库/工具」时，能力发现工具只会让模型
+            # 反复空搜不存在的知识库/联网能力（生产实测单轮 3~8 次 capability_search）。
+            # 在编译 requirement 之前裁掉，模型可见清单与 allowed_names 同时生效，
+            # 而 Harness 完整授权快照保留原样，不影响其它帧。
+            # 画像判定必须用**完整** manifest：通用技能经渐进披露投影后只进
+            # catalog 不在 available，拿投影判定会漏掉所有单技能场景。
+            single_skill = (
+                single_general_skill_profile(manifest)
+                if frame.kind == "conversation"
+                else None
+            )
+            if single_skill is not None and drop_discovery_capabilities(model_manifest):
+                trace(
+                    "harness_discovery_trimmed",
+                    {
+                        "task_frame_id": frame.task_id,
+                        "removed": sorted(DISCOVERY_CAPABILITY_NAMES),
+                    },
+                )
             requirement = self.compiler.compile(
                 frame,
                 session,
@@ -648,6 +672,32 @@ class _FrameExecutionMixin:
                 ),
                 out_of_scope_task_intents=_sibling_task_intents(self.db, row),
             )
+            # 技能说明要求「现查法规/联网检索」但该员工没绑任何检索能力时，
+            # 首轮就把能力边界写进 requirements（每轮 payload 必带、不会被
+            # 能力结果的 12K 预算截断）。否则模型会照技能说明反复找检索工具。
+            if single_skill is not None:
+                from app.db.models import GeneralSkill
+
+                # 技能正文常给 bash 示例，模型照抄会用 heredoc/重定向写文件，
+                # 被安全策略拒绝后还换词重试 —— 生产截图里就是这类错误链。
+                requirement.requirements.append(SKILL_SCRIPT_EXECUTION_GUIDANCE)
+                skill_row = self.db.get(
+                    GeneralSkill, str(single_skill.capability_id or "")
+                )
+                gap_notice = retrieval_capability_gap(
+                    str(getattr(skill_row, "skill_markdown", "") or ""),
+                    manifest,
+                    web_search_enabled=bool(getattr(request, "web_search", False)),
+                )
+                if gap_notice:
+                    requirement.requirements.append(gap_notice)
+                    trace(
+                        "harness_retrieval_gap_notice",
+                        {
+                            "task_frame_id": frame.task_id,
+                            "skill": str(single_skill.name or ""),
+                        },
+                    )
             forced_skill_action: HarnessAction | None = None
             if (
                 self.slash_command
