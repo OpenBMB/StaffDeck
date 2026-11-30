@@ -3,6 +3,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { I18nProvider } from '@/i18n';
 import type { ChatMessage } from '@/types';
 
 import type { UseChatSession } from '../useChatSession';
@@ -189,5 +190,96 @@ describe('MessageList 发言分组', () => {
     expect(screen.getByText('今天')).toBeTruthy();
     // 换天必然换组：两份组头。
     expect(screen.getAllByText('王小明')).toHaveLength(2);
+  });
+});
+
+/**
+ * 回归（用户原话「调用明细在界面配置里关闭时，等待回复的过程中仍然显示调用过程
+ * 明细；此时不应该显示，可以改为显示 分析中 / 检索中 / 回复中」）：
+ *
+ * 旧实现有个 `forceRunningTrace`：可见明细为空、但 trace 里还有 running 行时，
+ * 把**原始行**塞回气泡，于是关掉明细的租户照样看到「调用工具 knowledge_search」。
+ * 正确行为是只透出阶段，不透出步骤内容。
+ */
+describe('MessageList 调用明细关闭时的等待状态', () => {
+  afterEach(cleanup);
+
+  const uiConfigHidden = {
+    show_thinking_trace: false,
+    show_skill_trace: false,
+    show_tool_trace: false,
+  };
+
+  const streamingMessage: ChatMessage = {
+    id: 'stream-1',
+    turnId: 'turn-1',
+    role: 'assistant',
+    content: '',
+    created_at: '2026-10-19T00:00:00Z',
+    isStreaming: true,
+  };
+
+  const runningTrace = (kind: 'tool' | 'thinking' | 'skill') => ({
+    startedAt: Date.now() - 1_000,
+    lines: [{
+      id: 'line-1',
+      kind,
+      text: '调用工具 knowledge_search',
+      detail: '命中文档 3 篇',
+      state: 'running',
+    }],
+  });
+
+  it('工具调用被隐藏时只显示「检索中」，不泄漏工具名', () => {
+    const turnTraceRef = { current: new Map([['turn-1', runningTrace('tool')]]) };
+    render(<MessageList chat={chatStub({
+      uiConfig: uiConfigHidden,
+      displayedMessages: [streamingMessage],
+      turnTraceRef,
+      isCurrentStreamingTrace: () => true,
+    })} />);
+
+    expect(screen.getByText('检索中')).toBeTruthy();
+    expect(screen.queryByText(/knowledge_search/)).toBeNull();
+    expect(screen.queryByText(/命中文档/)).toBeNull();
+    expect(screen.queryByText('执行记录')).toBeNull();
+  });
+
+  it('思考阶段显示「分析中」，技能阶段显示「执行中」', () => {
+    const thinkingRef = { current: new Map([['turn-1', runningTrace('thinking')]]) };
+    const { unmount } = render(<MessageList chat={chatStub({
+      uiConfig: uiConfigHidden,
+      displayedMessages: [streamingMessage],
+      turnTraceRef: thinkingRef,
+      isCurrentStreamingTrace: () => true,
+    })} />);
+    expect(screen.getByText('分析中')).toBeTruthy();
+    unmount();
+
+    const skillRef = { current: new Map([['turn-1', runningTrace('skill')]]) };
+    render(<MessageList chat={chatStub({
+      uiConfig: uiConfigHidden,
+      displayedMessages: [streamingMessage],
+      turnTraceRef: skillRef,
+      isCurrentStreamingTrace: () => true,
+    })} />);
+    expect(screen.getByText('执行中')).toBeTruthy();
+  });
+
+  it('明细开启时仍走执行记录卡，不额外叠赘状态行', () => {
+    const turnTraceRef = { current: new Map([['turn-1', runningTrace('tool')]]) };
+    // ExecutionRecord 内部用强约束的 useI18n，必须套 Provider。
+    render(
+      <I18nProvider>
+        <MessageList chat={chatStub({
+          displayedMessages: [streamingMessage],
+          turnTraceRef,
+          isCurrentStreamingTrace: () => true,
+        })} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('执行记录')).toBeTruthy();
+    expect(screen.queryByText('检索中')).toBeNull();
   });
 });

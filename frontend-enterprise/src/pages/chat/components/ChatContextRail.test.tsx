@@ -160,6 +160,29 @@ describe('ChatContextRail', () => {
     expect(screen.queryByText(/本轮已执行/)).toBeNull();
   });
 
+  it('明细关闭且本轮仍在跑时给阶段文案，而不是「已执行」或空白', () => {
+    const messages: ChatMessage[] = [
+      { id: 'm1', role: 'assistant', content: '', created_at: '2026-11-26T00:00:00Z', turnId: 'turn-1', isStreaming: true },
+    ];
+    const trace: TurnTrace = {
+      startedAt: Date.now() - 1000,
+      lines: [line({ id: 'l1', kind: 'tool', text: '调用工具 kb_search', state: 'running' })],
+    };
+    const hiddenConfig = {
+      show_thinking_trace: false,
+      show_skill_trace: false,
+      show_tool_trace: false,
+    } as unknown as UIConfigRead;
+
+    render(<ChatContextRail chat={buildChat({ messages, trace, uiConfig: hiddenConfig })} />);
+
+    expect(screen.getByText('检索中…')).toBeTruthy();
+    // 仍然不能泄漏工具名，也不能谎称这一轮已经执行完
+    expect(screen.queryByText('调用工具 kb_search')).toBeNull();
+    expect(screen.queryByText(/本轮已执行/)).toBeNull();
+    expect(screen.queryByText('这一轮还没有执行记录。')).toBeNull();
+  });
+
   it('点「打开员工档案」在新标签页打开档案页，并把作用域先落盘', () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     window.localStorage.clear();

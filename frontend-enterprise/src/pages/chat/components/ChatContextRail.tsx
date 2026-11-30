@@ -37,6 +37,7 @@ import {
 import {
   formatTraceDuration,
   modelDisplayName,
+  pendingTraceLabel,
   traceDetails,
   traceLineAllowed,
 } from '../chatHelpers';
@@ -221,6 +222,14 @@ export default function ChatContextRail({ chat }: { chat: UseChatSession }) {
    */
   const stepsFiltered = Boolean(trace) && steps.length === 0;
 
+  /**
+   * 明细被关掉且本轮还在跑时的阶段文案（分析中 / 检索中 / 回复中）。
+   *
+   * 只有**空手**才用：`steps` 有内容说明明细是开着的，照旧列步骤。
+   * 这里同样不能为了「别空着」把过滤掉的行画回来 —— 那就是绕过界面配置。
+   */
+  const pendingLabel = running && stepsFiltered && trace ? pendingTraceLabel(trace.lines) : '';
+
   // FAQ 不是资源绑定（agent_resource_bindings），单独按员工数：命中即短路回答，
   // 用户要知道这个员工到底沉淀了多少条标准答案。
   const faqCount = useAgentFaqCount(displayedAgent?.id);
@@ -301,7 +310,10 @@ export default function ChatContextRail({ chat }: { chat: UseChatSession }) {
       >
         {steps.length === 0 ? (
           <div className={CHAT_RAIL_EMPTY_CLASS}>
-            {stepsFiltered ? (
+            {pendingLabel ? (
+              // 明细关着、但本轮在跑：给一句阶段，而不是「已执行」或空白。
+              <p className="text-[#6d6d72]">{pendingLabel}…</p>
+            ) : stepsFiltered ? (
               <>
                 <p>
                   本轮已执行

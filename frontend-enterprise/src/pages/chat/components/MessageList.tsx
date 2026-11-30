@@ -20,6 +20,7 @@ import {
   messageAttachments,
   messageVisibleContent,
   normalizeMessageText,
+  pendingTraceLabel,
   placeQueuedMessagesLast,
   scheduledDraftForMessage,
   traceDetails,
@@ -157,19 +158,28 @@ export default function MessageList({
           const traceTurnId = primaryTrace ? turnId : (fallbackTrace ? fallbackTraceId : turnId);
           const traceLines = trace?.lines || [];
           const allowedTrace = traceLines.filter((line) => traceLineAllowed(line, uiConfig));
-          const forceRunningTrace = Boolean(
-            item.role === 'assistant'
-            && item.isStreaming
+          const traceActive = isCurrentStreamingTrace(traceTurnId, item);
+          /**
+           * 调用明细被租户关掉时**不能**把原始行塞回来 —— 那等于绕过配置
+           * （关掉「展示工具调用」的租户照样看到「调用工具 knowledge_search」）。
+           * 等待回复期间只给一句阶段文案：分析中 / 检索中 / 执行中 / 回复中。
+           *
+           * `traceActive` 是必要的：留一个没有终态的历史 trace 时，
+           * 不加这层判断会让一条早已定稿的旧气泡永远停在「检索中」。
+           */
+          const pendingLabel = traceActive
             && allowedTrace.length === 0
-            && traceLines.some((line) => line.state === 'running'),
-          );
-          const visibleTrace = forceRunningTrace ? traceLines : allowedTrace;
+            && !trace?.completedAt
+            && traceLines.some((line) => line.state === 'running')
+            ? pendingTraceLabel(traceLines)
+            : '';
+          const visibleTrace = allowedTrace;
           const summary = trace && visibleTrace.length > 0 ? traceSummary(trace, visibleTrace) : null;
           const details = traceDetails(visibleTrace);
-          const traceActive = isCurrentStreamingTrace(traceTurnId, item);
           const summaryForRender = summary && traceActive && !trace?.completedAt
             ? { ...summary, state: 'running' as const }
             : summary;
+          const pendingCandidate = !summaryForRender && pendingLabel ? pendingLabel : '';
           const traceOnlyMessage = Boolean(
             item.role === 'assistant' && !normalizeMessageText(item.content) && details.length > 0,
           );
@@ -201,6 +211,11 @@ export default function MessageList({
               : item.content,
           );
           const visibleContent = normalizeMessageText(rawVisibleContent) ? rawVisibleContent : '';
+          /**
+           * 阶段行只在「正文还没出字」时占位：一旦开始流式输出答案，
+           * 再挂一行「回复中」就是重复信息，而且会跟正文抢注意力。
+           */
+          const pendingStatus = pendingCandidate && !visibleContent ? pendingCandidate : '';
           // A2UI 表单只挂最新一条助手消息：历史轮次的表单早已被提交过，
           // 重新渲染出来只会诱导用户重复提交（后端也认不出旧步骤）。
           // 另外，一旦后续出现了带 ``slot_submission`` 的用户消息，说明这张
@@ -273,6 +288,8 @@ export default function MessageList({
             item.role === 'assistant'
             && !visibleContent
             && !showInlineTrace
+            // 明细被关掉时的阶段行也是可见内容，否则等待期间整个气泡会被丢掉。
+            && !pendingStatus
             && !statusOnly
             && !scheduledDraft
             && !persistedCreatedTask
@@ -329,6 +346,7 @@ export default function MessageList({
             attachments,
             harnessArtifacts,
             statusOnly,
+            pendingStatus,
             slotForm,
             blocks,
             dispatchInfo: dispatchInfoFor(item),

@@ -53,6 +53,8 @@ import {
   CHAT_HUMAN_REPLY_TAG_CLASS,
   CHAT_MESSAGE_ITEM_CLASS,
   CHAT_MESSAGE_MODE_CHIP_CLASS,
+  CHAT_PENDING_STATUS_CLASS,
+  CHAT_PENDING_STATUS_DOT_CLASS,
   CHAT_PLAIN_ANSWER_CLASS,
   CHAT_SLASH_COMMAND_REQUEST_CLASS,
   CHAT_QUEUED_BUBBLE_CLASS,
@@ -131,6 +133,13 @@ export type MessageRender = {
   attachments: ChatAttachmentRead[];
   harnessArtifacts: HarnessWorkspaceArtifact[];
   statusOnly: boolean;
+  /**
+   * 明细被「界面配置」关掉、本轮仍在跑时的一句话阶段（分析中 / 检索中 / 回复中）。
+   *
+   * 与 `summary` 互斥：能拿到可见明细就走 `summary`（执行记录卡），
+   * 明细全被过滤掉才退化成这一行纯文字，避免把步骤内容泄漏出来。
+   */
+  pendingStatus?: string;
   traceTiming?: TurnTraceTiming;
   /**
    * 这条消息的全部 UI 块（**有序**，由 `uiBlocksForMessage` 解析）。
@@ -533,6 +542,7 @@ export default function MessageBubble({
     attachments,
     harnessArtifacts,
     statusOnly,
+    pendingStatus,
     traceTiming,
     slotForm,
     dispatchInfo,
@@ -911,6 +921,14 @@ export default function MessageBubble({
               expanded={expanded}
               onToggle={toggleTrace}
             />
+          ) : null}
+
+          {/* 明细被租户关掉时，只留一句阶段文案：不给步骤，也不留空白。 */}
+          {!statusOnly && !showInlineTrace && pendingStatus ? (
+            <div className={CHAT_PENDING_STATUS_CLASS} role="status" aria-label={t(pendingStatus)}>
+              <span className={CHAT_PENDING_STATUS_DOT_CLASS} aria-hidden="true" />
+              <span className={CHAT_TRACE_FLOW_TEXT_CLASS}>{t(pendingStatus)}</span>
+            </div>
           ) : null}
 
           {!statusOnly && visibleContent ? (

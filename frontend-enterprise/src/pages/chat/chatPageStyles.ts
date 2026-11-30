@@ -271,6 +271,11 @@ export const CHAT_TRACE_LINE_DURATION_CLASS =
   'ml-[7px] inline-block align-baseline text-[11px] font-medium leading-[1.5] tabular-nums text-[#9a9a9f]';
 export const CHAT_TRACE_TOTAL_DURATION_CLASS =
   'ml-[6px] whitespace-nowrap text-[11px] leading-[1.4] tabular-nums text-[#9a9a9f]';
+/** 明细被关掉、等待回复时的一句话阶段行：与团队进度行同一档字重与灰度。 */
+export const CHAT_PENDING_STATUS_CLASS =
+  'mt-[2px] inline-flex items-center gap-[7px] text-[12.5px] leading-[1.5] text-[#6d6d72]';
+export const CHAT_PENDING_STATUS_DOT_CLASS =
+  'size-[5px] shrink-0 animate-pulse rounded-full bg-[#9a9a9f]';
 export const CHAT_TRACE_CODE_SUMMARY_CLASS =
   'cursor-pointer text-[12px] font-medium text-[#6d6d72] hover:text-[#18181a]';
 export const CHAT_TRACE_CODE_DETAILS_CLASS = 'block min-w-0 max-w-full overflow-hidden';

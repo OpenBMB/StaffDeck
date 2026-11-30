@@ -2077,6 +2077,27 @@ export function traceSummary(trace: TurnTrace, lines: TraceLine[]): { text: stri
   return { text: '执行记录', state: 'completed' };
 }
 
+/**
+ * 调用明细被租户关掉时（`show_skill_trace / show_tool_trace / show_thinking_trace`
+ * 全关），等待回复期间只能给一句**阶段**文案。
+ *
+ * 为什么需要它：明细关掉后 `traceLineAllowed` 把每一行都过滤成空，
+ * 气泡里就只剩一个计时器在转 —— 用户不知道它在分析、检索还是已经在写答案。
+ * 之前的兜底是「既然过滤完是空的，就把原始行再塞回去」，那等于把配置绕过了，
+ * 关掉明细的租户照样看到「调用工具 knowledge_search」。
+ *
+ * 所以这里只读**行类型**推阶段，不读 `text / detail`：阶段名可以透出，
+ * 具体调了哪个技能 / 哪个工具不能透出。
+ */
+export function pendingTraceLabel(lines: TraceLine[]): string {
+  const running = [...lines].reverse().find((line) => line.state === 'running' && !line.placeholder);
+  if (!running) return '回复中';
+  if (running.kind === 'thinking' || running.kind === 'decision') return '分析中';
+  if (running.kind === 'skill' || running.kind === 'code') return '执行中';
+  if (running.kind === 'tool' || running.kind === 'knowledge') return '检索中';
+  return '回复中';
+}
+
 export function traceDetails(lines: TraceLine[]): TraceLine[] {
   const details = lines.filter((line) => {
     if (line.placeholder) return false;
