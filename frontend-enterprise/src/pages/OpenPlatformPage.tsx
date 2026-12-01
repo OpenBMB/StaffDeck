@@ -71,6 +71,7 @@ import {
   readEmployeeScope,
 } from '@/lib/agent-scope-storage';
 import PlazaAllTab from '@/components/openPlatform/PlazaAllTab';
+import { PlazaPromoEntry } from '@/components/openPlatform/PlazaPromoEntry';
 import { isPlazaKindHidden } from '@/lib/plazaVisibility';
 import { listDispatchers, unpublishDispatcher, type DispatcherRead } from '@/lib/dispatcher';
 import {
@@ -1306,6 +1307,10 @@ export default function OpenPlatformPage({
 
   // 广场分类胶囊栏 + 右侧操作按钮：「全部」tab 时作为插槽传给 PlazaAllTab
   // 渲染在编辑式大标题之下（demo 同序）；其他模块 tab 仍渲染在内容区顶部。
+  //
+  // 胶囊栏这一行右侧原本是空的（justify-between 只有一个子元素），引流入口
+  // 就落在那个空档：优先顺序是「分类胶囊 → 引流入口 → 该 tab 的操作按钮」。
+  // 引流入口在「全部」tab 也显示，所以位置在 activeKind 判断之外。
   const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-[12px]">
       <div
@@ -1324,27 +1329,31 @@ export default function OpenPlatformPage({
         ))}
       </div>
 
-      {activeKind !== 'all' && (
-        <div className="flex flex-wrap items-center gap-[8px]">
-          {activeKind === 'general-skills' && (
-                <UIButton onClick={handleCreateGeneralSkill} className="h-8 gap-1 rounded-[10px] bg-[#18181a] px-5 text-[12px] font-normal text-white hover:bg-[#303030]">
-                  <IconAdd className="size-3.5" />
-                  创建开放 Skill
-                </UIButton>
-              )}
-              <UIButton
-                variant="outline"
-                onClick={() => {
-                  void loadKindData(activeKind, { force: true });
-                }}
-                disabled={loading}
-                className="h-8 gap-1 rounded-[10px] border-[0.5px] border-[#e6e4df] bg-white px-5 text-[12px] font-normal text-[#6d6d72] hover:border-[#ddd9d2] hover:bg-white hover:text-[#18181a]"
-              >
-                <IconRefresh className={cn('size-[14px]', loading && 'animate-spin')} />
-                刷新
+      <div className="flex flex-wrap items-center justify-end gap-[10px]">
+        <PlazaPromoEntry />
+
+        {activeKind !== 'all' && (
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {activeKind === 'general-skills' && (
+              <UIButton onClick={handleCreateGeneralSkill} className="h-8 gap-1 rounded-[10px] bg-[#18181a] px-5 text-[12px] font-normal text-white hover:bg-[#303030]">
+                <IconAdd className="size-3.5" />
+                创建开放 Skill
               </UIButton>
-        </div>
-      )}
+            )}
+            <UIButton
+              variant="outline"
+              onClick={() => {
+                void loadKindData(activeKind, { force: true });
+              }}
+              disabled={loading}
+              className="h-8 gap-1 rounded-[10px] border-[0.5px] border-[#e6e4df] bg-white px-5 text-[12px] font-normal text-[#6d6d72] hover:border-[#ddd9d2] hover:bg-white hover:text-[#18181a]"
+            >
+              <IconRefresh className={cn('size-[14px]', loading && 'animate-spin')} />
+              刷新
+            </UIButton>
+          </div>
+        )}
+      </div>
     </div>
   );
 

@@ -7286,6 +7286,43 @@ body,
 }
 
 /* ==========================================================================
+   开放广场顶部引流条（PlazaPromoEntry）
+   --------------------------------------------------------------------------
+   深色条在整页白卡里已经是唯一的对比块，动效只做「有东西在动」的暗示，
+   幅度必须小：整条一旦晃动，会和左侧榜单的排名数字抢注意力。
+     1. glow —— 暖色光晕沿底部缓慢漂移，只改 transform
+     2. pulse —— 徽标外的红色脉冲环，扩散到 1.55 倍后隐去
+   两者都是 `animation-iteration-count: infinite`，reduced-motion 兜底会把
+   迭代次数压到 1，正好退化成「静止」。
+
+   ⚠️ 光晕的不透明度卡在 0.18 以内。第一版给了 0.42，深色底被冲成土褐色、
+   右侧「立即进入」的对比度跟着掉——深色条的价值就在于「干净的黑」，
+   一旦有了大面积的色块，它就从「视线的终点」变成「一块脏渐变」。
+   ========================================================================== */
+.plaza-promo-glow {
+  background:
+    radial-gradient(86px circle at 88% 132%, rgba(255, 106, 61, 0.18), transparent 72%),
+    radial-gradient(64px circle at 6% -30%, rgba(15, 114, 110, 0.16), transparent 74%);
+  animation: plaza-promo-glow-drift 7.5s ease-in-out infinite alternate;
+}
+
+@keyframes plaza-promo-glow-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-14px, 3px, 0); }
+}
+
+.plaza-promo-pulse {
+  border: 1px solid rgba(255, 168, 142, 0.9);
+  animation: plaza-promo-pulse 2.4s ease-out infinite;
+}
+
+@keyframes plaza-promo-pulse {
+  0% { opacity: 0.85; transform: scale(1); }
+  70% { opacity: 0; transform: scale(1.55); }
+  100% { opacity: 0; transform: scale(1.55); }
+}
+
+/* ==========================================================================
    登录卡质感层（LoginCardStack / LoginForm）
    --------------------------------------------------------------------------
    来自 Mystique 品牌稿的几个细节，只做装饰、不参与布局：
