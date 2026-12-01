@@ -5,6 +5,7 @@ import base64
 import sys
 from types import SimpleNamespace
 
+import pytest
 from mcp.types import CallToolResult, ImageContent
 
 from app import computer_use
@@ -37,10 +38,51 @@ def test_desktop_bundle_requires_its_helper_and_profile_patch(monkeypatch, tmp_p
     helper = tmp_path / "StaffDeck Computer Use.app/Contents/MacOS/dsh-cua-native"
     helper.parent.mkdir(parents=True)
     helper.touch()
-    assert computer_use.computer_use_bundle() == tmp_path
+    assert computer_use.computer_use_bundle() == tmp_path.resolve()
 
     (tmp_path / "staffdeck-cua.patch.yml").unlink()
     assert computer_use.computer_use_bundle() is None
+
+
+def test_frozen_windows_uses_adjacent_branded_payload(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use.sys, "platform", "win32")
+    monkeypatch.setattr(computer_use.sys, "executable", str(tmp_path / "staffdeck.exe"))
+    monkeypatch.setattr(computer_use.paths, "is_frozen", lambda: True)
+    monkeypatch.delenv("STAFFDECK_COMPUTER_USE_ROOT", raising=False)
+    root = tmp_path / "computer-use"
+    entry = computer_use._entrypoint(root)
+    entry.parent.mkdir(parents=True)
+    for file in (entry, root / "node.exe", root / "staffdeck-cua-windows.patch.yml"):
+        file.touch()
+    assert computer_use.computer_use_bundle() is None
+    helper = root / "windows/StaffDeck Computer Use.exe"
+    helper.parent.mkdir()
+    helper.touch()
+    assert computer_use.computer_use_bundle() == root.resolve()
+    assert "cua_run_code" in {tool["name"] for tool in computer_use.computer_use_tool_schemas()}
+
+
+@pytest.mark.parametrize(("display", "session_type", "wayland_display", "available"), [
+    (":1", "x11", "", True),
+    ("unix:10.0", "", "", True),
+    ("", "tty", "", False),
+    ("localhost:10.0", "x11", "", False),
+    (":1", "wayland", "", False),
+    (":1", "x11", "wayland-0", False),
+])
+def test_linux_uses_local_x11_only(
+    monkeypatch, tmp_path, display, session_type, wayland_display, available,
+):
+    monkeypatch.setattr(computer_use.sys, "platform", "linux")
+    monkeypatch.setenv("STAFFDECK_COMPUTER_USE_ROOT", str(tmp_path))
+    monkeypatch.setenv("DISPLAY", display)
+    monkeypatch.setenv("XDG_SESSION_TYPE", session_type)
+    monkeypatch.setenv("WAYLAND_DISPLAY", wayland_display)
+    (tmp_path / "staffdeck-computer-use").touch()
+    assert bool(computer_use.computer_use_bundle()) is available
+    names = {tool["name"] for tool in computer_use.computer_use_tool_schemas()}
+    assert ("cua_screenshot" in names) is available
+    assert "cua_run_code" not in names
 
 
 def test_revoking_access_only_invalidates_the_owner():
@@ -66,6 +108,7 @@ def test_screenshot_is_validated_and_removed_from_tool_history():
 
 
 def test_mcp_connection_retains_state_and_approval_belongs_to_current_turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use.sys, "platform", "darwin")
     root = tmp_path / "desktop bundle"
     root.mkdir()
     (root / "node").symlink_to(sys.executable)

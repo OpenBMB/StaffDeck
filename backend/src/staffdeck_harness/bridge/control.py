@@ -3,7 +3,7 @@
 from __future__ import annotations
 from contextlib import nullcontext
 
-from app.computer_use import TOOL_NAMES, computer_use_tool_schemas
+from app.computer_use import computer_use_tool_schemas
 from app.core.execution_failure import HANDOFF_CODE, NOT_SENT_CODE
 from staffdeck_harness.contracts.errors import ActivationFenced
 from staffdeck_harness.contracts.invocation import ModuleResult
@@ -158,7 +158,7 @@ class ExecutionHost:
         if self.requirement.kind == "sop":
             names.add("submit_step_result")
         if self.computer_use:
-            names.update(TOOL_NAMES)
+            names.update(tool["name"] for tool in computer_use_tool_schemas())
         return names
 
     def computer_use_active(self) -> bool:
