@@ -3401,6 +3401,8 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     activeConversationId,
     activeDraftAgentId,
     composerIntent,
+    computerUse,
+    computerTurnId,
     currentSessionRunning,
     displayedAgent?.id,
     enqueuePreparedTurn,

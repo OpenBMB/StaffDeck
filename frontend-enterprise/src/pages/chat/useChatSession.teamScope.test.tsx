@@ -41,7 +41,7 @@ function jsonResponse(body: unknown): Response {
 }
 
 function stubChatFetch(sessions: ChatSession[]) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/api/chat/sessions/session-team-1?')) return jsonResponse(teamSession);
     if (url.includes('/api/chat/sessions/session-emp-1?')) return jsonResponse(employeeSession);
@@ -150,6 +150,41 @@ describe('useChatSession team scope', () => {
     // 给员工会话留足同步窗口，确认不会被误写成团队作用域。
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(window.localStorage.getItem(ENTERPRISE_AGENT_STORAGE_KEY)).toBe('agent-1');
+  });
+
+  it('includes Computer Use when it is enabled after the user types the message', async () => {
+    window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, 'agent-1');
+    const fetchMock = stubChatFetch([employeeSession]);
+    const normalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/model-configs')) return jsonResponse([
+        { id: 'model', tenant_id: 'tenant_demo', enabled: true, is_default: true, model: 'test' },
+      ]);
+      if (url.includes('/api/chat/computer-use')) return jsonResponse({ available: true });
+      if (url.endsWith('/api/chat/stream')) {
+        return new Response('event: stream_end\ndata: {}\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return normalFetch(input, init);
+    });
+
+    const { result } = renderChatSession('/workspace/chat/session-emp-1');
+    await waitFor(() => {
+      expect(result.current.selectedModelConfig?.id).toBe('model');
+      expect(result.current.sessionsLoading).toBe(false);
+      expect(result.current.computerUseAvailable).toBe(true);
+    });
+    act(() => result.current.setInput('读取临时测试窗口'));
+    act(() => result.current.setComputerUse(true));
+    await act(() => result.current.send());
+
+    const streamRequest = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/chat/stream'));
+    expect(JSON.parse(String(streamRequest?.[1]?.body))).toMatchObject({
+      message: '读取临时测试窗口',
+      use_computer: true,
+    });
   });
 
   it('filters the unified session list to a selected team group', async () => {

@@ -22,6 +22,8 @@ jobs:
           npm install --global pnpm@11.7.0
           python prepare.py --no-cli-link
           backend/.venv/bin/python -m pip install pytest pytest-asyncio
+      - name: Check Computer Use controls in chat
+        run: npm --prefix frontend-enterprise test -- src/pages/chat/useChatSession.teamScope.test.tsx
       - name: Check CLI, defaults, permissions and persistence
         env:
           ULTRARAG_DOTENV: /dev/null
