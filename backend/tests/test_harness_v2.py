@@ -6068,3 +6068,170 @@ def test_web_search_deliver_guidance_absent_before_budget_exhausted(monkeypatch)
     )
 
     assert WEB_SEARCH_DELIVER_NOW_GUIDANCE not in requirement.requirements
+
+
+def test_read_published_deliverable_extracts_docx_text(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """历史交付物是 .docx 时必须直接抽正文，不能报 UNSUPPORTED_ENCODING。
+
+    现场故障（2026-12-01）：模型对历史 .docx 调 read_published_deliverable，
+    内部按 UTF-8 读 → ``UNSUPPORTED_ENCODING``；再调 extract_document_text
+    → ``NOT_FOUND``（那个工具只认当前 TaskFrame 的工作区）。两次失败、
+    两个决策轮，最后仍然没读到内容。
+    """
+
+    from docx import Document
+
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    engine = _test_engine()
+    with Session(engine) as db:
+        session = _chat_session()
+        db.add(session)
+        db.add(
+            HarnessTaskFrameRecord(
+                tenant_id="tenant-demo",
+                session_id=session.id,
+                source_turn_id="turn-previous",
+                task_id="task-previous",
+            )
+        )
+        workspace = harness_task_workspace_path(
+            tenant_id="tenant-demo",
+            session_id=session.id,
+            task_frame_id="task-previous",
+            db=db,
+        )
+        workspace.mkdir(parents=True, exist_ok=True)
+        document = Document()
+        document.add_heading("风险描述核查报告", level=1)
+        document.add_paragraph("原文描述：储值金额人民币 30,000 元。")
+        document.add_paragraph("风险说明：单用途预付卡余额不得超过 5,000 元。")
+        target = workspace / "风险描述核查报告.docx"
+        document.save(target)
+        raw = target.read_bytes()
+        db.add(
+            Message(
+                tenant_id="tenant-demo",
+                session_id=session.id,
+                role="assistant",
+                content="已生成核查报告。",
+                metadata_json={
+                    "harness_artifacts": [
+                        {
+                            "type": "workspace_file",
+                            "task_frame_id": "task-previous",
+                            "path": "风险描述核查报告.docx",
+                            "display_name": "风险描述核查报告.docx",
+                            "size": len(raw),
+                            "sha256": hashlib.sha256(raw).hexdigest(),
+                        }
+                    ]
+                },
+            )
+        )
+        db.commit()
+
+        manifest = CapabilityManifestBuilder(db).build("tenant-demo", None, None, None)
+        invoker = HarnessCapabilityInvoker(
+            db,
+            tenant_id="tenant-demo",
+            session=session,
+            task_frame_id="task-current",
+            model_config=_model_config(),
+            manifest=manifest,
+            active_skill=None,
+            active_step_id=None,
+            agent_id=None,
+        )
+        read = invoker.invoke(
+            "read_published_deliverable",
+            {
+                "task_frame_id": "task-previous",
+                "path": "风险描述核查报告.docx",
+            },
+        )
+        metadata = invoker.invoke(
+            "read_published_deliverable",
+            {"task_frame_id": "task-previous"},
+        )
+
+    assert read["success"] is True, read
+    assert read["data"]["format"] == "docx"
+    assert "单用途预付卡余额不得超过 5,000 元" in read["data"]["content"]
+    assert read["data"]["truncated"] is False
+    # 只给 task_frame_id 时回元信息，并说明该怎么读
+    assert metadata["success"] is True, metadata
+    assert metadata["data"]["is_binary_document"] is True
+    assert metadata["data"]["path"] == "风险描述核查报告.docx"
+    assert "read_published_deliverable" in metadata["data"]["read_hint"]
+
+
+def test_extract_document_text_points_at_published_deliverable_on_miss(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """extract_document_text 找不到文件时要指向 read_published_deliverable。
+
+    裸 ``NOT_FOUND`` 会让模型以为文件丢了，转去换别的工具重试；错误信息里
+    直接给出正确入口可以省掉那一轮。
+    """
+
+    from app.harness import (
+        HarnessExecutor,
+        HarnessLimits,
+        HarnessToolCall,
+        HarnessToolContext,
+        build_file_tool_registry,
+    )
+
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    context = HarnessToolContext(
+        run_id="hrun-test",
+        task_frame_id="task-current",
+        tenant_id="tenant-demo",
+        workspace_root=workspace.resolve(),
+        limits=HarnessLimits(),
+    )
+    executor = HarnessExecutor(build_file_tool_registry())
+    result = executor.execute(
+        context,
+        HarnessToolCall(
+            call_id="hcall-test",
+            name="extract_document_text",
+            arguments={"path": "风险描述核查报告.docx"},
+        ),
+    )
+
+    assert result.success is False
+    assert result.error is not None
+    assert result.error.code == "NOT_FOUND"
+    assert "read_published_deliverable" in result.error.message
+
+
+def test_harness_own_error_is_retryable_not_locked_as_model_mistake() -> None:
+    """Harness 自身的未预期异常不能被记成「模型动作不可重试」。
+
+    现场故障（2026-12-01）：一次 ``NameError``（我自己写的代码漏了 import）被
+    记成 ``retryable=False``，agent loop 据此把「工具+参数」拉黑；模型再提交
+    同一命令时直接吃 ``NON_RETRYABLE_ACTION_REPEATED``、完全不执行，只能反复
+    撞墙到轮次耗尽。平台缺陷必须可重试，否则一次 bug 会把整轮任务钉死。
+    """
+
+    from app.core.engine.step_support import _is_non_retryable_failure
+    from app.core.engine.invoke_support import _failure_was_not_sent
+
+    harness_error = {
+        "success": False,
+        "error": {
+            "code": "HARNESS_TOOL_ERROR",
+            "message": "name 'shlex' is not defined",
+            "retryable": True,
+        },
+    }
+    assert _is_non_retryable_failure(harness_error) is False
+    # 进程内异常没有产生外部副作用，不应占住 logical_action_key
+    assert _failure_was_not_sent(harness_error) is True

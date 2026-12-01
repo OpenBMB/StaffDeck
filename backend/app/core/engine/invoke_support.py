@@ -332,6 +332,11 @@ def _failure_was_not_sent(result: dict[str, Any]) -> bool:
         "CAPABILITY_NOT_ACTIVATED",
         "CAPABILITY_NOT_AVAILABLE",
         "INVALID_ARGUMENTS",
+        # Harness 自身的未预期异常（AttributeError/NameError/TypeError 等）。
+        # 这类失败发生在能力调度边界内、尚未进入任何外部副作用阶段，
+        # 把它归为 outcome_unknown 只会长期占住 logical_action_key，
+        # 让后续修复后的重试被判成「结果未知、需人工对账」。
+        "HARNESS_TOOL_ERROR",
     }
 
 

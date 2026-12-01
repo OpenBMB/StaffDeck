@@ -719,11 +719,15 @@ class HarnessTaskAgent:
                     except (HarnessExecutionCancelled, HarnessExecutionFenced):
                         raise
                     except Exception as exc:
+                        # 同 invoke() 内的处理：Harness 自身的未预期异常不可被当成
+                        # 「模型动作不可重试」，否则下一次同样的调用会被
+                        # NON_RETRYABLE_ACTION_REPEATED 直接拒掉，模型只能反复撞墙。
                         result = {
                             "success": False,
                             "error": {
                                 "code": "HARNESS_TOOL_ERROR",
                                 "message": str(exc),
+                                "retryable": True,
                             },
                         }
                     if _is_non_retryable_failure(result):

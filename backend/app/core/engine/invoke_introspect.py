@@ -37,6 +37,7 @@ from app.core.engine.step_loop import HarnessExecutionCancelled
 from app.core.capability.deliverables import (
     MAX_PUBLISHED_DELIVERABLES,
     find_published_deliverable,
+    first_published_deliverable,
     list_published_deliverables,
 )
 from app.core.engine.session import harness_task_workspace_path
@@ -167,6 +168,16 @@ _BINARY_DOCUMENT_SUFFIXES = frozenset({".pdf", ".docx", ".doc"})
 #: 表格类交付物：当前 parser 不支持，单独给一句更具体的读法建议。
 _UNSUPPORTED_SHEET_SUFFIXES = frozenset({".xlsx", ".xlsm", ".xls", ".csv"})
 
+#: Harness 自动累积 ``fetch_page`` 正文的落盘路径（相对工作区）。
+#:
+#: 放在 ``.harness/`` 下：该目录被 ``_is_user_facing_workspace_file`` 排除，
+#: 不会混进用户下载列表；同时它是纯中间数据，本就不该给用户看。
+_FETCHED_SOURCES_RELATIVE_PATH = ".harness/fetched-sources.json"
+
+#: 原文池最多保留多少份页面。一轮任务里同一技能通常只查 2~3 部法规，
+#: 取 8 足够覆盖「多抓几次补条款」的实际情况，又能防止反复抓取撑大文件。
+_FETCHED_SOURCES_MAX_ENTRIES = 8
+
 
 def _is_binary_document(path: str) -> bool:
     """该交付物是否必须走正文抽取（而不是按 UTF-8 读）。
@@ -212,17 +223,31 @@ class _CapabilityInfoMixin:
         # path 允许为空：只给 task_frame_id 时，返回该交付物的元信息
         # （大小/sha256/类型 + 正确读法指引），而不是报参数错误。
         # 现场用法就是把「历史交付物」当上下文，第一步只需知道它是什么。
-        artifact = find_published_deliverable(
-            self.db,
-            tenant_id=self.tenant_id,
-            session_id=self.session.id,
-            task_frame_id=task_frame_id,
-            path=path,
-        )
+        if path:
+            artifact = find_published_deliverable(
+                self.db,
+                tenant_id=self.tenant_id,
+                session_id=self.session.id,
+                task_frame_id=task_frame_id,
+                path=path,
+            )
+        else:
+            # 没给 path 时不能走 find_published_deliverable：它内部要规范化路径，
+            # 空串会直接返回 None，元信息分支永远到不了。改用「该帧最新一个」。
+            artifact = first_published_deliverable(
+                self.db,
+                tenant_id=self.tenant_id,
+                session_id=self.session.id,
+                task_frame_id=task_frame_id,
+            )
         if artifact is None:
             return _failure(
                 "PUBLISHED_DELIVERABLE_NOT_FOUND",
-                "当前会话中没有该历史交付物。",
+                (
+                    "当前会话中没有该历史交付物。"
+                    if path
+                    else "该任务帧没有发布过任何交付物。"
+                ),
             )
         workspace_root = _workspace_root(
             self.tenant_id,
@@ -748,6 +773,18 @@ class _CapabilityInfoMixin:
                 "以上为页面正文原文，可直接逐字引用。"
                 "引用时请标注页面标题与 URL，不要改写条文里的数字与专有名词。"
             )
+        # 抓到的正文由 Harness 自动累积到工作区文件，模型不必再手抄一遍。
+        sources_file = self._accumulate_fetched_source(
+            url=page.final_url,
+            title=page.title,
+            text=page.text,
+        )
+        if sources_file:
+            data["sources_file"] = sources_file
+            data["sources_hint"] = (
+                f"本次抓取的正文已自动追加到 {sources_file}（无需你用 write_file 手写）。"
+                f"需要按条款号逐字取原文时，直接把该路径传给脚本的 --sources 参数。"
+            )
         return {
             "success": True,
             "data": data,
@@ -761,6 +798,77 @@ class _CapabilityInfoMixin:
                 }
             ],
         }
+
+    def _accumulate_fetched_source(
+        self,
+        *,
+        url: str,
+        title: str,
+        text: str,
+    ) -> str | None:
+        """把本次抓取的正文追加进 Harness 自己维护的原文池，返回其相对路径。
+
+        ## 为什么必须由 Harness 做
+
+        原先的设计是「模型把 ``fetch_page`` 的 5000 字正文原样写成
+        ``sources.json``」。实测代价极高：那一次 ``write_file`` 的决策间隙
+        高达 **11.9s / 12.8s**（两次现场记录），因为它要求模型把整段网页正文
+        逐字重新生成一遍——摘要是 50 字，正文是 5000 字，输出 token 直接决定
+        延迟（实测约 190 tok/s）。
+
+        正文本来就在 Harness 手里，让它自己落盘即可，模型的输出量归零。
+
+        文件放在 ``.harness/`` 下有两个原因：
+        ① ``_is_user_facing_workspace_file`` 排除该目录，不会误进下载列表；
+        ② 这是纯中间数据，用户不该看到。
+
+        同一 URL 重复抓取时**替换**旧条目而不是追加，避免模型换个
+        ``max_chars`` 重抓就产生重复来源、把 ``laws[].source`` 索引打乱。
+        """
+
+        target = self.workspace_root / _FETCHED_SOURCES_RELATIVE_PATH
+        existing: list[dict[str, Any]] = []
+        try:
+            raw = target.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                existing = [
+                    item
+                    for item in parsed
+                    if isinstance(item, dict) and str(item.get("url") or "").strip()
+                ]
+        except (OSError, ValueError):
+            # 文件不存在 / 内容损坏 → 从空列表重建。这是纯缓存，不值得报错。
+            existing = []
+
+        entry = {"url": url, "title": title or url, "text": text}
+        replaced = False
+        for index, item in enumerate(existing):
+            if str(item.get("url") or "").strip() == url:
+                existing[index] = entry
+                replaced = True
+                break
+        if not replaced:
+            existing.append(entry)
+
+        # 只保留最近 N 份，防止一轮任务里反复抓取把文件撑大。
+        if len(existing) > _FETCHED_SOURCES_MAX_ENTRIES:
+            existing = existing[-_FETCHED_SOURCES_MAX_ENTRIES:]
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                json.dumps(existing, ensure_ascii=False, indent=1),
+                encoding="utf-8",
+            )
+        except OSError:
+            # 落盘失败不影响本次抓取结果：正文已经内联在 data 里，模型仍可引用。
+            self._emit_trace(
+                "fetch_page_sources_persist_failed",
+                {"url": url},
+            )
+            return None
+        return _FETCHED_SOURCES_RELATIVE_PATH
 
     def _search_capabilities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         query = str(arguments.get("query") or "").strip()

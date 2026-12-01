@@ -609,19 +609,30 @@ def _internal_capability_descriptors() -> list[CapabilityDescriptor]:
             name="read_published_deliverable",
             kind="internal",
             description=(
-                "Read UTF-8 content from one file returned by list_published_deliverables. "
-                "Pass its task_frame_id and path exactly; use the continuation token when truncated."
+                "Read one file returned by list_published_deliverables. "
+                "Pass task_frame_id and path exactly. "
+                "PDF/DOCX and other binary documents are auto-extracted to plain text "
+                "(no separate extract_document_text call needed). "
+                "Omit path to get metadata only (size, sha256, type, how to read it), "
+                "which is the cheapest first step for an old deliverable. "
+                "Text files support offset / max_bytes paging via continuation_token."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "task_frame_id": {"type": "string", "minLength": 1},
-                    "path": {"type": "string", "minLength": 1},
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Deliverable path from list_published_deliverables. "
+                            "Omit to return metadata only."
+                        ),
+                    },
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "max_bytes": {"type": "integer", "minimum": 1},
                     "continuation_token": {"type": "string", "minLength": 1},
                 },
-                "required": ["task_frame_id", "path"],
+                "required": ["task_frame_id"],
                 "additionalProperties": False,
             },
             metadata={"provider": "harness", "side_effect": "read"},

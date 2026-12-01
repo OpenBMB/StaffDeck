@@ -115,6 +115,54 @@ def find_published_deliverable(
     return None
 
 
+def first_published_deliverable(
+    db: Session,
+    *,
+    tenant_id: str,
+    session_id: str,
+    task_frame_id: str,
+) -> dict[str, Any] | None:
+    """该 TaskFrame 下最新发布的一个交付物（用于「只给 task_frame_id」的查询）。
+
+    ``find_published_deliverable`` 必须带 path（内部要走路径规范化），
+    而模型常常只知道 frame id、想先问「这里有什么、多大、怎么读」。
+    这条入口把那个场景补齐，避免模型为拿元信息先去猜文件名。
+    """
+
+    if not task_frame_id:
+        return None
+    frame = db.exec(
+        select(HarnessTaskFrameRecord.id).where(
+            HarnessTaskFrameRecord.tenant_id == tenant_id,
+            HarnessTaskFrameRecord.session_id == session_id,
+            HarnessTaskFrameRecord.task_id == task_frame_id,
+        )
+    ).first()
+    if frame is None:
+        return None
+    rows = db.exec(
+        select(Message)
+        .where(
+            Message.tenant_id == tenant_id,
+            Message.session_id == session_id,
+            Message.role == "assistant",
+        )
+        .order_by(Message.created_at.desc())
+    ).all()
+    for row in rows:
+        artifacts = (row.metadata_json or {}).get("harness_artifacts")
+        if not isinstance(artifacts, list):
+            continue
+        for raw in reversed(artifacts):
+            item = _published_item(raw, frame_ids={task_frame_id})
+            if item is None or item["task_frame_id"] != task_frame_id:
+                continue
+            item["message_id"] = row.id
+            item["published_at"] = row.created_at.isoformat()
+            return item
+    return None
+
+
 def _published_item(
     raw: object,
     *,
@@ -144,5 +192,6 @@ def _published_item(
 __all__ = [
     "MAX_PUBLISHED_DELIVERABLES",
     "find_published_deliverable",
+    "first_published_deliverable",
     "list_published_deliverables",
 ]

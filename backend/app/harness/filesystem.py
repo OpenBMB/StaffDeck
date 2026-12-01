@@ -521,7 +521,7 @@ def extract_document_text(
     try:
         source_metadata = workspace.require_file(source)
     except HarnessExecutionError as exc:
-        if exc.code != "NOT_FOUND":
+        if exc.error.code != "NOT_FOUND":
             raise
         # 本工具只在**当前 TaskFrame** 的工作区里找文件。历史任务帧的交付物
         # 在另一个目录，这里必然 NOT_FOUND——而模型看到裸 NOT_FOUND 会以为

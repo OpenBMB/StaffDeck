@@ -9,6 +9,7 @@ import hashlib
 import json
 import mimetypes
 import re
+import shlex
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -88,6 +89,7 @@ from app.core.engine.invoke_support import (
     _command_nonzero_hint,
     _command_nonzero_message,
     _command_timeout_message,
+    _declared_output_paths,
     _failure,
     _failure_was_not_sent,
     _intersect_knowledge_metadata,
@@ -212,12 +214,22 @@ class _ToolPackageMixin:
                     "显式调用 publish_artifact。"
                 )
             elif name in {"run_skill_script", "exec_command"}:
-                artifacts.extend(
-                    self._discover_script_outputs(
-                        arguments,
-                        script_style=(name == "run_skill_script"),
-                    )
+                script_outputs = self._discover_script_outputs(
+                    arguments,
+                    script_style=(name == "run_skill_script"),
                 )
+                if script_outputs:
+                    artifacts.extend(script_outputs)
+                    # 现场代价：模型看不到 artifacts 时会紧跟一轮 `ls` 自证文件存在。
+                    # 这里把结论直接写进文本，它就不必再查第二遍。
+                    paths = "、".join(
+                        str(item.get("path") or "") for item in script_outputs
+                    )
+                    data["output_hint"] = (
+                        f"命令已生成文件：{paths}。"
+                        "文件确实存在，直接用 publish_artifact 发布即可，"
+                        "不需要再执行 ls / stat 等命令确认。"
+                    )
             return {
                 "success": True,
                 "data": _model_visible_file_result(data),
@@ -470,8 +482,11 @@ class _ToolPackageMixin:
         声明的输出路径**：
 
         - ``--output X`` / ``--out X`` / ``-o X``：显式输出文件；
-        - ``--output=X`` 等号写法同样识别；
-        - 没有 ``--output`` 时，认 ``argv`` 里以已知文档后缀结尾的普通参数。
+        - ``--output=X`` 等号写法同样识别。
+
+        刻意**不**按「argv 里以文档后缀结尾的参数」兜底：那样会把脚本的输入
+        文件（例如 ``--input risk_report.json`` 换成的 ``--input report.docx``）
+        误登记成产物。命令行没声明就不登记，让模型显式调 ``publish_artifact``。
 
         登记成功后在返回值里带上 ``artifacts`` 与一句 ``output_hint``，模型
         看到就知道「文件已生成、路径是什么」，不必再自己 ls 一遍。

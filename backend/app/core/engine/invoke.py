@@ -390,7 +390,16 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
             self.db.commit()
             raise
         except Exception as exc:
-            result = _failure("HARNESS_TOOL_ERROR", str(exc))
+            # 必须标记 retryable=True。这里是 Harness **自身**抛出的未预期异常
+            # （AttributeError / NameError / TypeError 等程序缺陷），不是模型
+            # 动作错误，也不是外部服务的确定性拒绝。
+            #
+            # 现场故障（2026-12-01）：一次 NameError 被记为 retryable=False，
+            # step_loop 据此把「工具+参数」写进 non_retryable_action_signatures；
+            # 模型再提交同一命令时直接吃 NON_RETRYABLE_ACTION_REPEATED、完全不
+            # 执行——它连「换个参数重试」的机会都没有，只能反复撞墙直到耗尽轮次。
+            # 平台 bug 绝不应该被记成「模型的动作为不可重试」。
+            result = _failure("HARNESS_TOOL_ERROR", str(exc), retryable=True)
         if result.get("success") is True:
             invocation.status = "completed"
         elif _failure_was_not_sent(result):
