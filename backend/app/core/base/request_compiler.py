@@ -47,9 +47,28 @@ class CapabilityManifest(BaseModel):
     snapshot_revision: str = ""
 
     def allowed_names(self) -> set[str]:
-        return {
-            item.name for item in self.available if item.available and str(item.name or "").strip()
-        }
+        """可调用的名字集合：name，外加内置能力的 ``builtin.*`` capability_id。
+
+        模型有时照着 capability_id（``builtin.web.fetch_page``）调用，
+        而清单里注册的是 name（``fetch_page``）。只认 name 会把它判成
+        「能力不存在」，可错误信息列出的可用能力里明明就有 —— 白烧一轮。
+
+        只加 ``builtin.`` 前缀的 id：内置能力的 id 是 ``builtin.web.fetch_page``
+        这种带点号的规范标识，而 general_skill 的 id 只是 slug（``genskill-weather``），
+        与 name 语义重复、没有歧义风险，没必要让清单凭空多出一堆别名。
+        """
+
+        names: set[str] = set()
+        for item in self.available:
+            if not item.available:
+                continue
+            name = str(item.name or "").strip()
+            if name:
+                names.add(name)
+            capability_id = str(item.capability_id or "").strip()
+            if capability_id.startswith("builtin."):
+                names.add(capability_id)
+        return names
 
 
 class TaskRequirement(BaseModel):

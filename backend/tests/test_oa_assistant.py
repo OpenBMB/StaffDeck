@@ -51,6 +51,26 @@ def test_panel_script_includes_panel_defaults() -> None:
     assert json.dumps(config["panel"], ensure_ascii=False) in body
 
 
+def test_daily_expense_scenario_merges_communication_transport_rent() -> None:
+    """通讯/交通/房租合并成一张单：三类可勾选，默认只选通讯与交通。"""
+    config = oa_assistant._load_config()
+    scenario = next(s for s in config["scenarios"] if s["id"] == "daily_expense")
+    assert scenario["enabled"] is True
+    li = scenario["line_items"]
+    assert li["category_mode"] == "per_category"
+    cats = li["categories"]
+    assert [c["key"] for c in cats] == ["communication", "transport", "rent"]
+    assert [c["default_selected"] for c in cats] == [True, True, False]
+    assert [c["scene"] for c in cats] == ["通讯费用", "交通费用", "房租费用"]
+    assert all(c["keywords"] for c in cats)
+    assert li["row_fields"]["scene"]["selector"] == 'div[data-fieldmark="field6926_{i}"]'
+    assert li["row_fields"]["amount"]["selector"] == "#field6932_{i}"
+    # 旧的单场景停用，避免面板里出现四张相似的单据
+    for old in ("communication", "accommodation", "traffic"):
+        old_sc = next(s for s in config["scenarios"] if s["id"] == old)
+        assert old_sc["enabled"] is False
+
+
 def test_member_enterprise_business_trip_scenario_uses_its_own_form() -> None:
     """成员企业出差报销（workflowid=356）与普通出差报销字段不同，定位器不能复用。"""
     config = oa_assistant._load_config()
@@ -117,6 +137,43 @@ def test_invoice_amounts_happy_path_sets_cors(monkeypatch) -> None:
     assert captured["uploads"] == [("a.pdf", b"%PDF-1.4 stub")]
     # OA 页面跨域调用需要 CORS 头
     assert response.headers["access-control-allow-origin"] == "*"
+
+
+def test_invoice_amounts_accepts_scenario_categories_override(monkeypatch) -> None:
+    """合并单传场景级分类规则；不污染其它场景的全局 categories。"""
+    captured = {}
+
+    def fake(uploads, **kwargs):
+        captured["categories"] = kwargs.get("categories")
+        return {"items": [], "rows": [], "total": "0.00"}
+
+    monkeypatch.setattr(oa_assistant, "parse_invoice_uploads", fake)
+    override = [
+        {"key": "communication", "scene": "通讯费用", "keywords": ["通信服务费"]},
+        {"key": "transport", "scene": "交通费用", "keywords": ["网约车"]},
+        {"key": "rent", "scene": "房租费用", "keywords": ["房租"]},
+    ]
+    response = asyncio.run(oa_assistant.invoice_amounts(
+        files=[_upload("a.pdf", b"%PDF-1.4 stub")],
+        categories=json.dumps(override, ensure_ascii=False),
+    ))
+    assert response.status_code == 200
+    assert captured["categories"] == override
+
+
+def test_invoice_amounts_bad_categories_override_falls_back(monkeypatch) -> None:
+    captured = {}
+
+    def fake(uploads, **kwargs):
+        captured["categories"] = kwargs.get("categories")
+        return {"items": [], "rows": [], "total": "0.00"}
+
+    monkeypatch.setattr(oa_assistant, "parse_invoice_uploads", fake)
+    asyncio.run(oa_assistant.invoice_amounts(
+        files=[_upload("a.pdf", b"%PDF-1.4 stub")], categories="{not-json",
+    ))
+    expected = oa_assistant._load_config()["invoice_parse"]["categories"]
+    assert captured["categories"] == expected
 
 
 # ── 发票解析：分类 + 税率分组（monkeypatch 掉 PDF 文本提取） ──

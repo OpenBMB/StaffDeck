@@ -1539,6 +1539,16 @@
   body.appendChild(sceneSegRow);
   var sceneChoice = '';
 
+  // 合并单类目多选（通讯 / 交通 / 房租）：默认勾选写在线上配置里（default_selected）
+  var categoryWrap = el('div', 'display:flex;gap:6px;flex-wrap:wrap;');
+  var categoryRow = field('报销类目', categoryWrap);
+  categoryRow.style.display = 'none';
+  categoryRow.style.order = '2';
+  body.appendChild(categoryRow);
+  var selectedCategories = {};
+  var categoryCheckboxes = {};
+  var categoryDefaultScenarioId = '';
+
   // 报销事由
   var reasonInput = el('input', INPUT);
   var reasonRow = field('报销事由', reasonInput);
@@ -1765,11 +1775,20 @@
   // 只在「切换场景」时按配置重置开关，避免同场景内的其它交互把用户的选择抹掉
   var mergeDefaultScenarioId = '';
 
+  // 合并单（通讯/交通/房租）的每类金额卡：一类一块，单独取整
+  var categoryBoxes = el('div', 'display:none;flex-direction:column;gap:6px;');
+
   rowsWrap.appendChild(rowsHint);
   rowsWrap.appendChild(mergeWrap);
+  rowsWrap.appendChild(categoryBoxes);
   rowsWrap.appendChild(rowsBox);
   attachBox.appendChild(rowsWrap);
   var panelRows = [];
+
+  // 合并单专用：最近一次解析结果 + 按类目分组 + 每类的取整/手改状态
+  var lastParsed = null;
+  var categoryGroups = {};
+  var categoryState = {};   // key -> { floor: bool, override: string|null }
 
   // 其他参考资料（额外附件，多选）
   var otherRefFiles = [];
@@ -1828,6 +1847,12 @@
   function isTripScenario() {
     var s = currentScenario();
     return !!(s && s.line_items);
+  }
+
+  /** 「通讯/交通/房租」合并单：按发票类目分组、一类一行的模式。 */
+  function isCategoryMode() {
+    var li = (currentScenario() || {}).line_items || {};
+    return li.category_mode === 'per_category';
   }
 
   function refreshRowTotal() {
@@ -1899,6 +1924,144 @@
     // 场景本身已带「费」时不再重复拼（「公司通讯费」→ 不是「公司通讯费费」）
     if (tpl === '{scene}费' && /费$/.test(name)) return name;
     return tpl.replace('{scene}', name);
+  }
+
+  /** 类目勾选框（只给合并单显示）：勾选变化就地重算明细，不再请求后端。 */
+  function renderCategoryChoices() {
+    var li = (currentScenario() || {}).line_items || {};
+    categoryWrap.textContent = '';
+    categoryCheckboxes = {};
+    (li.categories || []).forEach(function (cat) {
+      var wrap = el('label', 'display:flex;align-items:center;gap:5px;border:1px solid #ded7cc;'
+        + 'border-radius:8px;padding:4px 9px;cursor:pointer;font-size:11.5px;color:#343633;background:#fff;');
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = selectedCategories[cat.key] === true;
+      input.addEventListener('change', function () {
+        selectedCategories[cat.key] = input.checked;
+        rebuildCategoryRows();
+      });
+      wrap.appendChild(input);
+      wrap.appendChild(el('span', '', cat.label || cat.key));
+      categoryWrap.appendChild(wrap);
+      categoryCheckboxes[cat.key] = input;
+    });
+  }
+
+  /** 一类几张票时取出现最多的发票类型；税率只有全类一致时才传，避免按错档位匹配。 */
+  function pickCategoryInvoiceType(group) {
+    var tally = {};
+    group.forEach(function (r) {
+      var v = invoiceTypeValueFromSearch(r.suggested_invoice_type, r.tax_rate)
+        || invoiceTypeValueFromSearch(r.invoice_type, r.tax_rate)
+        || matchInvoiceType(r.tax_rate);
+      if (v) tally[v] = (tally[v] || 0) + 1;
+    });
+    var best = '', top = 0;
+    Object.keys(tally).forEach(function (k) { if (tally[k] > top) { top = tally[k]; best = k; } });
+    if (!best && group.length) best = matchInvoiceType(group[0].tax_rate);
+    var rates = {};
+    group.forEach(function (r) { rates[String(r.tax_rate || '')] = true; });
+    var rateKeys = Object.keys(rates).filter(function (k) { return k !== ''; });
+    return { value: best, rate: rateKeys.length === 1 ? rateKeys[0] : '' };
+  }
+
+  /** 按勾选 + 最近一次解析结果重算明细：一类一行，没票的类目跳过。 */
+  function rebuildCategoryRows() {
+    var li = (currentScenario() || {}).line_items || {};
+    var cats = li.categories || [];
+    var parsed = (lastParsed && lastParsed.rows) || [];
+    categoryGroups = {};
+    parsed.forEach(function (r) {
+      var k = String(r.category || '');
+      if (!categoryGroups[k]) categoryGroups[k] = [];
+      categoryGroups[k].push(r);
+    });
+
+    var out = [];
+    cats.forEach(function (cat) {
+      if (!selectedCategories[cat.key]) return;
+      var group = categoryGroups[cat.key] || [];
+      if (!group.length) return;                 // 没有这类发票 → 跳过，不出空行
+      var st = categoryState[cat.key] || (categoryState[cat.key] = { floor: false, override: null });
+      var sum = group.reduce(function (n, r) { return n + (Number(r.amount) || 0); }, 0);
+      var value = st.floor ? Math.floor(sum / 100) * 100 : sum;
+      if (st.override !== null && st.override !== '' && !isNaN(Number(st.override))) {
+        value = Number(st.override);
+      }
+      var type = pickCategoryInvoiceType(group);
+      out.push({
+        category: cat.key,
+        scene: cat.scene || '',
+        invoice_type: type.value,
+        invoice_rate: type.rate,
+        amount: value.toFixed(2),
+        original_amount: sum.toFixed(2),
+        item_desc: cat.item_desc || rowItemDesc(cat.scene || ''),
+        filenames: group.map(function (r) { return r.filename; }).join('、'),
+        count: group.length
+      });
+    });
+    panelRows = out;
+    renderRows();
+    renderCategoryBoxes();
+  }
+
+  /** 每类金额卡：显示该类算出的金额（可改）与该类独立的取整开关。 */
+  function renderCategoryBoxes() {
+    categoryBoxes.textContent = '';
+    if (!isCategoryMode()) { categoryBoxes.style.display = 'none'; return; }
+    var li = (currentScenario() || {}).line_items || {};
+    var shown = (li.categories || []).filter(function (cat) {
+      return selectedCategories[cat.key] && (categoryGroups[cat.key] || []).length;
+    });
+    categoryBoxes.style.display = shown.length ? 'flex' : 'none';
+    shown.forEach(function (cat) {
+      var group = categoryGroups[cat.key] || [];
+      var row = panelRows.filter(function (r) { return r.category === cat.key; })[0] || {};
+      var st = categoryState[cat.key] || (categoryState[cat.key] = { floor: false, override: null });
+      var box = el('div', 'border:1px solid #e7dfd3;border-radius:9px;background:#fff;padding:7px;display:flex;flex-direction:column;gap:5px;');
+      var head = el('div', 'display:flex;align-items:center;gap:6px;');
+      head.appendChild(el('span', 'font-size:11.5px;font-weight:650;color:#0f766e;', cat.label || cat.key));
+      head.appendChild(el('span', 'font-size:10px;color:#9a9b95;flex:1;text-align:right;', group.length + ' 张发票'));
+      box.appendChild(head);
+      var names = el('div', 'font-size:10px;color:#9a9b95;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+        group.map(function (r) { return r.filename; }).join('、'));
+      names.title = names.textContent;
+      box.appendChild(names);
+
+      var amount = el('input', INPUT);
+      amount.type = 'number';
+      amount.step = '0.01';
+      amount.value = row.amount || '';
+      var hint = el('div', 'font-size:10px;color:#8a4b00;display:none;');
+      if (st.floor && row.original_amount && row.original_amount !== row.amount) {
+        hint.textContent = '已取整到百位（原 ' + row.original_amount + '）';
+        hint.style.display = 'block';
+      }
+      amount.addEventListener('input', function () {
+        st.override = amount.value;
+        var target = panelRows.filter(function (r) { return r.category === cat.key; })[0];
+        if (target) target.amount = amount.value;
+        renderRows();
+      });
+      box.appendChild(field('本类金额', amount));
+      box.appendChild(hint);
+
+      var floorLabel = el('label', 'display:flex;align-items:center;gap:6px;cursor:pointer;color:#343633;font-size:11px;');
+      var floorCat = document.createElement('input');
+      floorCat.type = 'checkbox';
+      floorCat.checked = st.floor === true;
+      floorLabel.appendChild(floorCat);
+      floorLabel.appendChild(el('span', '', '本类金额向下取整到百位'));
+      floorCat.addEventListener('change', function () {
+        st.floor = floorCat.checked;
+        st.override = null;   // 重新取整时以票面合计为准
+        rebuildCategoryRows();
+      });
+      box.appendChild(floorLabel);
+      categoryBoxes.appendChild(box);
+    });
   }
 
   function renderRows() {
@@ -1979,58 +2142,74 @@
   }
 
   async function parseForRows() {
-    if (!attachmentFiles.length) { panelRows = []; renderRows(); return; }
+    if (!attachmentFiles.length) {
+      lastParsed = null; categoryGroups = {}; panelRows = [];
+      renderRows(); renderCategoryBoxes();
+      return;
+    }
     if (!BASE) { logLine('无法定位 AIStaff 服务地址，跳过发票解析。', 'warn'); return; }
     logLine('正在解析 ' + attachmentFiles.length + ' 张发票…', 'dim');
     try {
       var fd = new FormData();
       attachmentFiles.forEach(function (file) { fd.append('files', file, file.name); });
+      var categoryMode = isCategoryMode();
+      if (categoryMode) {
+        // 场景级分类规则：只在本场景生效，不影响出差报销的住宿/机票/火车票归类
+        var catsForParse = ((currentScenario() || {}).line_items || {}).categories || [];
+        fd.append('categories', JSON.stringify(catsForParse));
+      }
       var res = await fetch(BASE + '/api/enterprise/oa-assistant/invoice-amounts', { method: 'POST', body: fd });
       var data = await res.json();
       if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
-      var scenario = currentScenario() || {};
-      var parsed = (data.rows || []).map(function (r) {
-        var itValue = invoiceTypeValueFromSearch(r.suggested_invoice_type, r.tax_rate) || invoiceTypeValueFromSearch(r.invoice_type, r.tax_rate) || '';
-        return {
-          category: r.category, scene: r.scene || '', tax_rate: r.tax_rate,
-          invoice_type: itValue, amount: Number(r.amount) || 0, filename: r.filename,
-          // 票面类目是任意的：没归到场景时事项描述留空（不要拼出孤零零的「费」字）
-          item_desc: r.scene ? rowItemDesc(r.scene) : ''
-        };
-      });
-      var li = scenario.line_items || {};
-      // 报销场景兜底（票面类目任意，后端归类不到就留空）：
-      // 1) 场景有默认明细场景（境内公司付款 scene_value=IT服务外包，下拉里还能再改
-      //    成 scene_options 的其它值，如 IT硬件设备）→ 全部行改写；
-      // 2) 场景本身只对应一个报销场景（通讯费用 / 交通费用）→ 只补空的那几行。
-      var sceneDefault = li.scene_value || (li.scene_options && li.scene_options[0]) || '';
-      if (sceneDefault) {
-        parsed.forEach(function (r) { r.scene = sceneDefault; r.item_desc = rowItemDesc(sceneDefault); });
-      } else if (scenario.scene) {
-        parsed.forEach(function (r) {
-          if (!r.scene) { r.scene = scenario.scene; r.item_desc = rowItemDesc(scenario.scene); }
+      lastParsed = data;
+
+      if (categoryMode) {
+        rebuildCategoryRows();
+      } else {
+        var scenario = currentScenario() || {};
+        var parsed = (data.rows || []).map(function (r) {
+          var itValue = invoiceTypeValueFromSearch(r.suggested_invoice_type, r.tax_rate) || invoiceTypeValueFromSearch(r.invoice_type, r.tax_rate) || '';
+          return {
+            category: r.category, scene: r.scene || '', tax_rate: r.tax_rate,
+            invoice_type: itValue, amount: Number(r.amount) || 0, filename: r.filename,
+            // 票面类目是任意的：没归到场景时事项描述留空（不要拼出孤零零的「费」字）
+            item_desc: r.scene ? rowItemDesc(r.scene) : ''
+          };
         });
+        var li = scenario.line_items || {};
+        // 报销场景兜底（票面类目任意，后端归类不到就留空）：
+        // 1) 场景有默认明细场景（境内公司付款 scene_value=IT服务外包，下拉里还能再改
+        //    成 scene_options 的其它值，如 IT硬件设备）→ 全部行改写；
+        // 2) 场景本身只对应一个报销场景（通讯费用 / 交通费用）→ 只补空的那几行。
+        var sceneDefault = li.scene_value || (li.scene_options && li.scene_options[0]) || '';
+        if (sceneDefault) {
+          parsed.forEach(function (r) { r.scene = sceneDefault; r.item_desc = rowItemDesc(sceneDefault); });
+        } else if (scenario.scene) {
+          parsed.forEach(function (r) {
+            if (!r.scene) { r.scene = scenario.scene; r.item_desc = rowItemDesc(scenario.scene); }
+          });
+        }
+        // 合并规则由面板上的「税率相同的合并到同一明细中」开关决定（默认随场景配置）：
+        // 勾选 = 同一「报销场景 + 税率」合并为一行、金额累计；不勾选 = 一张发票一行。
+        if (mergeCheck.checked) {
+          var byKey = {};
+          parsed.forEach(function (r) {
+            var key = (r.scene || '') + '|' + String(r.tax_rate || '');
+            if (!byKey[key]) {
+              byKey[key] = { category: r.category, scene: r.scene, tax_rate: r.tax_rate, invoice_type: r.invoice_type, amount: 0, filename: r.filename, item_desc: r.item_desc };
+            }
+            byKey[key].amount += r.amount;
+          });
+          parsed = Object.keys(byKey).map(function (k) { return byKey[k]; });
+        }
+        // 金额统一成两位小数字符串：不合并时是票面金额、合并时是累计值，都要落成
+        // "750.00" 这种写法，否则 OA 明细上会写成 "750"（Number 直接转字符串）。
+        parsed.forEach(function (r) { r.amount = (Number(r.amount) || 0).toFixed(2); });
+        panelRows = parsed;
+        renderRows();
       }
-      // 合并规则由面板上的「税率相同的合并到同一明细中」开关决定（默认随场景配置）：
-      // 勾选 = 同一「报销场景 + 税率」合并为一行、金额累计；不勾选 = 一张发票一行。
-      if (mergeCheck.checked) {
-        var byKey = {};
-        parsed.forEach(function (r) {
-          var key = (r.scene || '') + '|' + String(r.tax_rate || '');
-          if (!byKey[key]) {
-            byKey[key] = { category: r.category, scene: r.scene, tax_rate: r.tax_rate, invoice_type: r.invoice_type, amount: 0, filename: r.filename, item_desc: r.item_desc };
-          }
-          byKey[key].amount += r.amount;
-        });
-        parsed = Object.keys(byKey).map(function (k) { return byKey[k]; });
-      }
-      // 金额统一成两位小数字符串：不合并时是票面金额、合并时是累计值，都要落成
-      // "750.00" 这种写法，否则 OA 明细上会写成 "750"（Number 直接转字符串）。
-      parsed.forEach(function (r) { r.amount = (Number(r.amount) || 0).toFixed(2); });
-      panelRows = parsed;
-      renderRows();
-      // 逐张报出识别结果：明细行会按「报销场景 + 税率」合并（2 张票可能只出 1 行），
-      // 只报行数会让人误以为「后加的那张没被识别」——这里把每张票的金额/税率都列出来。
+
+      // 逐张报出识别结果：合并后行数会少于票数，只报行数会让人误以为「后加的那张没被识别」
       var okItems = (data.items || []).filter(function (it) { return !it.error; });
       (data.items || []).forEach(function (it) {
         if (it.error) return;
@@ -2040,9 +2219,14 @@
       failed.forEach(function (it) {
         logLine('· 未能解析 ← ' + it.filename + '：' + (it.error || ''), 'warn');
       });
-      logLine('解析完成：' + okItems.length + ' 张发票 → ' + panelRows.length + ' 行明细'
-        + (panelRows.length && panelRows.length < okItems.length ? '（同「报销场景 + 税率」已合并，合计 ' + (data.total || '') + '）' : '')
-        + (failed.length ? '；' + failed.length + ' 张未识别' : ''), failed.length ? 'warn' : 'ok');
+      var summary = '解析完成：' + okItems.length + ' 张发票 → ' + panelRows.length + ' 行明细';
+      if (categoryMode) {
+        summary += '（按类目分组，合计 ' + (data.total || '') + '）';
+        if (!panelRows.length) summary += '：勾选的类目里没有可识别的发票';
+      } else if (panelRows.length && panelRows.length < okItems.length) {
+        summary += '（同「报销场景 + 税率」已合并，合计 ' + (data.total || '') + '）';
+      }
+      logLine(summary + (failed.length ? '；' + failed.length + ' 张未识别' : ''), failed.length ? 'warn' : 'ok');
       var noScene = panelRows.filter(function (r) { return !r.scene; }).length;
       if (noScene) {
         logLine('有 ' + noScene + ' 行发票未能归到报销场景（票面类目不在场景关键词内）：报销场景需要在 OA 页面手动选择。', 'warn');
@@ -2168,9 +2352,13 @@
   clearFilesBtn.addEventListener('click', function () {
     attachmentFiles = [];
     lastCalcTotal = null;
+    lastParsed = null;
+    categoryGroups = {};
+    categoryState = {};
     amountHint.style.display = 'none';
     renderFiles();
     if (isTripScenario()) { panelRows = []; renderRows(); }
+    renderCategoryBoxes();
   });
   floorCheck.addEventListener('change', function () {
     if (lastCalcTotal !== null) {
@@ -2350,6 +2538,10 @@
       attachRow.firstChild.textContent = '电子发票附件（挂到 OA「相关票据」区）';
       return;
     }
+    if (isCategoryMode()) {
+      attachRow.firstChild.textContent = '相关票据（按类目自动分行，每类可单独取整）';
+      return;
+    }
     attachRow.firstChild.textContent = mergeCheck.checked
       ? '相关票据（税率相同合并为一行）'
       : '发票附件与明细（一张发票一行，可改）';
@@ -2391,11 +2583,28 @@
     // 显示位置：境内公司付款放在「收款单位名称」下面；出差报销仍跟「实际出差天数」同段
     relatedFlowRow.style.order = (scenario.fields || []).indexOf('payee_name') >= 0 ? '7' : '5';
 
-    // 出差报销：发票类型/明细与附件同区（一张发票一行，各自税率）；报销金额在最后
+    // 出差报销 / 合并单：发票类型/明细与附件同区；报销金额在最后
     var isTrip = !!scenario.line_items;
+    var catMode = isCategoryMode();
     invoiceRow.style.display = isTrip ? 'none' : 'flex';
     eticketRow.style.display = isTrip ? 'none' : 'flex';
     rowsWrap.style.display = isTrip ? 'flex' : 'none';
+    mergeWrap.style.display = catMode ? 'none' : 'flex';
+    rowsHint.textContent = catMode
+      ? '按发票类目自动生成：一类一行，没票的类目跳过'
+      : '选择发票后自动生成：一张发票一行';
+    categoryRow.style.display = catMode ? 'flex' : 'none';
+    if (scenario.id !== categoryDefaultScenarioId) {
+      categoryDefaultScenarioId = scenario.id;
+      selectedCategories = {};
+      categoryGroups = {};
+      lastParsed = null;
+      ((scenario.line_items || {}).categories || []).forEach(function (c) {
+        selectedCategories[c.key] = c.default_selected === true;
+      });
+    }
+    if (catMode) renderCategoryChoices();
+    renderCategoryBoxes();
     if (scenario.id !== mergeDefaultScenarioId) {
       mergeDefaultScenarioId = scenario.id;
       mergeCheck.checked = (scenario.line_items || {}).group_by !== 'invoice';
@@ -2405,13 +2614,22 @@
     floorWrap.style.display = isTrip ? 'none' : 'flex';
     otherRefsRow.style.display = (scenario.fields || []).indexOf('other_refs') >= 0 ? 'flex' : 'none';
     payeeNameRow.style.display = (scenario.fields || []).indexOf('payee_name') >= 0 ? 'flex' : 'none';
-    amountRow.firstChild.textContent = isTrip ? '报销金额（明细合计）' : '报销金额（默认值，可改）';
+    amountRow.firstChild.textContent = catMode ? '报销金额（各类合计）'
+      : (isTrip ? '报销金额（明细合计）' : '报销金额（默认值，可改）');
     amountInput.readOnly = isTrip;
     if (isTrip) { amountHint.textContent = ''; amountHint.style.display = 'none'; }
     if (isTrip) refreshRowTotal();
   }
 
-  scenarioSelect.addEventListener('change', function () { refreshPrefill(); syncScenarioFields(); });
+  scenarioSelect.addEventListener('change', function () {
+    refreshPrefill();
+    syncScenarioFields();
+    // 场景切换后按新场景规则重算明细：不重解析的话会残留上一个场景的行
+    if (attachmentFiles.length) {
+      if (isTripScenario()) parseForRows();
+      else calcAmounts();
+    }
+  });
 
   // 当前 OA 页面能唯一对应一个场景时自动选中（如 workflowid=356 成员企业、56 公司付款）。
   // workflowid=57 对应通讯/房租/交通/出差多个场景，无法区分，保持默认由用户手动选。
@@ -2983,7 +3201,9 @@
 
     var isTrip = !!scenario.line_items;
     if (isTrip && !panelRows.length) {
-      logLine('请先选择发票，自动生成报销明细后再点「代填」。', 'err');
+      logLine(isCategoryMode()
+        ? '没有可填报的明细：请上传发票，并确认勾选的类目里有对应发票。'
+        : '请先选择发票，自动生成报销明细后再点「代填」。', 'err');
       runBtn.disabled = false;
     runBtn.textContent = '开始代填';
       return;

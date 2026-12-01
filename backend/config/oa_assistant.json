@@ -10,6 +10,7 @@
     "scenario.scene = 报销场景固定值（如通讯费用）；scenario.scene_options = 报销场景多选一（如交通报销的飞机 / 火车·汽车·船），面板渲染成二选一，选中值作为 scene 字段的值。",
     "scenario.notices = 面板顶部提示（如「相关流程」需手动选择、报销明细暂不支持代填）。",
     "scenario.line_items = 多行报销明细：面板按发票解析结果生成行。合并规则由面板上的「税率相同的合并到同一明细中」开关决定（默认值取 group_by：'tax_rate'＝勾选、'invoice'＝不勾选），勾选时同一「报销场景 + 税率」合并为一行并累计金额，不勾选则一张发票一行。引擎按 row_fields 的 selector（含 {i} 行号）逐行填；行数不够时先点 add_row_selector 的「新增」按 initial_rows 补齐。scene_value 固定行的报销场景。",
+    "line_items.category_mode='per_category' 用于「通讯/交通/房租」合并单：categories 声明可勾选类目（default_selected 决定默认勾选，关键词下发给解析接口）；面板按票面类目把发票分组，每类生成一行明细、金额单独取整，没票的类目跳过。场景级 categories 只在本场景解析时生效，不污染其它场景。",
     "invoice_parse = 发票解析规则：categories 只是「按关键词把发票归到报销场景」的提示（票面类目任意，没命中照样生成明细行、scene 留空由面板兜底）；tax_rate_invoice_types 按票面税率映射 OA 发票类型搜索词。",
     "scenario.field_overrides = 场景特有覆盖：可改 value / search_value / clear_first，或写 { \"enabled\": false } 让该场景整字段跳过（如出差报销不改费用承担部门）。",
     "新增场景流程：在 OA 里打开目标表单 → 用浏览器开发者工具或临时脚本确认字段容器 → 把新字段补进 field_library（已存在的直接复用）→ 新增 scenario 条目。字段定义尽量复用，只有场景差异写在场景里。",
@@ -324,9 +325,108 @@
   },
   "scenarios": [
     {
+      "id": "daily_expense",
+      "name": "通讯/交通/房租报销",
+      "enabled": true,
+      "url": "https://oa.fosunholiday.com/spa/workflow/static4form/index.html?_rdm=1791601026398#/main/workflow/req?iscreate=1&workflowid=57&isagent=0&beagenter=0&f_weaver_belongto_userid=&f_weaver_belongto_usertype=0&menuIds=1,12&menuPathIds=1,12&preloadkey=1791601026398&timestamp=1791601026398",
+      "reason_prefill": "{last_month}月费用报销",
+      "notices": [
+        "按发票类目自动分行：通讯 / 交通 / 房租各一行，未勾选或未找到发票的类目自动跳过。",
+        "每一类单独计算金额、可单独向下取整到百位；报销金额为各类合计。"
+      ],
+      "line_items": {
+        "category_mode": "per_category",
+        "initial_rows": 1,
+        "add_row_selector": "[title*='添加'], [title*='新增'], a[class*='add'], i[class*='add'], span[class*='add'], a:has-text('添加'), a:has-text('新增')",
+        "del_row_selector": "i.detailBtn[title*='删除'], i[id^='delbutton'], [class*='detailButton'] [title*='删除'], i[class*='form-delete'], [name^='delbutton'], [title*='删除'], [title*='移除'], a[class*='delete'], i[class*='delete'], span[class*='delete'], a[class*='remove'], i[class*='remove'], a:has-text('－'), i:has-text('－')",
+        "item_desc_template": "{scene}",
+        "categories": [
+          {
+            "key": "communication",
+            "label": "通讯",
+            "scene": "通讯费用",
+            "item_desc": "通讯费",
+            "default_selected": true,
+            "keywords": ["通信服务费", "通讯服务费", "电信服务", "移动电话", "话费", "手机费", "宽带", "流量费"]
+          },
+          {
+            "key": "transport",
+            "label": "交通",
+            "scene": "交通费用",
+            "item_desc": "交通费",
+            "default_selected": true,
+            "keywords": ["铁路电子客票", "航空运输电子客票行程单", "机票", "火车票", "网约车", "打车", "滴滴", "出租车", "旅客运输", "客运服务", "地铁", "公交", "停车费", "加油", "成品油", "通行费", "过路费"]
+          },
+          {
+            "key": "rent",
+            "label": "房租",
+            "scene": "房租费用",
+            "item_desc": "房租费",
+            "default_selected": false,
+            "keywords": ["房租", "租金", "房屋租赁", "住房租赁", "不动产租赁", "不动产经营租赁"]
+          }
+        ],
+        "row_fields": {
+          "scene": {
+            "label": "报销场景",
+            "selector": "div[data-fieldmark=\"field6926_{i}\"]",
+            "mode": "select",
+            "by_label": "报销场景"
+          },
+          "invoice_type": {
+            "label": "发票类型",
+            "selector": "div[data-fieldmark=\"field6925_{i}\"]",
+            "mode": "select",
+            "by_label": "发票类型"
+          },
+          "item_desc": {
+            "label": "事项描述",
+            "selector": "#field6920_{i}",
+            "mode": "input",
+            "by_label": "事项描述"
+          },
+          "amount": {
+            "label": "金额",
+            "selector": "#field6932_{i}",
+            "mode": "input",
+            "by_label": "发票金额"
+          }
+        }
+      },
+      "fields": [
+        "expense_type",
+        "tax_exceeded",
+        "travel_entertainment",
+        "reason",
+        "company_name",
+        "cost_department",
+        "e_ticket",
+        "attachment",
+        "item_desc",
+        "invoice_type",
+        "amount"
+      ],
+      "field_overrides": {
+        "cost_department": {
+          "value": "核定费用承担部门",
+          "clear_first": true
+        },
+        "item_desc": {
+          "enabled": false
+        },
+        "invoice_type": {
+          "enabled": false
+        },
+        "amount": {
+          "enabled": false
+        }
+      },
+      "summary": "通讯 / 交通 / 房租合并填报：默认勾选通讯与交通，上传发票后按类目自动生成明细（每类一行），各类金额单独取整。"
+    },
+    {
       "id": "communication",
       "name": "通讯报销",
-      "enabled": true,
+      "enabled": false,
       "url": "https://oa.fosunholiday.com/spa/workflow/static4form/index.html?_rdm=1791601026398#/main/workflow/req?iscreate=1&workflowid=57&isagent=0&beagenter=0&f_weaver_belongto_userid=&f_weaver_belongto_usertype=0&menuIds=1,12&menuPathIds=1,12&preloadkey=1791601026398&timestamp=1791601026398",
       "reason_prefill": "{last_month}月通讯费报销",
       "scene": "通讯费用",
@@ -355,7 +455,7 @@
     {
       "id": "accommodation",
       "name": "房租报销",
-      "enabled": true,
+      "enabled": false,
       "url": "https://oa.fosunholiday.com/spa/workflow/static4form/index.html?_rdm=1791601026398#/main/workflow/req?iscreate=1&workflowid=57&isagent=0&beagenter=0&f_weaver_belongto_userid=&f_weaver_belongto_usertype=0&menuIds=1,12&menuPathIds=1,12&preloadkey=1791601026398&timestamp=1791601026398",
       "reason_prefill": "{last_month}月房租报销",
       "scene": "房租费用",
@@ -384,7 +484,7 @@
     {
       "id": "traffic",
       "name": "交通报销",
-      "enabled": true,
+      "enabled": false,
       "url": "https://oa.fosunholiday.com/spa/workflow/static4form/index.html?_rdm=1791601026398#/main/workflow/req?iscreate=1&workflowid=57&isagent=0&beagenter=0&f_weaver_belongto_userid=&f_weaver_belongto_usertype=0&menuIds=1,12&menuPathIds=1,12&preloadkey=1791601026398&timestamp=1791601026398",
       "reason_prefill": "{last_month}月交通报销",
       "scene": "交通费用",

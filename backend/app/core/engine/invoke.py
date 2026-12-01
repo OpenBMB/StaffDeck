@@ -234,14 +234,40 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
             for item in manifest.available
             if item.available
         }
+        # capability_id 也建一份索引（别名）。
+        #
+        # 现场故障（2026-12-01）：模型调用 `builtin.web.fetch_page` 被拒，
+        # 错误信息说「不在冻结清单中」，可它自己列出的可用能力里明明有
+        # `fetch_page` —— 因为 `capability_search` 的目录条目同时返回了
+        # capability_id 和 name，模型照着 capability_id 调，而这里只按
+        # name 建索引。白烧一轮动作，还给了模型「这个能力不存在」的错觉。
+        #
+        # 只做别名映射，不新增能力：能查到的前提是同一个 descriptor，
+        # 激活名单校验仍然走 `_activated_names`（那边已按 name 归一）。
+        # 只登记 ``builtin.*`` 形式的 capability_id 作为别名：内置能力的 id
+        # 是 ``builtin.web.fetch_page`` 这种规范标识，而 general_skill 的
+        # id 只是 slug（``genskill-weather``），与 name 语义重复，不必再加索引。
+        for item in manifest.available:
+            if not item.available:
+                continue
+            capability_id = str(item.capability_id or "").strip()
+            if (
+                capability_id.startswith("builtin.")
+                and capability_id not in self._descriptors
+            ):
+                self._descriptors[capability_id] = item
         # ``None`` preserves compatibility for trusted direct callers.  The
         # Harness v2 engine always supplies the projected model allowlist so a
         # guessed hidden name cannot bypass progressive disclosure.
+        #
+        # 归一成 descriptor.name：传进来的既可能是 name 也可能是
+        # capability_id（见上面的别名索引），统一折回 name 才能和
+        # `_activated_names` 的语义保持一致，否则别名调用会被误判成「未激活」。
         self._activated_names = (
-            set(self._descriptors)
+            {descriptor.name for descriptor in self._descriptors.values()}
             if initially_activated_names is None
             else {
-                name
+                self._descriptors[name].name
                 for name in initially_activated_names
                 if name in self._descriptors
             }
@@ -304,7 +330,9 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
                 "TOOL_NOT_AVAILABLE",
                 "该能力不在当前 TaskFrame 的冻结清单中。",
             )
-        if name not in self._activated_names:
+        # 用 descriptor.name 而不是入参 name：入参可能是 capability_id 别名，
+        # 而 `_activated_names` 存的是规范名。
+        if descriptor.name not in self._activated_names:
             return _failure(
                 "CAPABILITY_NOT_ACTIVATED",
                 "该能力尚未在当前 AgentLoop 中展开；请先调用 capability_describe。",

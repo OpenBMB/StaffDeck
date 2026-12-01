@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.core.artifacts.invoice import is_pdf_bytes, parse_invoice_uploads
@@ -179,11 +179,18 @@ def _invoice_response(payload: dict[str, Any], status_code: int = 200) -> JSONRe
 
 
 @router.post("/invoice-amounts")
-async def invoice_amounts(files: list[UploadFile] = File(default=[])) -> JSONResponse:
+async def invoice_amounts(
+    files: list[UploadFile] = File(default=[]),
+    categories: str | None = Form(default=None),
+) -> JSONResponse:
     """解析面板上传的电子发票 PDF 并累加金额（公开、不落盘）。
 
     面板拿它做「自动计算报销金额」：文件仍保留在用户浏览器里直接传给 OA，
     这里只是借后端 pypdf 解一下价税合计。扩展名/MIME 都不可信，只认 %PDF- 文件头。
+
+    `categories` 是可选的 JSON 字符串，让面板用**当前场景自己的分类规则**归类
+    （如「通讯/交通/房租」合并单），不传就沿用全局 invoice_parse.categories，
+    避免把场景特有的关键词塞进全局配置影响出差报销。
     """
     if not files:
         return _invoice_response({"items": [], "rows": [], "total": "0.00"})
@@ -208,9 +215,19 @@ async def invoice_amounts(files: list[UploadFile] = File(default=[])) -> JSONRes
         logger.warning("读取 oa_assistant.json 失败：%s", exc)
         config = {}
     parse_cfg = config.get("invoice_parse", {}) or {}
+    cats = parse_cfg.get("categories")
+    if categories:
+        try:
+            override = json.loads(categories)
+            if isinstance(override, list):
+                cats = override
+            else:
+                logger.warning("忽略非列表的 categories 覆盖参数")
+        except (TypeError, json.JSONDecodeError):
+            logger.warning("忽略无法解析的 categories 覆盖参数")
     result = parse_invoice_uploads(
         uploads,
-        categories=parse_cfg.get("categories"),
+        categories=cats,
         rate_invoice_types=parse_cfg.get("tax_rate_invoice_types"),
         default_invoice_type=parse_cfg.get("default_invoice_type", ""),
         kind_to_type=parse_cfg.get("kind_to_invoice_type"),

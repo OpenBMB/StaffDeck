@@ -345,3 +345,28 @@ def test_model_descriptor_recursively_scrubs_non_operational_schema_annotations(
         "value"
     ]["minimum"] == 1
     assert _forbidden_schema_paths(source.input_schema)
+
+
+def test_allowed_names_accepts_capability_id_alias() -> None:
+    """清单同时接受 name 与 capability_id。
+
+    现场故障（2026-12-01）：模型调用 `builtin.web.fetch_page`，被
+    step_loop 的 allowed_names 判成「不在冻结清单中」，可它自己列出的
+    可用能力里明明有 `fetch_page` —— 因为 capability_search 的目录条目
+    同时返回 capability_id 与 name，模型照着前者调。整轮白烧一个动作。
+    """
+
+    from app.core.base.request_compiler import CapabilityDescriptor, CapabilityManifest
+
+    descriptor = CapabilityDescriptor(
+        capability_id="builtin.web.fetch_page",
+        name="fetch_page",
+        kind="internal",
+        description="fetch",
+        input_schema={},
+    )
+    manifest = CapabilityManifest(available=[descriptor])
+    names = manifest.allowed_names()
+
+    assert "fetch_page" in names
+    assert "builtin.web.fetch_page" in names
