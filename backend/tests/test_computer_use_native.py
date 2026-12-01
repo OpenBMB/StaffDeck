@@ -22,6 +22,8 @@ import tkinter as tk
 from pathlib import Path
 
 receipt = Path(sys.argv[1])
+control = receipt.with_suffix(".control")
+ack = receipt.with_suffix(".ack")
 root = tk.Tk(className="StaffDeckAcceptance")
 root.title("StaffDeck Computer Use Acceptance")
 root.geometry("420x230+50+50")
@@ -46,12 +48,36 @@ def clicked():
     entry.focus_force()
     report()
 
+overlay = None
+
+def respond_to_control():
+    global overlay
+    if control.is_file():
+        command = control.read_text(encoding="utf-8")
+        if command == "cover":
+            overlay = tk.Toplevel(root)
+            overlay.geometry(root.geometry())
+            overlay.attributes("-topmost", True)
+            overlay.update()
+            overlay.lift()
+            overlay.focus_force()
+        elif command == "uncover":
+            overlay.destroy()
+            entry.focus_force()
+        elif command == "resize":
+            root.geometry("440x245+50+50")
+            root.update()
+        control.unlink()
+        ack.write_text(command, encoding="utf-8")
+    root.after(30, respond_to_control)
+
 button = tk.Button(root, text="Count Click", command=clicked)
 button.place(x=25, y=35, width=360, height=86)
 text.trace_add("write", report)
 root.update()
 entry.focus_force()
 root.after(300, report)
+root.after(30, respond_to_control)
 root.mainloop()
 """
 
@@ -75,6 +101,14 @@ def test_native_computer_use_observes_click_and_typing(monkeypatch, tmp_path):
         )
         process = None
         receipt = tmp_path / "receipt.json"
+
+        async def change_window(command):
+            ack = receipt.with_suffix(".ack")
+            ack.unlink(missing_ok=True)
+            receipt.with_suffix(".control").write_text(command, encoding="utf-8")
+            async with asyncio.timeout(6):
+                while not ack.is_file() or ack.read_text(encoding="utf-8") != command:
+                    await asyncio.sleep(0.04)
 
         async def wait_for(pred):
             async with asyncio.timeout(12):
@@ -160,19 +194,32 @@ def test_native_computer_use_observes_click_and_typing(monkeypatch, tmp_path):
                 turn = computer_use.ComputerUseTurn("native-test", "owner", "new-turn")
                 await call("cua_select_window", selection, allow=True)
                 before = inspect_image(await call("cua_screenshot"))
+                await change_window("cover")
+                await call("cua_click", {"x": 110, "y": 80}, error=True)
+                await call("cua_type_text", {"text": "Wrong window"}, error=True)
+                await wait_for(lambda value: value == {"clicks": 0, "typed": ""})
+                await change_window("uncover")
+                await change_window("resize")
+                await call("cua_click", {"x": 110, "y": 80}, error=True)
+                await wait_for(lambda value: value == {"clicks": 0, "typed": ""})
+                before = inspect_image(await call("cua_screenshot"))
                 await call("cua_click", {"x": 110, "y": 80})
 
             await wait_for(lambda value: value == {"clicks": 1, "typed": ""})
+            typed_text = TYPED_TEXT
             if sys.platform == "win32":
+                typed_text += " 北辰"
                 await windows_code(
-                    f"var typeResult = await qaWindow.typeText({json.dumps(TYPED_TEXT)});"
+                    f"var typeResult = await qaWindow.typeText({json.dumps(typed_text)});"
                     " if (!typeResult.dispatched) throw new Error('Typing not dispatched');"
                 )
                 after = inspect_image(await windows_code("inspect(await qaWindow.getScreenshot())"))
             else:
+                await call("cua_type_text", {"text": "Unsupported 🧪"}, error=True)
+                await wait_for(lambda value: value == {"clicks": 1, "typed": ""})
                 await call("cua_type_text", {"text": TYPED_TEXT})
                 after = inspect_image(await call("cua_screenshot"))
-            await wait_for(lambda value: value == {"clicks": 1, "typed": TYPED_TEXT})
+            await wait_for(lambda value: value == {"clicks": 1, "typed": typed_text})
             assert before != after
         finally:
             if bridge._connection:
