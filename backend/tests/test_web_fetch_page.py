@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from app.web_search.page import (
+    ARTICLE_INDEX_MAX,
     DEFAULT_MAX_CHARS,
     PAGE_BLOCKED_HOST,
     PAGE_EMPTY_CONTENT,
@@ -23,7 +24,9 @@ from app.web_search.page import (
     PAGE_NETWORK_ERROR,
     PAGE_UNSUPPORTED_CONTENT_TYPE,
     PAGE_UNSUPPORTED_SCHEME,
+    PageContent,
     PageFetchError,
+    extract_article_index,
     extract_main_text,
     fetch_page,
     validate_target_url,
@@ -415,3 +418,56 @@ def test_fetch_page_text_redacted_in_audit_but_kept_in_cache() -> None:
     assert audited["data"]["truncated"] is False
     # 原结果对象不能被子函数副作用改坏（invoke 随后还要拿它写缓存）
     assert result["data"]["text"].startswith("第七条")
+
+
+# ---------------------------------------------------------------------------
+# 条款索引（2026-12-01）
+#
+# 现场故障：模型拿到正文后不知道有哪几条，用 exec_command 逐条
+# `t.find('第七条')` 试探，一次运行探了 10 次、动作数打满 16 被中断。
+# 把条标一次性返回，那批探测轮次才会消失。
+# ---------------------------------------------------------------------------
+def test_article_index_lists_articles_in_order_without_duplicates() -> None:
+    text = (
+        "第一章 总则\n"
+        "第一条 为加强单用途商业预付卡管理，制定本办法。\n"
+        "第二条 本办法适用于从事零售业、住宿餐饮业的企业法人。\n"
+        "第七条 发卡企业应在开展业务之日起30日内备案。\n"
+        "第七条 重复出现的条标不应重复登记。\n"
+        "第二十五条 预收资金余额比例。\n"
+    )
+    assert extract_article_index(text) == [
+        "第一条",
+        "第二条",
+        "第七条",
+        "第二十五条",
+    ]
+
+
+def test_article_index_is_empty_without_articles() -> None:
+    assert extract_article_index("") == []
+    assert extract_article_index("这是一篇没有任何条款编号的新闻正文。") == []
+
+
+def test_article_index_is_capped() -> None:
+    text = " ".join(f"第{n}条 内容。" for n in range(1, 200))
+    articles = extract_article_index(text)
+    assert len(articles) == ARTICLE_INDEX_MAX
+    # 保持正文里的出现顺序
+    assert articles[0] == "第1条"
+
+
+def test_payload_carries_article_index() -> None:
+    page = PageContent(
+        url="https://www.gov.cn/a",
+        final_url="https://www.gov.cn/a",
+        title="单用途商业预付卡管理办法（试行）",
+        text="第一条 总则。第二条 适用范围。第二十五条 资金存管。",
+        truncated=False,
+        total_chars=30,
+        content_type="text/html",
+        elapsed_ms=12,
+    )
+    payload = page.to_payload()
+    assert payload["articles"] == ["第一条", "第二条", "第二十五条"]
+    assert payload["article_count"] == 3

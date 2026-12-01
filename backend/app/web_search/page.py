@@ -242,6 +242,48 @@ def extract_main_text(html: str) -> tuple[str, str]:
     return title, text
 
 
+#: 中文条款序号字符，用于识别「第七条」「第二十五条」这类条标。
+_ARTICLE_NUM_CHARS = "零一二三四五六七八九十百千"
+
+#: 匹配正文里的条标。中文数字是法规正文的常规写法；同时兼容阿拉伯数字，
+#: 因为部分转载页会把条号转成「第7条」。
+_ARTICLE_RE = re.compile(rf"第([{_ARTICLE_NUM_CHARS}]+|\d{{1,4}})条")
+
+#: 条款索引最多列多少条。法规一般在 30~60 条，超过这条线说明这页可能不是
+#: 单部法规正文（新闻/目录页），索引本身也是噪声。
+#:
+#: 取 30 而不是 80：索引要进 transcript，而 ``fetch_page`` 的正文上限已经是
+#: 10000，两者相加会逼近 12000 的预算上限。80 条条标序列化后约 630 字符，
+#: 30 条约 240 字符——够覆盖绝大多数法规的前半部分，超出部分模型可以按
+#: 「第X条」自己补写（错号会被脚本明确报出，比翻正文便宜得多）。
+ARTICLE_INDEX_MAX = 30
+
+
+def extract_article_index(text: str) -> list[str]:
+    """列出正文里出现的条标，按首次出现顺序去重。
+
+    ## 为什么必须提供这个
+
+    现场故障（2026-12-01）：模型拿到 ``fetch_page`` 的正文后要决定「引哪几条」，
+    但它看不到目录，只能**逐条试探**——实测一次 30.7s 的运行里有 **10 次**
+    ``exec_command python3 -c "...t.find('第七条')..."``，就为了把条款号一个个
+    打印出来。整轮动作数 16，直接打满 action budget、任务被中断。
+
+    把「这页有哪几条」一次性列出来，那 10 次探测就全部消失了。模型拿到条标
+    列表后能直接写 ``laws[].article``，由脚本按条号截原文。
+    """
+
+    seen: list[str] = []
+    for match in _ARTICLE_RE.finditer(text or ""):
+        article = f"第{match.group(1)}条"
+        if article in seen:
+            continue
+        seen.append(article)
+        if len(seen) >= ARTICLE_INDEX_MAX:
+            break
+    return seen
+
+
 # --------------------------------------------------------------------------
 # 抓取
 # --------------------------------------------------------------------------
@@ -261,6 +303,7 @@ class PageContent:
     elapsed_ms: int
 
     def to_payload(self) -> dict[str, Any]:
+        articles = extract_article_index(self.text)
         return {
             "url": self.url,
             "final_url": self.final_url,
@@ -270,6 +313,8 @@ class PageContent:
             "total_chars": self.total_chars,
             "content_type": self.content_type,
             "elapsed_ms": self.elapsed_ms,
+            "articles": articles,
+            "article_count": len(articles),
         }
 
 

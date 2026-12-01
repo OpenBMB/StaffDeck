@@ -785,6 +785,16 @@ class _CapabilityInfoMixin:
                 f"本次抓取的正文已自动追加到 {sources_file}（无需你用 write_file 手写）。"
                 f"需要按条款号逐字取原文时，直接把该路径传给脚本的 --sources 参数。"
             )
+        articles = data.get("articles") or []
+        if articles:
+            # 现场故障（2026-12-01）：模型看不到条款目录，只能逐条 exec_command
+            # 打印正文试探「第七条在哪」，一次运行里探了 10 次、动作数打满 16
+            # 被中途中断。把条标一次列全 + 明确禁止翻正文，才能掐掉这条路径。
+            data["articles_hint"] = (
+                f"本页条标：{'、'.join(articles)}。"
+                "直接在 laws[].article 写条号，脚本会按条号逐字截取原文；"
+                "不要用 exec_command/read_file 去正文里 find 条号（白烧动作轮次）。"
+            )
         return {
             "success": True,
             "data": data,
