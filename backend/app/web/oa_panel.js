@@ -1994,10 +1994,11 @@
         category: cat.key,
         scene: cat.scene || '',
         invoice_type: type.value,
+        tax_rate: type.rate,
         invoice_rate: type.rate,
         amount: value.toFixed(2),
         original_amount: sum.toFixed(2),
-        item_desc: cat.item_desc || rowItemDesc(cat.scene || ''),
+        item_desc: categoryItemDesc(cat),
         filenames: group.map(function (r) { return r.filename; }).join('、'),
         count: group.length
       });
@@ -2005,9 +2006,10 @@
     panelRows = out;
     renderRows();
     renderCategoryBoxes();
+    refreshReasonPrefill();
   }
 
-  /** 每类金额卡：显示该类算出的金额（可改）与该类独立的取整开关。 */
+  /** 合并单：一类一个框，该类发票、金额、发票类型与明细都在同一个框里显示。 */
   function renderCategoryBoxes() {
     categoryBoxes.textContent = '';
     if (!isCategoryMode()) { categoryBoxes.style.display = 'none'; return; }
@@ -2020,7 +2022,7 @@
       var group = categoryGroups[cat.key] || [];
       var row = panelRows.filter(function (r) { return r.category === cat.key; })[0] || {};
       var st = categoryState[cat.key] || (categoryState[cat.key] = { floor: false, override: null });
-      var box = el('div', 'border:1px solid #e7dfd3;border-radius:9px;background:#fff;padding:7px;display:flex;flex-direction:column;gap:5px;');
+      var box = el('div', 'border:1px solid #e7dfd3;border-radius:9px;background:#fff;padding:7px;display:flex;flex-direction:column;gap:6px;');
       var head = el('div', 'display:flex;align-items:center;gap:6px;');
       head.appendChild(el('span', 'font-size:11.5px;font-weight:650;color:#0f766e;', cat.label || cat.key));
       head.appendChild(el('span', 'font-size:10px;color:#9a9b95;flex:1;text-align:right;', group.length + ' 张发票'));
@@ -2030,22 +2032,47 @@
       names.title = names.textContent;
       box.appendChild(names);
 
-      var amount = el('input', INPUT);
-      amount.type = 'number';
-      amount.step = '0.01';
-      amount.value = row.amount || '';
+      // 发票类型：该类多张票取出现最多的类型，仍可手动改
+      var itype = el('select', INPUT);
+      var blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '请选择发票类型';
+      itype.appendChild(blank);
+      (PANEL_CFG.invoice_types || []).forEach(function (o) {
+        var opt = document.createElement('option');
+        opt.value = o.value;
+        opt.textContent = o.label || o.value;
+        itype.appendChild(opt);
+      });
+      var known = (PANEL_CFG.invoice_types || []).some(function (o) { return o.value === row.invoice_type; });
+      itype.value = known ? row.invoice_type : matchInvoiceType(row.tax_rate);
+      row.invoice_type = itype.value;
+      itype.addEventListener('change', function () { row.invoice_type = itype.value; row.invoice_type_manual = true; });
+      box.appendChild(field('发票类型', itype));
+
+      var amt = el('input', INPUT);
+      amt.type = 'number';
+      amt.step = '0.01';
+      amt.value = row.amount || '';
       var hint = el('div', 'font-size:10px;color:#8a4b00;display:none;');
       if (st.floor && row.original_amount && row.original_amount !== row.amount) {
         hint.textContent = '已取整到百位（原 ' + row.original_amount + '）';
         hint.style.display = 'block';
       }
-      amount.addEventListener('input', function () {
-        st.override = amount.value;
-        var target = panelRows.filter(function (r) { return r.category === cat.key; })[0];
-        if (target) target.amount = amount.value;
-        renderRows();
+      amt.addEventListener('input', function () {
+        st.override = amt.value;   // 手改后不再跟着取整/合计重算
+        row.amount = amt.value;
+        hint.style.display = 'none';
+        refreshRowTotal();
       });
-      box.appendChild(field('本类金额', amount));
+      var desc = el('input', INPUT);
+      desc.setAttribute('data-role', 'item_desc');
+      desc.value = row.item_desc || '';
+      desc.addEventListener('input', function () { row.item_desc = desc.value; row.item_desc_manual = true; });
+      var grid = el('div', 'display:grid;grid-template-columns:1fr 108px;gap:6px;');
+      grid.appendChild(field('事项描述', desc));
+      grid.appendChild(field('金额', amt));
+      box.appendChild(grid);
       box.appendChild(hint);
 
       var floorLabel = el('label', 'display:flex;align-items:center;gap:6px;cursor:pointer;color:#343633;font-size:11px;');
@@ -2066,6 +2093,14 @@
 
   function renderRows() {
     rowsBox.textContent = '';
+    // 合并单：明细已经和金额放在同一个类目框里，不再单独渲染一组明细卡
+    if (isCategoryMode()) {
+      rowsBox.style.display = 'none';
+      rowsHint.style.display = 'none';
+      refreshRowTotal();
+      return;
+    }
+    rowsBox.style.display = 'flex';
     rowsHint.style.display = panelRows.length ? 'none' : 'block';
     var li = (currentScenario() || {}).line_items || {};
     var sceneOpts = li.scene_options || (li.scene_value ? [li.scene_value] : []);
@@ -2144,7 +2179,7 @@
   async function parseForRows() {
     if (!attachmentFiles.length) {
       lastParsed = null; categoryGroups = {}; panelRows = [];
-      renderRows(); renderCategoryBoxes();
+      renderRows(); renderCategoryBoxes(); refreshReasonPrefill();
       return;
     }
     if (!BASE) { logLine('无法定位 AIStaff 服务地址，跳过发票解析。', 'warn'); return; }
@@ -2357,8 +2392,9 @@
     categoryState = {};
     amountHint.style.display = 'none';
     renderFiles();
-    if (isTripScenario()) { panelRows = []; renderRows(); }
+    if (isTripScenario() || isCategoryMode()) { panelRows = []; renderRows(); }
     renderCategoryBoxes();
+    refreshReasonPrefill();
   });
   floorCheck.addEventListener('change', function () {
     if (lastCalcTotal !== null) {
@@ -2524,9 +2560,39 @@
     return month === 1 ? 12 : month - 1;
   }
 
+  /** 合并单的事项描述：按报销月份（上月）+ 类目写，如「11月通讯费」「11月房租」。 */
+  function categoryItemDesc(cat) {
+    var name = cat.item_desc || rowItemDesc(cat.scene || '');
+    return lastMonth() + '月' + String(name).replace(/^\d+月/, '');
+  }
+
+  /** 合并单报销事由：跟着上方勾选的类目（有票的按明细）自动拼，如「11月通讯费、11月交通费」。 */
+  function refreshReasonPrefill() {
+    if (!isCategoryMode()) return;
+    var scenario = currentScenario() || {};
+    var names = [];
+    if (panelRows.length) {
+      panelRows.forEach(function (r) {
+        if (r.item_desc && names.indexOf(r.item_desc) < 0) names.push(r.item_desc);
+      });
+    } else {
+      (((scenario.line_items || {}).categories) || []).forEach(function (c) {
+        if (selectedCategories[c.key]) {
+          var n = categoryItemDesc(c);
+          if (names.indexOf(n) < 0) names.push(n);
+        }
+      });
+    }
+    var template = scenario.reason_prefill || '';
+    reasonInput.value = names.length
+      ? names.join('、')
+      : template.replace(/\{last_month\}/g, String(lastMonth()));
+  }
+
   function refreshPrefill() {
     var scenario = currentScenario();
     if (!scenario) return;
+    if (isCategoryMode()) { refreshReasonPrefill(); return; }
     var template = scenario.reason_prefill || '';
     reasonInput.value = template.replace(/\{last_month\}/g, String(lastMonth()));
   }
@@ -2624,6 +2690,7 @@
   scenarioSelect.addEventListener('change', function () {
     refreshPrefill();
     syncScenarioFields();
+    refreshReasonPrefill();
     // 场景切换后按新场景规则重算明细：不重解析的话会残留上一个场景的行
     if (attachmentFiles.length) {
       if (isTripScenario()) parseForRows();
@@ -2645,6 +2712,7 @@
 
   refreshPrefill();
   syncScenarioFields();
+  refreshReasonPrefill();
 
   closeBtn.addEventListener('click', function () { collapse(); });
 

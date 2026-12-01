@@ -82,6 +82,7 @@ export const extStorage = {
 
 export const extRuntime = {
   id: (): string => (api.runtime?.id as string | undefined) ?? '',
+  version: (): string => String(api.runtime?.getManifest?.()?.version ?? ''),
   getURL: (path: string): string => api.runtime.getURL(path) as string,
   connect: (name: string) => api.runtime.connect({ name }) as chrome.runtime.Port,
   onMessage: api.runtime?.onMessage as chrome.runtime.ExtensionMessageEvent,

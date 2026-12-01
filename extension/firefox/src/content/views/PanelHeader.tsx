@@ -1,4 +1,6 @@
 /** 面板共用头部：品牌行 + 「员工 | 单据助手」平级 tab 栏（对齐 docs/extension-oa-tab-demo.html） */
+import { extRuntime } from '../../lib/ext';
+
 export function PanelHeader(props: {
   tab: 'agents' | 'oa';
   onTab: (tab: 'agents' | 'oa') => void;
@@ -10,7 +12,10 @@ export function PanelHeader(props: {
       <div className="sd-topbar-row">
         <div className="sd-brand-mark">AI</div>
         <div>
-          <div className="sd-title">AIStaff 助手</div>
+          <div className="sd-title-row">
+            <div className="sd-title">AIStaff 助手</div>
+            <span className="sd-version">v{extRuntime.version()}</span>
+          </div>
           <div className="sd-subtitle">
             <span className="sd-live-dot" /> 已连接
           </div>

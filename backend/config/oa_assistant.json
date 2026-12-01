@@ -361,7 +361,7 @@
             "key": "rent",
             "label": "房租",
             "scene": "房租费用",
-            "item_desc": "房租费",
+            "item_desc": "房租",
             "default_selected": false,
             "keywords": ["房租", "租金", "房屋租赁", "住房租赁", "不动产租赁", "不动产经营租赁"]
           }
