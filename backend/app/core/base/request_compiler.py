@@ -47,28 +47,47 @@ class CapabilityManifest(BaseModel):
     snapshot_revision: str = ""
 
     def allowed_names(self) -> set[str]:
-        """可调用的名字集合：name，外加内置能力的 ``builtin.*`` capability_id。
+        """可调用的规范能力名（只含 name，不含 capability_id 别名）。
 
-        模型有时照着 capability_id（``builtin.web.fetch_page``）调用，
-        而清单里注册的是 name（``fetch_page``）。只认 name 会把它判成
-        「能力不存在」，可错误信息列出的可用能力里明明就有 —— 白烧一轮。
+        模型偶尔会照着 capability_id（``builtin.web.fetch_page``）调用，
+        但别名归一必须在**解析**阶段做（``canonical_name``），不能塞进这个
+        集合：
 
-        只加 ``builtin.`` 前缀的 id：内置能力的 id 是 ``builtin.web.fetch_page``
-        这种带点号的规范标识，而 general_skill 的 id 只是 slug（``genskill-weather``），
-        与 name 语义重复、没有歧义风险，没必要让清单凭空多出一堆别名。
+        2026-12-01 现场故障 —— 曾把 ``builtin.*`` 别名也加进来，结果
+        step_loop 的错误提示按字母序取前 24 个，``builtin.*`` 全部排在前面，
+        把 ``capability_search``、``capability_describe`` 挤出了列表；
+        模型看到「可用能力里没有 capability_search」，于是真的去调它，
+        又吃一个 TOOL_NOT_AVAILABLE。别名污染名单比原来的 bug 更糟。
         """
 
-        names: set[str] = set()
+        return {
+            item.name
+            for item in self.available
+            if item.available and str(item.name or "").strip()
+        }
+
+    def canonical_name(self, name: str) -> str | None:
+        """把 name 或 ``builtin.*`` capability_id 折回规范能力名。
+
+        解析失败返回 ``None``（调用方据此判定「能力不存在」）。
+        这里不做任何「宽松匹配」：只认全等，避免把拼错的名称悄悄救回来。
+        """
+
+        probe = str(name or "").strip()
+        if not probe:
+            return None
         for item in self.available:
             if not item.available:
                 continue
-            name = str(item.name or "").strip()
-            if name:
-                names.add(name)
+            if item.name == probe:
+                return item.name
+            # 只接受 builtin.* 形式的别名：内置能力的 id 是
+            # ``builtin.web.fetch_page`` 这种规范标识，而 general_skill 的
+            # id 只是 slug（``genskill-weather``），与 name 语义重复，不必兼容。
             capability_id = str(item.capability_id or "").strip()
-            if capability_id.startswith("builtin."):
-                names.add(capability_id)
-        return names
+            if capability_id.startswith("builtin.") and capability_id == probe:
+                return item.name
+        return None
 
 
 class TaskRequirement(BaseModel):

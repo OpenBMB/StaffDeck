@@ -2111,6 +2111,64 @@ def test_invoker_requires_run_local_activation_before_hidden_capability_call(
     assert executed["success"] is True
 
 
+def test_invoker_accepts_capability_id_alias_without_misrouting(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """别名调用必须命中同一能力，且分发器收到的是规范名。
+
+    现场故障（2026-12-01）：``capability_search`` 的目录条目同时给
+    ``capability_id``（``builtin.deliverables.list``）与 ``name``
+    （``list_published_deliverables``），模型照前者调 → ``_descriptors``
+    命中、激活校验通过，但 ``_invoke_internal`` / ``_invoke_file`` 只认
+    规范名，于是回落成 ``UNSUPPORTED_INTERNAL_CAPABILITY: 内部能力
+    「builtin.web.fetch_page」未注册``。这一轮动作纯白烧。
+    """
+
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    engine = _test_engine()
+    with Session(engine) as db:
+        manifest = CapabilityManifestBuilder(db).build("tenant-demo", None, None, None)
+        by_capability_id = {
+            item.capability_id: item
+            for item in manifest.available
+            if item.available and str(item.capability_id or "").startswith("builtin.")
+        }
+        assert by_capability_id, "内置能力清单为空，用例失去意义"
+        descriptor = next(
+            item
+            for item in by_capability_id.values()
+            if item.name != item.capability_id
+        )
+        invoker = HarnessCapabilityInvoker(
+            db,
+            tenant_id="tenant-demo",
+            session=_chat_session(),
+            task_frame_id="task-alias",
+            model_config=_model_config(),
+            manifest=manifest,
+            active_skill=None,
+            active_step_id=None,
+            agent_id=None,
+        )
+
+        # 别名只参与解析：不进模型可见的能力名清单。
+        assert descriptor.capability_id not in invoker.available_capability_names
+        assert descriptor.name in invoker.available_capability_names
+
+        # 但直接拿别名调用必须能走通，且不能报 UNSUPPORTED_*_CAPABILITY。
+        aliased = invoker.invoke(descriptor.capability_id, {})
+
+    error = aliased.get("error") or {}
+    assert str(error.get("code") or "") not in {
+        "UNSUPPORTED_INTERNAL_CAPABILITY",
+        "UNSUPPORTED_CAPABILITY",
+        "UNSUPPORTED_FILE_CAPABILITY",
+        "TOOL_NOT_AVAILABLE",
+        "CAPABILITY_NOT_ACTIVATED",
+    }, aliased
+
+
 def test_file_mutation_is_private_until_publish_artifact_succeeds(
     tmp_path,
     monkeypatch,

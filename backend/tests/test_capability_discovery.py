@@ -347,13 +347,19 @@ def test_model_descriptor_recursively_scrubs_non_operational_schema_annotations(
     assert _forbidden_schema_paths(source.input_schema)
 
 
-def test_allowed_names_accepts_capability_id_alias() -> None:
-    """清单同时接受 name 与 capability_id。
+def test_capability_id_alias_is_resolved_not_listed() -> None:
+    """capability_id 别名参与解析，但不进模型可见名单。
 
     现场故障（2026-12-01）：模型调用 `builtin.web.fetch_page`，被
     step_loop 的 allowed_names 判成「不在冻结清单中」，可它自己列出的
     可用能力里明明有 `fetch_page` —— 因为 capability_search 的目录条目
     同时返回 capability_id 与 name，模型照着前者调。整轮白烧一个动作。
+
+    第一次修法把 ``builtin.*`` 别名直接塞进 ``allowed_names()``，结果
+    错误提示按字母序取前 24 项时 ``builtin.*`` 全部排在前面，把
+    ``capability_search``／``capability_describe`` 挤出名单，模型看到
+    「没有 capability_search」于是真的去调它，再吃一个 TOOL_NOT_AVAILABLE。
+    因此别名只走 ``canonical_name()`` 解析，名单本身保持只有规范名。
     """
 
     from app.core.base.request_compiler import CapabilityDescriptor, CapabilityManifest
@@ -368,5 +374,11 @@ def test_allowed_names_accepts_capability_id_alias() -> None:
     manifest = CapabilityManifest(available=[descriptor])
     names = manifest.allowed_names()
 
-    assert "fetch_page" in names
-    assert "builtin.web.fetch_page" in names
+    assert names == {"fetch_page"}
+    assert manifest.canonical_name("fetch_page") == "fetch_page"
+    assert manifest.canonical_name("builtin.web.fetch_page") == "fetch_page"
+    assert manifest.canonical_name("  builtin.web.fetch_page  ") == "fetch_page"
+    # 不做宽松匹配：拼错的名字必须解析失败，避免悄悄救回不存在的调用。
+    assert manifest.canonical_name("builtin.web.fetch") is None
+    assert manifest.canonical_name("fetch pag") is None
+    assert manifest.canonical_name("") is None

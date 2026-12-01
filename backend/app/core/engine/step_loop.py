@@ -585,7 +585,15 @@ class HarnessTaskAgent:
                     action_count=iteration,
                 ))
 
-            tool_name = str(action.tool_name or "").strip()
+            raw_tool_name = str(action.tool_name or "").strip()
+            # 别名归一：模型可能照 `capability_search` 目录里的 capability_id
+            # （``builtin.web.fetch_page``）调用，而 `allowed_names` 只放规范名
+            # （``fetch_page``）。这里先折回规范名再校验，否则合法能力会被
+            # 误判成「不存在」，模型只好换词瞎试。
+            tool_name = (
+                requirement.capability_manifest.canonical_name(raw_tool_name)
+                or raw_tool_name
+            )
             if not tool_name or tool_name not in allowed_names:
                 # 白跑一轮的根因：旧实现只往 transcript 塞一句模糊错误就 continue，
                 # 既不发 tool_completed 事件（UI 误把下一轮 LLM 思考显示成「调用

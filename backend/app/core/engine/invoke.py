@@ -278,13 +278,18 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
 
     @property
     def available_capability_names(self) -> set[str]:
-        """当前冻结清单里可调用的能力名（含未 describe 的）。
+        """当前冻结清单里可调用的**规范**能力名（含未 describe 的）。
 
         代码直调方（确定性知识工作流）用它判断「某个能力是否存在」，
         而不是探测私有字段。注意这只代表清单里有，调用仍受激活名单约束。
+
+        必须排除 ``_descriptors`` 里的 capability_id 别名：那只是调用时的
+        解析入口，不是清单内容。``turn_knowledge`` 那类调用方做的是
+        ``"web_search" in names`` 这类成员判断，把别名混进来虽然暂时
+        不会误判，但语义上会让「清单里有什么」变得不可信。
         """
 
-        return set(self._descriptors)
+        return {descriptor.name for descriptor in self._descriptors.values()}
 
     def _resolve_routing_model(self) -> ModelConfig | None:
         """意图识别轻量模型用于知识路由；失败/未配置回退主模型（None=主模型）。"""
@@ -377,10 +382,15 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
             raise
         try:
             self._raise_if_cancelled()
+            # 分发一律用 descriptor.name：入参可能是 capability_id 别名
+            # （``builtin.web.fetch_page``），而各分发器只认规范名
+            # （``fetch_page``），传别名会命中 `UNSUPPORTED_INTERNAL_CAPABILITY`。
             if descriptor.kind == "internal":
-                result = self._invoke_internal(name, arguments)
+                result = self._invoke_internal(descriptor.name, arguments)
             elif descriptor.kind == "file":
-                result = self._invoke_file(name, arguments, call_id=call_id)
+                result = self._invoke_file(
+                    descriptor.name, arguments, call_id=call_id
+                )
             elif descriptor.kind == "general_skill":
                 result = self._invoke_general_skill(
                     descriptor.capability_id,
@@ -401,7 +411,7 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
                 result = self._invoke_external_tool(
                     descriptor.capability_id,
                     descriptor.metadata,
-                    name,
+                    descriptor.name,
                     arguments,
                     call_id=call_id,
                 )
