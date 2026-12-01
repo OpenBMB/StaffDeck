@@ -54,6 +54,27 @@ function stubChatFetch(sessions: ChatSession[]) {
   return fetchMock;
 }
 
+function stubComputerUseFetch(sessions: ChatSession[]) {
+  const fetchMock = stubChatFetch(sessions);
+  const normalFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const session = sessions.find(({ id }) => url.includes(`/api/chat/sessions/${id}?`));
+    if (session) return jsonResponse(session);
+    if (url.includes('/model-configs')) return jsonResponse([
+      { id: 'model', tenant_id: 'tenant_demo', enabled: true, is_default: true, model: 'test' },
+    ]);
+    if (url.includes('/api/chat/computer-use')) return jsonResponse({ available: true });
+    if (url.endsWith('/api/chat/stream')) {
+      return new Response('event: stream_end\ndata: {}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+    return normalFetch(input, init);
+  });
+  return fetchMock;
+}
+
 function renderChatSession(
   initialPath: string,
   options: Parameters<typeof useChatSession>[0] = {},
@@ -154,21 +175,7 @@ describe('useChatSession team scope', () => {
 
   it('includes Computer Use when it is enabled after the user types the message', async () => {
     window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, 'agent-1');
-    const fetchMock = stubChatFetch([employeeSession]);
-    const normalFetch = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url.includes('/model-configs')) return jsonResponse([
-        { id: 'model', tenant_id: 'tenant_demo', enabled: true, is_default: true, model: 'test' },
-      ]);
-      if (url.includes('/api/chat/computer-use')) return jsonResponse({ available: true });
-      if (url.endsWith('/api/chat/stream')) {
-        return new Response('event: stream_end\ndata: {}\n\n', {
-          headers: { 'content-type': 'text/event-stream' },
-        });
-      }
-      return normalFetch(input, init);
-    });
+    const fetchMock = stubComputerUseFetch([employeeSession]);
 
     const { result } = renderChatSession('/workspace/chat/session-emp-1');
     await waitFor(() => {
@@ -185,6 +192,32 @@ describe('useChatSession team scope', () => {
       message: '读取临时测试窗口',
       use_computer: true,
     });
+  });
+
+  it('does not carry a personal Computer Use selection into a team chat', async () => {
+    window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, 'agent-1');
+    const team = { ...teamSession, agent_id: 'agent-1' };
+    const fetchMock = stubComputerUseFetch([employeeSession, team]);
+    const { result } = renderChatSession('/workspace/chat/session-emp-1');
+    await waitFor(() => {
+      expect(result.current.currentSession?.id).toBe(employeeSession.id);
+      expect(result.current.selectedModelConfig?.id).toBe('model');
+      expect(result.current.computerUseAvailable).toBe(true);
+    });
+
+    act(() => result.current.setComputerUse(true));
+    expect(result.current.computerUse).toBe(true);
+    act(() => result.current.openSession(team.id));
+    await waitFor(() => expect(result.current.currentSession?.id).toBe(team.id));
+    const armedAfterSwitch = result.current.computerUse;
+    act(() => result.current.setInput('请团队整理进度'));
+    await act(() => result.current.send());
+
+    const streamRequest = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/chat/stream'));
+    const payload = JSON.parse(String(streamRequest?.[1]?.body));
+    expect(payload).toMatchObject({ message: '请团队整理进度', session_id: team.id });
+    expect(payload).not.toHaveProperty('use_computer');
+    expect(armedAfterSwitch).toBe(false);
   });
 
   it('filters the unified session list to a selected team group', async () => {

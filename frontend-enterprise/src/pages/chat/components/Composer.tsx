@@ -80,7 +80,7 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
     computerApproval,
     answerComputerApproval,
     revokeComputerAccess,
-    displayedTeam,
+    currentSession,
     readyComposerAttachments,
     uploadingComposerAttachment,
     currentSessionRunning,
@@ -513,7 +513,7 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
                     <StaffdeckIcon name="clock" size={16} />
                     <span>定时任务</span>
                   </DropdownMenuItem>
-                  {computerUseAvailable && !displayedTeam && (
+                  {computerUseAvailable && !currentSession?.team_id && (
                     <DropdownMenuItem className={CHAT_MENU_ITEM_CLASS} onSelect={() => {
                       setComposerIntent(null);
                       setComputerUse(true);

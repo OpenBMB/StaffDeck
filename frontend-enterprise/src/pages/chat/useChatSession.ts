@@ -602,6 +602,9 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     ? ''
     : explicitDraftAgentId || (!sessionId && !promotedSessionId ? (defaultAgent?.id || '') : '');
   const activeConversationId = sessionId || promotedSessionId || (activeDraftAgentId ? draftConversationKey(activeDraftAgentId) : '');
+  useEffect(() => {
+    setComputerUse(false);
+  }, [activeConversationId]);
   const isDraftConversation = Boolean(activeDraftAgentId && !sessionId && !promotedSessionId);
   const draftAgent = activeDraftAgentId
     ? availableAgents.find((agent) => agent.id === activeDraftAgentId) || null
@@ -3370,7 +3373,7 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
       attachments: readyComposerAttachments.map(toRequestAttachment),
       interactionMode: resolvedInteractionMode,
       modelConfigId: selectedModelConfig?.id,
-      computerUse: computerUse && resolvedInteractionMode === 'normal',
+      computerUse: computerUse && !activeSession?.team_id && resolvedInteractionMode === 'normal',
       createdAt: new Date().toISOString(),
     };
     const stream = getStreamSlot(currentConversationId);
