@@ -19,6 +19,7 @@ from app.core.harness_turn_store import HarnessTurnConflict
 from app.db import engine
 from app.db.models import (
     AgentEvent,
+    AgentProfile,
     ChatSession,
     HarnessInvocationRecord,
     HarnessRunRecord,
@@ -41,6 +42,7 @@ from app.scheduled_tasks.schema import (
 )
 from app.session.session_schema import ChatTurnRequest, ChatTurnResponse
 from staffdeck_harness.contracts.staff import StaffProfile
+from app.security.permissions import agent_owned_by_user
 from app.security.permissions import is_admin_user as _is_admin_user
 from app.security.tenant import ensure_tenant
 from app.skills.nesting import SopNestingError, expand_sop_for_execution
@@ -208,7 +210,7 @@ def update_scheduled_task(
     request: ScheduledTaskUpdateRequest,
     current_user: User,
 ) -> ScheduledTask:
-    _ensure_task_access(row, current_user)
+    ensure_scheduled_task_access(db, row, current_user)
     agent_changed = False
     if request.agent_id is not None and request.agent_id != row.agent_id:
         _ensure_agent_access(db, request.tenant_id, request.agent_id, current_user)
@@ -1202,7 +1204,10 @@ def _ensure_agent_access(db: Session, tenant_id: str, agent_id: str, current_use
     return agent
 
 
-def _ensure_task_access(row: ScheduledTask, current_user: User) -> None:
+def ensure_scheduled_task_access(db: Session, row: ScheduledTask, current_user: User) -> None:
+    agent = db.get(AgentProfile, row.agent_id)
+    if agent and agent.is_personal_twin and not agent_owned_by_user(agent, current_user):
+        raise HTTPException(status_code=403, detail="只有本人可以访问个人分身的定时任务")
     if _is_admin_user(current_user):
         return
     if row.created_by_user_id != current_user.id:

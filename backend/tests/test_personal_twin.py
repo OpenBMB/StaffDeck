@@ -11,11 +11,14 @@ from app.agents.branching import (
     visible_knowledge_base_versions,
 )
 from app.agents.schema import AgentProfileCreateRequest, AgentProfileUpdateRequest
-from app.api import agents, knowledge
-from app.db.models import AgentProfile, KnowledgeBase, KnowledgeIngestJob, Tenant, User
+from app.api import agents, knowledge, scheduled_tasks
+from app.db.models import (
+    AgentProfile, KnowledgeBase, KnowledgeIngestJob, ScheduledTaskRun, Tenant, User, utc_now,
+)
 from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
 from app.lark_cli import documents
 from app.lark_cli.runner import LarkCliResult, LarkCliRunError
+from app.scheduled_tasks.schema import ScheduledTaskCreateRequest
 from staffdeck_harness.composition.projection import agent_ref
 from staffdeck_harness.security.oss_local import LocalIdentity, LocalPep
 
@@ -193,3 +196,32 @@ def test_knowledge_search_with_no_visible_selected_versions_stays_empty(db, monk
         ), db, db.get(User, "owner"),
     )
     assert result.trace[0]["phase"] == "no_visible_knowledge"
+
+
+def test_personal_twin_schedules_and_run_history_are_owner_only(db: Session):
+    twin = create_twin(db)
+    owner, admin = db.get(User, "owner"), db.get(User, "admin")
+    task = scheduled_tasks.create_enterprise_scheduled_task(
+        ScheduledTaskCreateRequest(
+            tenant_id="tenant_demo", agent_id=twin.id, title="Weekly draft", prompt="Draft a recap",
+            status="paused",
+        ), owner, db,
+    )
+    run = ScheduledTaskRun(
+        tenant_id="tenant_demo", agent_id=twin.id, user_id=owner.id,
+        scheduled_task_id=task.id, scheduled_for=utc_now(), result_summary="A private recap",
+    )
+    db.add(run)
+    db.commit()
+    assert task.next_run_at is None
+    assert scheduled_tasks._get_task(db, "tenant_demo", task.id, owner).id == task.id
+    assert not scheduled_tasks._list_tasks(db, "tenant_demo", admin, None, None)
+    assert not scheduled_tasks.list_enterprise_scheduled_task_runs_for_agent(
+        "tenant_demo", None, None, 10, admin, db
+    )
+    assert [row.id for row in scheduled_tasks.list_enterprise_scheduled_task_runs_for_agent(
+        "tenant_demo", twin.id, None, 10, owner, db
+    )] == [run.id]
+    with pytest.raises(HTTPException) as denied:
+        scheduled_tasks._get_task(db, "tenant_demo", task.id, admin)
+    assert denied.value.status_code == 403
