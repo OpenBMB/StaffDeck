@@ -1898,6 +1898,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
 
   async function importFeishu() {
     if (!feishuUrl.trim() || importingFeishu || !personalTwinIds.includes(agentId)) return;
+    const toastOptions = { id: 'personal-twin-feishu-import' };
     setImportingFeishu(true);
     try {
       const job = await api.post<KnowledgeIngestJobRead>(
@@ -1907,9 +1908,9 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       setJobs((prev) => ({ ...prev, [job.id]: job }));
       setFeishuUrl('');
       void refreshKnowledgeBases();
-      notify.success('已开始导入飞书文档');
+      notify.success('已开始导入飞书文档', toastOptions);
     } catch (error) {
-      notify.error(error instanceof Error ? error.message : '导入飞书文档失败');
+      notify.error(error instanceof Error ? error.message : '导入飞书文档失败', toastOptions);
     } finally {
       setImportingFeishu(false);
     }
