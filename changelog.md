@@ -1,6 +1,48 @@
 # Changelog
 
-> 按周归纳（2026-08-24 → 2026-11-17），新条目在上。
+> 按周归纳（2026-08-24 → 2026-12-01），新条目在上。
+
+## 202612 w1
+
+### 技能执行：把「摘要 → 原文」这一环补齐
+
+- **New**: **`fetch_page` 抓正文能力**（`bf4c6c61`）—— `web_search` 只给摘要时，模型过去只能靠摘要作答或凭记忆补法条。新增 `fetch_page` 按 URL 抓正文并脱敏，遵守 websearch 开关（关则不注册），单页体积受 `max_result_bytes` 约束
+- **New**: **`fetch_page` 返回条款索引 `articles`**（`85e33f42`）—— 正文抓到后模型不知道页面里有哪些条款，会用 `exec_command python3 -c "t.find('第七条')"` 一条条试探，实测一次任务 16 个动作里 10 个是这种试探，直接打满预算中断。现在返回体带 `articles`（有序去重、上限 30 条）+ `articles_hint`，禁止再用 find 逐条试
+- **New**: **抓到的正文自动落盘**（`d4b30221`）—— `fetch_page` 成功后由平台把 `{url, title, text}` 自动追加到 `.harness/fetched-sources.json`（同 URL 覆盖、上限 8 条、损坏可重建），返回 `sources_file`。此前让模型手写 sources.json，它要把 5000 字正文逐字重写一遍，决策间隙反而从 3.2s 涨到 11.9s
+- **Improve**: **报告脚本按 `source` 索引截取条款，模型不再手抄原文**（`85e33f42`）—— `generate_report.py` 新增 `--sources`，按「第X条」定位并截到下一条之前（自动含项号、遇章节标题收住、单条上限 600 字）。模型单轮输出从 1669 tok 降到 408 tok，实测 11.9s → 3.2s
+
+### 能力调用：别名只做解析
+
+- **Fix**: **`builtin.*` capability_id 调用被误拒**（`dea4e2c8`）—— `capability_search` 的目录条目同时返回 `capability_id` 与 `name`，模型照前者调 `builtin.web.fetch_page`，被判定「不在冻结清单中」，可错误信息里明明列出了 `fetch_page`，整轮动作白烧
+- **Fix**: **别名污染可用名单 + 分发错路由**（`7fba2fe1`）—— 上一条修法把别名加进了 `allowed_names()`，结果错误提示按字母序取前 24 项时 `builtin.*` 全排前面，把 `capability_search`/`capability_describe` 挤出列表，模型看到「没有」于是去调、再被拒。同时分发器只认规范名，别名会命中 `UNSUPPORTED_INTERNAL_CAPABILITY`。现改为：别名只走新增的 `canonical_name()` 解析，名单与对外枚举接口一律只含规范名
+
+### 交付物读取
+
+- **Fix**: **读取 `.docx`/`.pdf` 交付物一律 `UNSUPPORTED_ENCODING`**（`d4b30221`）—— `read_published_deliverable` 走 `read_file` 强制 UTF-8 解码，二进制文档必炸。现按后缀分流到 `extract_text` 抽正文内联返回（8000 字上限）
+- **Fix**: **只传 `task_frame_id` 时报 `INVALID_ARGUMENTS`**（`d4b30221`）—— schema 里 `path` 原为必填。现改为可选：省略 `path` 只回交付物元信息（走新增的 `first_published_deliverable`），并给 `extract_document_text` 的 `NOT_FOUND` 补上指向 `read_published_deliverable` 的提示
+
+### 平台缺陷不再记成「模型动作不可重试」
+
+- **Fix**: **`HARNESS_TOOL_ERROR` 默认 `retryable=False` 导致的连环放大**（`d4b30221`）—— 平台侧的 `NameError`（`shlex` 未导入等）被记成「模型的错」，写进 `non_retryable_action_signatures`；模型再提交同一命令直接被 `NON_RETRYABLE_ACTION_REPEATED` 拒掉、连执行都不执行，反复撞墙到轮次耗尽。现改为 `retryable=True` 并纳入「未真正下发」白名单（进程内异常无外部副作用，不该占住 `logical_action_key` 被标 `outcome_unknown`）
+- **Fix**: **`run_skill_script` 成功后不返回产物**（`d4b30221`）—— 模型只能额外花一轮 `ls -l` 自证文件存在。现只认命令自己声明的 `--output/--out/-o` 补进 `artifacts` 并追加 `output_hint`，明确告知「文件确实存在，直接发布即可」
+
+### 检索与决策提速
+
+- **Improve**: **`web_search` 每任务预算**（`483e1307`）—— 实测一次法规核查里检索被调了 16 次，把动作预算耗尽、最终没产出报告。单次调用内部已跨四个引擎降级，反复换词的边际收益接近 0，现在超预算直接返回明确指引「基于已有结果作答」
+- **Improve**: **检索 2 次 + 按需预热**（`046e5aa8`）—— 单帧耗时减少约 75%
+- **Feat**: **`site` 参数真正可执行**（`41b5e344`）—— 让「去指定站点检索」不再只是提示词层面的约定
+
+### 浏览器插件
+
+- **New**: **Chrome / Firefox 插件 0.2.9**（`b01da0d8` `894163a0` `439d54fb`）—— 单据填报把「通讯 / 交通 / 房租」三张单合并为一张：勾选类目后按票面类目自动生成明细，每类单独算金额 + 单独百位取整、一类一行；事项描述自动拼「11月通讯费」这类格式，报销事由跟随勾选变化即时同步。面板标题显示版本号
+- **Fix**: **Firefox 首次提交 AMO 报「重复的附加组件 ID」** —— 该条目属于更新已有 listing，必须保持原 `gecko.id`（`aistaff-extension@folidaymall.com`），换 ID 的包会报「ID 与 AMO 上的不匹配」
+
+### 其他
+
+- **Fix**: **调用明细关闭后仍透出步骤**（`00dbc12f` `682da2f2`）—— 关闭后不再泄漏步骤，等待期改显示阶段文案，配置改动即时生效
+- **Fix**: **`run_skill_script` 在 srt 沙箱下无法执行解释器**（`64f80bb8`）
+- **Fix**: **中间产物混进下载列表**（`f42e2dd1`）—— 中间 JSON 不再出现在下载列表，删临时文件不再报找不到
+- **Fix**: **`read_file` 报错**（`f6d0fdc9`）
 
 ## 202611
 
