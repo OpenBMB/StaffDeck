@@ -108,6 +108,7 @@ class LinuxComputerUse:
         self.ask = ask
         self.window: Window | None = None
         self.frame: Frame | None = None
+        self.denied: set[tuple[str, str, str]] = set()
 
     async def _native(self, *args: str, input_bytes: bytes | None = None) -> bytes:
         env = dict(os.environ)
@@ -158,12 +159,18 @@ class LinuxComputerUse:
         target = next((window for window in windows if window.window_id == window_id), None)
         if target is None:
             raise ValueError("The window is unavailable. List the current windows and try again.")
-        if self.window and self._target() == (target.window_id, target.app, target.process_id):
+        scope = target.window_id, target.app, target.process_id
+        if self.window and self._target() == scope:
             return "This window is already approved. Capture it before interacting."
         self.window = None
+        if scope in self.denied:
+            raise ValueError("Window access was declined for this session.")
         label = " ".join((target.title or target.app).split())[:180]
-        if not await self.ask(f'Allow StaffDeck Computer Use to read and control "{label}"?'):
-            raise ValueError("Window access was declined. Ask the user before requesting it again.")
+        if not await self.ask(
+            f'Allow StaffDeck Computer Use to read and control "{label}" ({target.app})?'
+        ):
+            self.denied.add(scope)
+            raise ValueError("Window access was declined for this session.")
         self.window = target
         return "Window approved. Capture the window before interacting."
 

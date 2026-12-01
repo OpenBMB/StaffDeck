@@ -154,7 +154,10 @@ def test_native_computer_use_observes_click_and_typing(monkeypatch, tmp_path):
                 target = next(window for window in listed if window["title"] == TITLE)
                 selection = {"window_id": target["window_id"]}
                 await call("cua_select_window", selection, allow=False, error=True)
+                await call("cua_select_window", selection, error=True)
                 await call("cua_screenshot", error=True)
+                computer_use.revoke_computer_use(turn.tenant_id, turn.user_id)
+                turn = computer_use.ComputerUseTurn("native-test", "owner", "new-turn")
                 await call("cua_select_window", selection, allow=True)
                 before = inspect_image(await call("cua_screenshot"))
                 await call("cua_click", {"x": 110, "y": 80})
