@@ -3,8 +3,8 @@ import { cn } from '@/lib/utils';
 /**
  * 开放广场顶部引流入口。
  *
- * 落点是内网演示页，用绝对 URL 而非站内路由：目标是「从这里把人送出去」，
- * 而不是在当前工作区里再开一个页面。新窗口打开，原广场保持不动。
+ * 落点是内网的 Mystique 演示页，用绝对 URL 而非站内路由：目标是「从这里把
+ * 人送出去」，而不是在当前工作区里再开一个页面。新窗口打开，原广场保持不动。
  *
  * 修改落点只需改 `PROMO_ENTRY_URL` 一处。
  */
@@ -15,7 +15,7 @@ type PlazaPromoEntryProps = {
 };
 
 /**
- * 广场分类胶囊栏右侧的引流 CTA。
+ * 广场分类胶囊栏右侧的引流 CTA：「火爆」徽标 + Mystique 品牌标记。
  *
  * 视觉取向是「全页面唯一的深色块」：广场主体是一排白卡，深色条在浅色底上
  * 自然成为视线终点，不需要靠放大尺寸去抢位置。红色只用在「火爆」徽标上——
@@ -33,7 +33,7 @@ export function PlazaPromoEntry({ className }: PlazaPromoEntryProps) {
       target="_blank"
       rel="noopener noreferrer"
       title={PROMO_ENTRY_URL}
-      aria-label="进入全站热门体验页，在新窗口打开"
+      aria-label="进入 Mystique 全站热门体验页，在新窗口打开"
       data-testid="plaza-promo-entry"
       className={cn(
         'plaza-promo group relative inline-flex h-[38px] shrink-0 items-center gap-[10px] overflow-hidden rounded-full bg-[#18181a] pl-[5px] pr-[13px] shadow-[0_6px_18px_rgba(17,17,17,0.16)]',
@@ -61,11 +61,22 @@ export function PlazaPromoEntry({ className }: PlazaPromoEntryProps) {
         </span>
       </span>
 
+      {/* 品牌标识：Mystique 图标（源自 mystique 项目 frontend/public/favicon/main.png，
+          原图是纯黑透明底；这里用 brightness-0 invert 转成白色，不改动源文件，
+          以后换图只需替换 public/mystique-mark.png） */}
+      <img
+        src="/mystique-mark.png"
+        alt=""
+        aria-hidden
+        width={16}
+        height={16}
+        className="relative size-[16px] shrink-0 brightness-0 invert"
+      />
       <span className="relative whitespace-nowrap text-[12.5px] font-medium tracking-[-0.01em] text-white">
-        全站热门体验
+        Mystique
       </span>
 
-      {/* 分隔点 + 动作词：窄屏下整体裁掉，只留「火爆 + 全站热门体验」 */}
+      {/* 分隔点 + 动作词：窄屏下整体裁掉，只留「火爆 + Mystique」 */}
       <span aria-hidden className="relative hidden h-[3px] w-[3px] rounded-full bg-white/30 min-[420px]:block" />
       <span className="relative hidden whitespace-nowrap font-mono text-[11px] text-white/60 min-[420px]:block">
         立即进入

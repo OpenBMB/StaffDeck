@@ -106,6 +106,22 @@ describe('开放广场引流入口', () => {
     expect(link.getAttribute('rel')).toContain('noopener');
     expect(link.getAttribute('rel')).toContain('noreferrer');
     expect(link.textContent).toContain('火爆');
+    expect(link.textContent).toContain('Mystique');
+  });
+
+  it('品牌图标走 Mystique 的 mark，且在该深色条里被反成白色', async () => {
+    renderAt('/enterprise/platform/general-skills');
+
+    const link = await screen.findByTestId('plaza-promo-entry');
+    const mark = link.querySelector('img');
+    expect(mark).not.toBeNull();
+    // 图标是从 mystique 项目拷过来的副本，换图只替换这一个文件。
+    expect(mark?.getAttribute('src')).toBe('/mystique-mark.png');
+    // 源图是纯黑透明底，深色条上必须反白，否则等于没有图标。
+    expect(mark?.className).toContain('invert');
+    // 纯装饰：紧挨着已有文字，读屏不该再念一次品牌名。
+    expect(mark?.getAttribute('alt')).toBe('');
+    expect(mark?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('「全部」tab 同样渲染（不在 activeKind 的条件分支里）', async () => {
