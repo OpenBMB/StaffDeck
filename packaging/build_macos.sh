@@ -91,7 +91,7 @@ sign_app_bundle() {
           sign_code "$item" --entitlements "$node_entitlements"
           ;;
         "$app/Contents/Resources/computer-use/"*".app/Contents/"*)
-          # Preserve upstream helper signatures and the pinned binary digests.
+          # The staged helper bundle is already signed and verified.
           ;;
         *) sign_code "$item" ;;
       esac

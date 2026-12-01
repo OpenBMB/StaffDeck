@@ -23,6 +23,26 @@ def test_computer_use_accepts_only_local_requests(monkeypatch):
     assert not computer_use.is_local_request(request)
 
 
+def test_desktop_bundle_requires_its_helper_and_profile_patch(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use.sys, "platform", "darwin")
+    monkeypatch.setattr(computer_use.platform, "mac_ver", lambda: ("15.5", (), "arm64"))
+    monkeypatch.setenv("STAFFDECK_COMPUTER_USE_ROOT", str(tmp_path))
+    (tmp_path / "node").touch()
+    entry = computer_use._entrypoint(tmp_path)
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    (tmp_path / "staffdeck-cua.patch.yml").touch()
+
+    assert computer_use.computer_use_bundle() is None
+    helper = tmp_path / "StaffDeck Computer Use.app/Contents/MacOS/dsh-cua-native"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    assert computer_use.computer_use_bundle() == tmp_path
+
+    (tmp_path / "staffdeck-cua.patch.yml").unlink()
+    assert computer_use.computer_use_bundle() is None
+
+
 def test_revoking_access_only_invalidates_the_owner():
     owner = computer_use.ComputerUseTurn("tenant", "revoke-test-owner", "turn")
     other = computer_use.ComputerUseTurn("tenant", "revoke-test-other", "turn")
@@ -46,7 +66,7 @@ def test_screenshot_is_validated_and_removed_from_tool_history():
 
 
 def test_mcp_connection_retains_state_and_approval_belongs_to_current_turn(monkeypatch, tmp_path):
-    root = tmp_path / "bundle"
+    root = tmp_path / "desktop bundle"
     root.mkdir()
     (root / "node").symlink_to(sys.executable)
     entry = computer_use._entrypoint(root)
@@ -54,7 +74,15 @@ def test_mcp_connection_retains_state_and_approval_belongs_to_current_turn(monke
     entry.write_text(
         """
 import json
+import os
 import sys
+from pathlib import Path
+
+root = Path(sys.argv[0]).parents[4]
+assert sys.argv[1:] == ["--profile", "cua-mcp", "--patch", str(root / "staffdeck-cua.patch.yml")]
+assert os.environ["STAFFDECK_COMPUTER_USE_HELPER"] == str(
+    root.resolve() / "StaffDeck Computer Use.app/Contents/MacOS/dsh-cua-native"
+)
 
 def send(value):
     print(json.dumps({"jsonrpc": "2.0", **value}), flush=True)

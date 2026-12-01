@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import plistlib
 import shutil
 import subprocess
 import tarfile
@@ -18,6 +19,8 @@ NODE_ARCHIVES = {
     "x86_64": ("x64", "4daeec962855c1a6e66cda398a25037319dc1bbd4a0939188b3547afbbfb6490"),
 }
 PACKAGING = Path(__file__).resolve().parent
+HELPER_NAME = "StaffDeck Computer Use"
+HELPER_IDENTIFIER = "ai.staffdeck.desktop.computer-use"
 
 
 def stage_node(destination: Path, arch: str) -> None:
@@ -42,20 +45,39 @@ def stage_node(destination: Path, arch: str) -> None:
     (destination / "node").chmod(0o755)
 
 
-def retain_native_helper(destination: Path, arch: str) -> Path:
+def stage_native_helper(destination: Path, arch: str) -> None:
     node_arch, _ = NODE_ARCHIVES[arch]
     native = destination / "node_modules/@deepseek-ai/dsh-cua-macos/native/bin"
-    expected = native / f"darwin-{node_arch}"
-    # The upstream npm package contains signed helpers for both Mac architectures.
-    for directory in native.glob("darwin-*"):
-        if directory != expected:
-            shutil.rmtree(directory)
-    helpers = list(expected.rglob("DSH Computer Use.app"))
-    if not helpers:
-        raise RuntimeError(f"Signed Computer Use helper for {arch} is absent from the runtime")
-    for helper in helpers:
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(helper)], check=True)
-    return expected
+    helpers = list((native / f"darwin-{node_arch}").glob("*/DSH Computer Use.app"))
+    if len(helpers) != 1:
+        raise RuntimeError(f"Expected one signed Computer Use helper for {arch}, found {len(helpers)}")
+    upstream = helpers[0]
+    verify = ["codesign", "--verify", "--deep", "--strict"]
+    subprocess.run([*verify, str(upstream)], check=True)
+
+    helper = destination / f"{HELPER_NAME}.app"
+    if helper.exists():
+        shutil.rmtree(helper)
+    upstream.rename(helper)
+    info = helper / "Contents/Info.plist"
+    metadata = plistlib.loads(info.read_bytes())
+    metadata.update(
+        CFBundleName=HELPER_NAME,
+        CFBundleDisplayName=HELPER_NAME,
+        CFBundleIdentifier=HELPER_IDENTIFIER,
+    )
+    info.write_bytes(plistlib.dumps(metadata))
+    # A stapled notary ticket applies to the upstream signature only.
+    (helper / "Contents/CodeResources").unlink(missing_ok=True)
+    identity = os.environ.get("MAC_SIGN_ID") or "-"
+    signing = ["--timestamp=none"] if identity == "-" else ["--timestamp", "--options", "runtime"]
+    subprocess.run(
+        ["codesign", "--force", "--sign", identity, "--preserve-metadata=entitlements",
+         *signing, str(helper)],
+        check=True,
+    )
+    subprocess.run([*verify, str(helper)], check=True)
+    shutil.rmtree(native)
 
 
 def prune_unused_native_products(destination: Path, arch: str) -> None:
@@ -93,7 +115,8 @@ def stage(destination: Path, arch: str) -> None:
         check=True,
     )
     prune_unused_native_products(destination, arch)
-    retain_native_helper(destination, arch)
+    stage_native_helper(destination, arch)
+    shutil.copyfile(PACKAGING / "staffdeck-cua.patch.yml", destination / "staffdeck-cua.patch.yml")
     entry = destination / "node_modules/@deepseek-ai/dsh/lib/bin.js"
     subprocess.run([str(destination / "node"), str(entry), "--version"], check=True)
 

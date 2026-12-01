@@ -16,7 +16,8 @@
 - 每个平台先执行 `prepare.py --without-backend` 构建前端和运行时，原生脚本再安装
   后端及本地 SDK，使用 `SKIP_FRONTEND=1` 复用已验证的前端产物。
 - 原生包同时携带桌面入口和 `staffdeck-cli`。发布检查会执行 CLI 帮助、员工列表及登录验收。
-- macOS 包同时携带固定版本的 DeepSeek Harness Computer Use 运行时和对应架构的签名助手。首次使用需要在本机聊天中选择「操作电脑」，并为助手开启辅助功能和屏幕录制。
+- macOS 默认随包附带已签名的 StaffDeck Computer Use 助手，底层使用固定版本的 DeepSeek Harness 运行时。
+  首次使用需要在本机聊天中选择「操作电脑」，并在系统设置为 StaffDeck Computer Use 开启辅助功能和屏幕录制。
 - 重启验收从桌面入口切换到控制台的 `staffdeck serve`，使用同一数据库并验证原登录凭据。
 - 源码 ZIP 从当前公开 Git 工作树的已跟踪文件生成，附 SHA-256 校验；不包含
   `.env`、数据库、模型密钥、构建缓存、企业前端、内部模块或内部构建机协议。

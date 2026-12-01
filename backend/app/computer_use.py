@@ -20,6 +20,7 @@ from app import paths
 from app.core.cancellation import is_chat_turn_cancelled
 
 _PROFILE = "cua-mcp"
+_PROFILE_PATCH = "staffdeck-cua.patch.yml"
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 _APPROVAL_TIMEOUT_SECONDS = 120
 _TOOLS = [
@@ -63,7 +64,8 @@ def computer_use_bundle() -> Path | None:
         root = Path(sys.executable).resolve().parents[1] / "Resources" / "computer-use"
     else:
         return None
-    if not (root / "node").is_file() or not _entrypoint(root).is_file():
+    required = (root / "node", _entrypoint(root), root / _PROFILE_PATCH, _helper_executable(root))
+    if not all(path.is_file() for path in required):
         return None
     return root
 
@@ -77,6 +79,10 @@ def is_local_request(request) -> bool:
 
 def _entrypoint(root: Path) -> Path:
     return root / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+
+
+def _helper_executable(root: Path) -> Path:
+    return root / "StaffDeck Computer Use.app" / "Contents" / "MacOS" / "dsh-cua-native"
 
 
 @dataclass(frozen=True)
@@ -178,11 +184,14 @@ class _DesktopConnection:
         }), encoding="utf-8")
         params = StdioServerParameters(
             command=str(root / "node"),
-            args=[str(_entrypoint(root)), "--profile", _PROFILE],
+            args=[
+                str(_entrypoint(root)), "--profile", _PROFILE, "--patch", str(root / _PROFILE_PATCH),
+            ],
             env={
                 "DSH_HOME": str(home),
                 "DSH_CUA_CONSENT": "elicit",
                 "DSH_TELEMETRY_DISABLED": "1",
+                "STAFFDECK_COMPUTER_USE_HELPER": str(_helper_executable(root).resolve()),
             },
         )
         # Upstream runtime logs may contain application names. Keep them out of
