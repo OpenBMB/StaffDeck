@@ -38,6 +38,7 @@ jobs:
           backend/tests/test_macho_candidates.py
           backend/tests/test_macos_packaging_smoke.py
           backend/tests/test_dev_scripts.py backend/tests/test_oss_preparation.py
+          backend/tests/test_personal_twin.py
           backend/tests_harness/test_capability_host_hardening.py
           backend/tests_harness/test_worker_config_preparation.py
       - name: Check guarded SOP execution through the Harness engine

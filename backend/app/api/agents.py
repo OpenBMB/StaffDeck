@@ -1336,6 +1336,8 @@ def _ensure_can_access_agent(row: AgentProfile, user: User) -> None:
 
 def _ensure_can_copy_from_agent(row: AgentProfile, user: User) -> None:
     _ensure_request_tenant(row.tenant_id, user)
+    if row.is_personal_twin:
+        raise HTTPException(403, "个人分身不能作为数字员工的复制来源。")
     if row.is_overall or _agent_visible_to_user(row, user):
         return
     raise HTTPException(status_code=403, detail="Cannot copy resources from this agent")

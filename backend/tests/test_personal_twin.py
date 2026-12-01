@@ -6,10 +6,14 @@ import pytest
 from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from app.agents.branching import (
+    ensure_agent_private_knowledge_branch, ensure_knowledge_base_version, knowledge_version_for_upload,
+    visible_knowledge_base_versions,
+)
 from app.agents.schema import AgentProfileCreateRequest, AgentProfileUpdateRequest
 from app.api import agents, knowledge
 from app.db.models import AgentProfile, KnowledgeBase, KnowledgeIngestJob, Tenant, User
-from app.knowledge.schema import FeishuDocumentImportRequest
+from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
 from app.lark_cli import documents
 from app.lark_cli.runner import LarkCliResult, LarkCliRunError
 from staffdeck_harness.composition.projection import agent_ref
@@ -147,3 +151,45 @@ def test_failed_feishu_read_creates_no_local_material(db: Session, monkeypatch):
     assert error.value.status_code == 422
     assert not db.exec(select(KnowledgeIngestJob)).all()
     assert not db.exec(select(KnowledgeBase)).all()
+
+
+def test_personal_twin_knowledge_cannot_be_opened_in_another_scope(db: Session):
+    twin = create_twin(db)
+    other = agents.create_agent(
+        AgentProfileCreateRequest(tenant_id="tenant_demo", name="Other staff", source_mode="blank"),
+        db, db.get(User, "reader"),
+    )
+    base = KnowledgeBase(tenant_id="tenant_demo", name="Private work material")
+    db.add(base)
+    db.flush()
+    ensure_agent_private_knowledge_branch(db, "tenant_demo", twin.id, base)
+    db.commit()
+
+    assert base.id in visible_knowledge_base_versions(db, "tenant_demo", twin.id)
+    assert base.id not in visible_knowledge_base_versions(db, "tenant_demo", other.id)
+    for scope in (None, other.id):
+        with pytest.raises(HTTPException) as hidden:
+            knowledge_version_for_upload(db, "tenant_demo", base.id, scope)
+        assert hidden.value.status_code == 404
+    with pytest.raises(HTTPException) as denied:
+        agents._ensure_can_copy_from_agent(db.get(AgentProfile, twin.id), db.get(User, "owner"))
+    assert denied.value.status_code == 403
+
+
+def test_knowledge_search_with_no_visible_selected_versions_stays_empty(db, monkeypatch):
+    base = KnowledgeBase(tenant_id="tenant_demo", name="Visible material")
+    db.add(base)
+    db.flush()
+    version = ensure_knowledge_base_version(db, base, "v1")
+    db.commit()
+    monkeypatch.setattr(knowledge, "visible_knowledge_base_version_ids", lambda *args: [version.id])
+    monkeypatch.setattr(
+        knowledge.KnowledgeService, "search",
+        lambda *args, **kwargs: pytest.fail("An empty selection must not search any documents"),
+    )
+    result = knowledge.search_knowledge(
+        KnowledgeSearchRequest(
+            tenant_id="tenant_demo", query="handbook", knowledge_base_version_ids=["inactive"],
+        ), db, db.get(User, "owner"),
+    )
+    assert result.trace[0]["phase"] == "no_visible_knowledge"

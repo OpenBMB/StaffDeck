@@ -309,6 +309,10 @@ def is_open_gallery_resource(
     resource_id = getattr(resource, "id", None)
     if not resource_id or getattr(resource, "tenant_id", None) != tenant_id:
         return False
+    if resource_type == "knowledge_base" and _belongs_to_other_personal_twin(
+        db, tenant_id, resource, None
+    ):
+        return False
     overall = get_overall_agent(db, tenant_id)
     if not overall:
         return False
@@ -337,11 +341,25 @@ def is_bound_resource_visible_for_agent(
         return False
     if getattr(resource, "tenant_id", None) != tenant_id:
         return False
+    if resource_type == "knowledge_base" and _belongs_to_other_personal_twin(
+        db, tenant_id, resource, binding.agent_id
+    ):
+        return False
     if _binding_is_private(binding) or _metadata_is_private(_resource_metadata(resource)):
         return True
     if gallery_visibility is not None:
         return gallery_visibility
     return is_open_gallery_resource(db, tenant_id, resource_type, resource)
+
+
+def _belongs_to_other_personal_twin(
+    db: Session, tenant_id: str, knowledge_base: object, agent_id: str | None
+) -> bool:
+    owner_id = _resource_metadata(knowledge_base).get("owner_agent_id")
+    if not isinstance(owner_id, str) or not owner_id or owner_id == agent_id:
+        return False
+    owner = get_agent(db, tenant_id, owner_id)
+    return owner is not None and owner.is_personal_twin
 
 
 def project_skill_with_branch(
@@ -864,7 +882,10 @@ def knowledge_version_for_upload(
     metadata_json: dict[str, Any] | None = None,
 ) -> KnowledgeBaseVersion:
     kb = db.get(KnowledgeBase, knowledge_base_id)
-    if not kb or kb.tenant_id != tenant_id or kb.status == "archived":
+    if (
+        not kb or kb.tenant_id != tenant_id or kb.status == "archived"
+        or _belongs_to_other_personal_twin(db, tenant_id, kb, agent_id)
+    ):
         from fastapi import HTTPException
 
         raise HTTPException(status_code=404, detail="Knowledge base not found")
