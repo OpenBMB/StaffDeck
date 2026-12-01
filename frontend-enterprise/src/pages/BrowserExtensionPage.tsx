@@ -11,14 +11,14 @@ import { cn } from '@/lib/utils';
  * → 替换下面两个 URL 与版本号。
  */
 const EXTENSION_DOWNLOAD_URL =
-  'https://ai-staff.folidaymall.com/f/U8EZKjjEg8j8/aistaff-extension.zip';
+  'https://ai-staff.folidaymall.com/f/Dc5vRLMCEQ7M/aistaff-extension.zip';
 /** Firefox 版是 AMO unlisted 签名后的 .xpi，可直接装进正式版 Firefox */
 const EXTENSION_DOWNLOAD_URL_FIREFOX =
-  'https://ai-staff.folidaymall.com/f/YGBv4eucVNj_/d6bf99793dc8430197b1-0.2.7.xpi';
+  'https://ai-staff.folidaymall.com/f/-JdewSOI7gIV/d6bf99793dc8430197b1-0.2.9.xpi';
 /** 两版各自独立发版，版本号可能不同步，标签跟随当前选中的浏览器 */
-const EXTENSION_VERSION_CHROME = 'v0.2.7';
-const EXTENSION_VERSION_FIREFOX = 'v0.2.7';
-const EXTENSION_UPDATED_AT = '2026-11-13';
+const EXTENSION_VERSION_CHROME = 'v0.2.9';
+const EXTENSION_VERSION_FIREFOX = 'v0.2.9';
+const EXTENSION_UPDATED_AT = '2026-12-01';
 
 type BrowserId = 'chrome' | 'firefox';
 
@@ -96,8 +96,8 @@ const FEATURES: Array<{ title: string; body: string }> = [
     body: '免费员工开箱即聊，每天有赠额；模型员工与小队按平台配置的模型计费。',
   },
   {
-    title: '会话与平台互通',
-    body: '插件里的聊天记录和平台网页端同源同步，回到平台能接着看。',
+    title: 'OA 单据一键代填',
+    body: '通讯 / 交通 / 房租合并一张单，按发票类目自动分行、单独算金额并取整，事项描述与报销事由自动带出。',
   },
 ];
 
@@ -218,6 +218,7 @@ export default function BrowserExtensionPage({
             <p className="mt-[10px] max-w-[520px] text-[13px] leading-[22px] text-[#6d6d72]">
               把 AIStaff 数字员工装进每一个网页。安装后在任意网站右下角都会出现悬浮球，
               点开即可与免费员工、模型员工和小队对话，聊天记录与平台互通。
+              在 OA 报销页还可一键代填单据：通讯 / 交通 / 房租合并填报，按发票类目自动生成明细、各类单独取整。
               提供 Chrome / Edge 与 Firefox 两个版本，功能一致、账号数据同源。
             </p>
             <div className="mt-[16px] flex flex-wrap items-center gap-[10px]">
