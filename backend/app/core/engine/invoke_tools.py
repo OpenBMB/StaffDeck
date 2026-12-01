@@ -211,6 +211,13 @@ class _ToolPackageMixin:
                     "文件已写入隔离工作区；如需提供给用户下载，请在校验完成后"
                     "显式调用 publish_artifact。"
                 )
+            elif name in {"run_skill_script", "exec_command"}:
+                artifacts.extend(
+                    self._discover_script_outputs(
+                        arguments,
+                        script_style=(name == "run_skill_script"),
+                    )
+                )
             return {
                 "success": True,
                 "data": _model_visible_file_result(data),
@@ -443,6 +450,83 @@ class _ToolPackageMixin:
                 ),
             },
         }
+
+    def _discover_script_outputs(
+        self,
+        arguments: dict[str, Any],
+        *,
+        script_style: bool,
+    ) -> list[dict[str, Any]]:
+        """把脚本/命令**自己声明产出**的文件登记成产物。
+
+        ## 为什么需要这一步
+
+        ``run_skill_script`` 成功时返回体里没有 ``artifacts``，模型因此无法从
+        工具结果确认「文件到底生成了没有」。现场代价是实打实的一整轮决策：
+        它紧跟一句 ``exec_command ls -l 风险描述核查报告.docx`` 自证存在，
+        实测那轮 1.7s，占整帧约 8%。
+
+        这里不扫整个工作区（那会把中间产物也端给用户），而是**只认命令自己
+        声明的输出路径**：
+
+        - ``--output X`` / ``--out X`` / ``-o X``：显式输出文件；
+        - ``--output=X`` 等号写法同样识别；
+        - 没有 ``--output`` 时，认 ``argv`` 里以已知文档后缀结尾的普通参数。
+
+        登记成功后在返回值里带上 ``artifacts`` 与一句 ``output_hint``，模型
+        看到就知道「文件已生成、路径是什么」，不必再自己 ls 一遍。
+        """
+
+        raw_argv = arguments.get("argv")
+        if isinstance(raw_argv, list):
+            argv = [str(item) for item in raw_argv]
+        else:
+            argv = []
+        if not argv:
+            command = str(arguments.get("command") or "")
+            # 只在没有结构化 argv 时才去切命令行（exec_command 才有 command）。
+            argv = shlex.split(command, posix=True) if command else []
+
+        candidates = _declared_output_paths(argv)
+        if not candidates:
+            return []
+
+        published: list[dict[str, Any]] = []
+        for relative_path in candidates:
+            if not _is_user_facing_workspace_file(relative_path):
+                # 中间数据文件（json 等）不算交付物：让模型显式 publish_artifact
+                # 声明，避免下载列表里混入用户不认识的中间文件。
+                continue
+            try:
+                opened = open_harness_artifact(self.workspace_root, relative_path)
+            except (HarnessArtifactAccessError, OSError):
+                # 声明了但没生成（脚本失败但退出码为 0、或路径写错）→ 跳过，
+                # 不要在这里报错：命令本身是成功的，产物发现只是附加信息。
+                continue
+            try:
+                sha256 = opened.sha256()
+                size = opened.size
+            finally:
+                opened.close()
+            display_name = Path(relative_path).name
+            content_type = (
+                mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+            )
+            published.append(
+                {
+                    "type": "workspace_file",
+                    "task_frame_id": self.task_frame_id,
+                    "path": relative_path,
+                    "sandbox_path": _sandbox_path(relative_path),
+                    "sha256": sha256,
+                    "size": size,
+                    "display_name": display_name,
+                    "content_type": content_type,
+                    "operation": "run_skill_script" if script_style else "exec_command",
+                    "source": "harness.script_output",
+                }
+            )
+        return published
 
     def _materialize_a2a_artifacts(
         self,

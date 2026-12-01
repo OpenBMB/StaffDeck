@@ -12,7 +12,7 @@ import json
 import mimetypes
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -548,3 +548,59 @@ _INTERMEDIATE_ARTIFACT_SUFFIXES = frozenset(
         ".parquet",
     }
 )
+
+
+#: 命令里表示「输出到哪个文件」的选项名。技能脚本普遍用 ``--output``，
+#: 通用命令常用 ``-o`` / ``--out``，三者都认。
+_OUTPUT_FLAGS = frozenset({"--output", "--out", "-o"})
+
+#: 命令里「下一个参数就是输出路径」的选项写法（``--output=X``）。
+_OUTPUT_FLAG_PREFIXES = ("--output=", "--out=", "-o=")
+
+
+def _declared_output_paths(argv: Sequence[str]) -> list[str]:
+    """从命令行里解析出它**声明要产出**的文件路径。
+
+    只认显式声明（``--output X`` 这类），**不扫工作区**。理由是产物登记
+    一旦变成「凡变过的都算」，就会把脚本的输入数据文件（``risk_report.json``）
+    一起端给用户——那正是 ``_is_user_facing_workspace_file`` 想避免的现场故障。
+
+    返回去重后的相对路径（保持声明顺序）；空列表表示这条命令没声明输出。
+    """
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        value = str(raw or "").strip().strip("'\"")
+        if not value or value.startswith("-"):
+            return
+        # 绝对路径（含 /workspace/...）统一转成工作区相对形式，和
+        # publish_artifact 的登记口径保持一致。
+        if value.startswith("/workspace/"):
+            value = value.removeprefix("/workspace/")
+        elif value.startswith("/") or ":" in value.split("/")[0]:
+            # 工作区外的绝对路径不登记：产物必须落在隔离工作区内。
+            return
+        value = value.lstrip("./") or value
+        if value in seen:
+            return
+        seen.add(value)
+        found.append(value)
+
+    index = 0
+    total = len(argv)
+    while index < total:
+        token = argv[index]
+        if token in _OUTPUT_FLAGS:
+            if index + 1 < total:
+                _add(argv[index + 1])
+                index += 2
+                continue
+        else:
+            for prefix in _OUTPUT_FLAG_PREFIXES:
+                if token.startswith(prefix):
+                    _add(token[len(prefix):])
+                    break
+        index += 1
+    return found

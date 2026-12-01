@@ -518,7 +518,27 @@ def extract_document_text(
     args = _as(arguments, ExtractDocumentTextArguments)
     workspace = _Workspace(context)
     source = workspace.resolve(args.path)
-    source_metadata = workspace.require_file(source)
+    try:
+        source_metadata = workspace.require_file(source)
+    except HarnessExecutionError as exc:
+        if exc.code != "NOT_FOUND":
+            raise
+        # 本工具只在**当前 TaskFrame** 的工作区里找文件。历史任务帧的交付物
+        # 在另一个目录，这里必然 NOT_FOUND——而模型看到裸 NOT_FOUND 会以为
+        # 「文件丢了」，再换 read_file / read_published_deliverable 试一遍，
+        # 白烧两个决策轮。直接把它指向现成的窄接口。
+        raise HarnessExecutionError(
+            "NOT_FOUND",
+            "File does not exist in the current TaskFrame workspace. "
+            "This tool only resolves files inside the active workspace. "
+            "To read a previously published deliverable, call "
+            "read_published_deliverable with its task_frame_id and path — "
+            "it extracts PDF/DOCX text directly and needs no intermediate file.",
+            details={
+                "path": workspace.relative(source),
+                "workspace_root": str(workspace.root),
+            },
+        ) from exc
     workspace.ensure_file_size(source_metadata.st_size)
     try:
         source_bytes = source.read_bytes()

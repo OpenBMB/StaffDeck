@@ -71,6 +71,7 @@ from app.harness.execution_context import SANDBOX_WORKSPACE
 from app.harness.errors import HarnessExecutionError
 from app.harness.sandbox import parse_network_policy
 from app.knowledge.citations import knowledge_citations_from_results
+from app.knowledge.parser import extract_text
 from app.knowledge.schema import KnowledgeSearchRequest
 from app.knowledge.search_payload import (
     compact_knowledge_search_payload,
@@ -140,6 +141,43 @@ from app.core.engine.invoke_support import (
 
 logger = logging.getLogger(__name__)
 
+#: 历史交付物正文抽取后内联返回的字数上限。
+#:
+#: 与 ``fetch_page`` 同一口径：结果要进 transcript，而 transcript 预算只有
+#: 12000 字且对非 ``knowledge_search`` 结果**不做降档**，超了直接被截成半截
+#: JSON（``preview``），模型读不懂。取 8000 给 ``data`` 里的其他字段留余量。
+_DELIVERABLE_TEXT_MAX_CHARS = 8_000
+
+#: 允许抽取正文的文档体积上限（字节）。
+#:
+#: 复用 Harness 单文件上限（``max_file_bytes`` 默认 10MB）的 2 倍余量意义不大，
+#: 这里按「python-docx / pypdf 能在一两秒内解完」的实际体感取 20MB。超限直接
+#: 报 ``DOCUMENT_TOO_LARGE``，不做部分抽取——半份报告比没有更危险。
+_DELIVERABLE_DOCUMENT_MAX_BYTES = 20 * 1024 * 1024
+
+#: 需要抽取正文、不能按 UTF-8 直接解码的交付物后缀。
+#:
+#: 以 ``app.knowledge.parser.SUPPORTED_EXTENSIONS`` 为准，去掉纯文本类
+#: （``.txt`` / ``.md`` / ``.markdown`` / ``.html`` / ``.htm``）。
+#: ``.doc`` 明确**不在**此列：parser 对旧版二进制 .doc 直接抛错，说明它
+#: 本质上读不了，早报错比晚期在模型侧报错更清楚——所以仍归入 binary 让
+#: ``_read_deliverable_document`` 去报 ``DOCUMENT_EXTRACTION_FAILED``。
+_BINARY_DOCUMENT_SUFFIXES = frozenset({".pdf", ".docx", ".doc"})
+
+#: 表格类交付物：当前 parser 不支持，单独给一句更具体的读法建议。
+_UNSUPPORTED_SHEET_SUFFIXES = frozenset({".xlsx", ".xlsm", ".xls", ".csv"})
+
+
+def _is_binary_document(path: str) -> bool:
+    """该交付物是否必须走正文抽取（而不是按 UTF-8 读）。
+
+    判据只看后缀，不看文件头：后缀是发布时登记的 ``path``，模型看到的也是它，
+    用它做分流最符合「模型看到什么就按什么处理」的直觉；文件头嗅探在
+    ``.docx`` 与 ``.xlsx``（都是 zip）之间也区分不出来。
+    """
+
+    return Path(path).suffix.lower() in _BINARY_DOCUMENT_SUFFIXES
+
 
 class _CapabilityInfoMixin:
     def _list_published_deliverables(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -169,8 +207,11 @@ class _CapabilityInfoMixin:
     def _read_published_deliverable(self, arguments: dict[str, Any]) -> dict[str, Any]:
         task_frame_id = str(arguments.get("task_frame_id") or "").strip()
         path = str(arguments.get("path") or "").strip()
-        if not task_frame_id or not path:
-            return _failure("INVALID_ARGUMENTS", "task_frame_id 和 path 不能为空。")
+        if not task_frame_id:
+            return _failure("INVALID_ARGUMENTS", "task_frame_id 不能为空。")
+        # path 允许为空：只给 task_frame_id 时，返回该交付物的元信息
+        # （大小/sha256/类型 + 正确读法指引），而不是报参数错误。
+        # 现场用法就是把「历史交付物」当上下文，第一步只需知道它是什么。
         artifact = find_published_deliverable(
             self.db,
             tenant_id=self.tenant_id,
@@ -189,6 +230,16 @@ class _CapabilityInfoMixin:
             task_frame_id,
             db=self.db,
         )
+
+        # 只问「这是什么」时，不需要读正文：直接回元信息。
+        if not path:
+            target = str(artifact.get("path") or "").strip()
+            if not target:
+                return _failure(
+                    "PUBLISHED_DELIVERABLE_NOT_FOUND",
+                    "该交付物没有可读取的路径。",
+                )
+            return self._deliverable_metadata(workspace_root, target, artifact)
         opened = None
         try:
             opened = open_harness_artifact(workspace_root, path)
@@ -227,6 +278,25 @@ class _CapabilityInfoMixin:
             sandbox_network_mode=self._file_context.sandbox_network_mode,
             sandbox_allowed_domains=self._file_context.sandbox_allowed_domains,
         )
+
+        # 二进制文档不能走 read_file。
+        #
+        # 现场故障（2026-12-01）：历史交付物是 `.docx`，read_file 一律按 UTF-8
+        # 解码，于是必然报 `UNSUPPORTED_ENCODING: File is not valid UTF-8 text.`
+        # 模型看到这句会以为文件坏了，转而去调 `extract_document_text`，
+        # 而那个工具只在**当前**运行的工作区里找文件，`.docx` 在上一次任务帧的
+        # 目录里，于是又吃一个 `NOT_FOUND`。两次失败、两个决策轮，最后仍然没读到。
+        #
+        # 正确做法是：文本类走 read_file（保留分页与 offset 语义），
+        # 二进制文档直接抽正文返回。
+        if _is_binary_document(path):
+            return self._read_deliverable_document(
+                workspace_root,
+                path,
+                artifact,
+                task_frame_id=task_frame_id,
+            )
+
         result = self._file_executor.execute(
             read_context,
             HarnessToolCall(
@@ -260,6 +330,135 @@ class _CapabilityInfoMixin:
             }
         )
         return {"success": True, "data": data}
+
+    def _deliverable_metadata(
+        self,
+        workspace_root: Any,
+        path: str,
+        artifact: dict[str, Any],
+    ) -> dict[str, Any]:
+        """只回交付物元信息，不读正文（用于「这是什么东西」这类查询）。"""
+
+        opened = None
+        try:
+            opened = open_harness_artifact(workspace_root, path)
+            size = opened.size
+            sha256 = opened.sha256()
+        except (HarnessArtifactAccessError, OSError):
+            return _failure(
+                "PUBLISHED_DELIVERABLE_NOT_FOUND",
+                "历史交付物不存在或无法安全读取。",
+            )
+        finally:
+            if opened is not None:
+                opened.close()
+
+        display_name = str(artifact.get("display_name") or Path(path).name)
+        binary = _is_binary_document(path)
+        hint = (
+            f"这是二进制文档（{Path(path).suffix}）。读取正文请直接调用 "
+            "read_published_deliverable 并传 path，它会自动抽取文字；"
+            "不要用 read_file 读它（会报 UNSUPPORTED_ENCODING），"
+            "也不要用 extract_document_text（它只在当前运行的工作区里找文件）。"
+            if binary
+            else "这是文本类交付物，可直接用 read_published_deliverable 传 path 读取，"
+            "支持 offset / max_bytes 分页。"
+        )
+        return {
+            "success": True,
+            "data": {
+                "task_frame_id": artifact.get("task_frame_id"),
+                "path": path,
+                "display_name": display_name,
+                "size": size,
+                "sha256": sha256,
+                "content_type": (
+                    mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+                ),
+                "is_binary_document": binary,
+                "published_at": artifact.get("published_at"),
+                "read_hint": hint,
+            },
+        }
+
+    def _read_deliverable_document(
+        self,
+        workspace_root: Any,
+        path: str,
+        artifact: dict[str, Any],
+        *,
+        task_frame_id: str,
+    ) -> dict[str, Any]:
+        """抽取二进制文档（docx/pdf 等）的正文并内联返回。
+
+        为什么不落盘成中间文件再让模型读第二遍：那正好是 `extract_document_text`
+        的老路——多一次工具调用、多一个决策轮。这里直接把正文放进结果，
+        模型一步到位。体积由 ``_DELIVERABLE_TEXT_MAX_CHARS`` 兜住。
+        """
+
+        opened = None
+        try:
+            opened = open_harness_artifact(workspace_root, path)
+            if opened.size > _DELIVERABLE_DOCUMENT_MAX_BYTES:
+                return _failure(
+                    "DOCUMENT_TOO_LARGE",
+                    f"文档 {opened.size} 字节，超过可抽取上限"
+                    f"（{_DELIVERABLE_DOCUMENT_MAX_BYTES} 字节）。",
+                )
+            # OpenedHarnessArtifact 只有 iter_bytes()，没有 read()：
+            # 它是持有 fd 的流式读取器，读完后自带 close()（幂等）。
+            raw = b"".join(opened.iter_bytes())
+        except (HarnessArtifactAccessError, OSError):
+            return _failure(
+                "PUBLISHED_DELIVERABLE_NOT_FOUND",
+                "历史交付物不存在或无法安全读取。",
+            )
+        finally:
+            if opened is not None:
+                opened.close()
+
+        try:
+            text, document_format = extract_text(Path(path).name, raw)
+        except Exception as exc:  # noqa: BLE001 - 解析失败要转成显式错误码
+            return _failure(
+                "DOCUMENT_EXTRACTION_FAILED",
+                f"文档正文抽取失败：{type(exc).__name__}",
+                details={"path": path},
+            )
+
+        full_length = len(text)
+        truncated = full_length > _DELIVERABLE_TEXT_MAX_CHARS
+        if truncated:
+            text = text[:_DELIVERABLE_TEXT_MAX_CHARS]
+
+        display_name = str(artifact.get("display_name") or Path(path).name)
+        self._emit_trace(
+            "read_published_deliverable_extracted",
+            {
+                "path": path,
+                "format": document_format,
+                "characters": full_length,
+                "truncated": truncated,
+            },
+        )
+        return {
+            "success": True,
+            "data": {
+                "task_frame_id": task_frame_id,
+                "path": path,
+                "display_name": display_name,
+                "format": document_format,
+                "content": text,
+                "characters": full_length,
+                "truncated": truncated,
+                "published_at": artifact.get("published_at"),
+                "notice": (
+                    f"以上为该文档的正文文字（共 {full_length} 字）。"
+                    + ("内容过长已截断。" if truncated else "")
+                    + "这是你自己生成的报告，无需再核对文件是否存在。"
+                ),
+            },
+        }
 
     def _allowed_knowledge_base_ids(self) -> set[str]:
         """当前 TaskFrame 冻结清单里授权的知识库 id。
