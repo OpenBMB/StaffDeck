@@ -780,7 +780,10 @@ def _redact_sensitive_values(value: Any) -> Any:
         redacted: dict[str, Any] = {}
         for key, item in value.items():
             normalized = str(key).lower().replace("-", "_")
-            if any(marker in normalized for marker in ("api_key", "authorization", "token", "secret")):
+            if any(
+                marker in normalized
+                for marker in ("api_key", "authorization", "token", "secret", "password")
+            ):
                 redacted[str(key)] = "[redacted]"
             else:
                 redacted[str(key)] = _redact_sensitive_values(item)
@@ -793,13 +796,15 @@ def _redact_sensitive_values(value: Any) -> Any:
 
 
 def _redact_sensitive_text(value: str) -> str:
+    # Remove the credential before masking its Authorization field.
     redacted = re.sub(
-        r"(?i)(api[-_ ]?key|authorization|access[-_ ]?token|secret)"
-        r"(\s*[\"']?\s*[:=]\s*[\"']?)([^\s\"',;}]+)",
-        r"\1\2[redacted]",
-        value,
+        r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+", "Bearer [redacted]", value,
     )
-    return re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+\-/=]+", "Bearer [redacted]", redacted)
+    return re.sub(
+        r"(?i)(api[-_ ]?key|authorization|access[-_ ]?token|secret|password)"
+        r"(\s*(?:[\"']\s*)?[:=]\s*[\"']?)(?:Bearer\s+\[redacted\]|[^\s\"',;}]+)",
+        r"\1\2[redacted]", redacted,
+    )
 
 
 def _safe_fragment(value: Any, limit: int) -> str | None:
