@@ -1367,6 +1367,8 @@ def chat_stream(
         deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
         last_heartbeat_at = time.monotonic()
         terminal_sent = False
+        last_approval = None
+        computer_turn = request._computer_use
         internal_relay_turn_ids: set[str] = set()
         while True:
             session_id = source_session_id["value"]
@@ -1391,9 +1393,19 @@ def chat_stream(
                     yield _sse(event_name, data, row.id)
                     if event_name in STREAM_RELAY_TERMINAL_EVENTS:
                         terminal_sent = True
-                if emitted:
-                    deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
-                    last_heartbeat_at = time.monotonic()
+            if computer_turn is not None:
+                approval = pending_approval(computer_turn)
+                if approval != last_approval:
+                    last_approval = approval
+                    emitted = True
+                    # This transient prompt belongs to the authorized request, not session history.
+                    yield _sse(
+                        "computer_use_approval",
+                        {"client_turn_id": computer_turn.client_turn_id, "approval": approval},
+                    )
+            if emitted:
+                deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
+                last_heartbeat_at = time.monotonic()
             if terminal_sent and worker_done.is_set() and not emitted:
                 return
             if worker_done.is_set() and not emitted:

@@ -54,7 +54,10 @@ function stubChatFetch(sessions: ChatSession[]) {
   return fetchMock;
 }
 
-function stubComputerUseFetch(sessions: ChatSession[]) {
+function stubComputerUseFetch(
+  sessions: ChatSession[],
+  stream?: (requestBody: Record<string, unknown>) => Response,
+) {
   const fetchMock = stubChatFetch(sessions);
   const normalFetch = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
@@ -66,6 +69,7 @@ function stubComputerUseFetch(sessions: ChatSession[]) {
     ]);
     if (url.includes('/api/chat/computer-use')) return jsonResponse({ available: true });
     if (url.endsWith('/api/chat/stream')) {
+      if (stream) return stream(JSON.parse(String(init?.body)));
       return new Response('event: stream_end\ndata: {}\n\n', {
         headers: { 'content-type': 'text/event-stream' },
       });
@@ -218,6 +222,62 @@ describe('useChatSession team scope', () => {
     expect(payload).toMatchObject({ message: '请团队整理进度', session_id: team.id });
     expect(payload).not.toHaveProperty('use_computer');
     expect(armedAfterSwitch).toBe(false);
+  });
+
+  it('shows the live approval only in the requesting conversation', async () => {
+    window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, 'agent-1');
+    let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let turnId: unknown;
+    const fetchMock = stubComputerUseFetch([employeeSession, teamSession], (body) => {
+      turnId = body.client_turn_id;
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { bodyController = controller; },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const { result } = renderChatSession('/workspace/chat/session-emp-1');
+    await waitFor(() => {
+      expect(result.current.currentSession?.id).toBe(employeeSession.id);
+      expect(result.current.selectedModelConfig?.id).toBe('model');
+      expect(result.current.computerUseAvailable).toBe(true);
+    });
+    act(() => result.current.setComputerUse(true));
+    act(() => result.current.setInput('读取临时测试窗口'));
+    let sending: Promise<void>;
+    act(() => { sending = result.current.send(); });
+    await waitFor(() => expect(bodyController).toBeDefined());
+
+    const emit = (event: string, data: Record<string, unknown>) => {
+      bodyController?.enqueue(new TextEncoder().encode(
+        `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+      ));
+    };
+    await act(async () => emit('computer_use_approval', {
+      client_turn_id: 'another-turn', approval: { id: 'wrong', message: '忽略另一个请求' },
+    }));
+    expect(result.current.computerApproval).toBeNull();
+    await act(async () => emit('computer_use_approval', {
+      client_turn_id: turnId, approval: { id: 'approval-1', message: '读取测试窗口？' },
+    }));
+    await waitFor(() => expect(result.current.computerApproval?.id).toBe('approval-1'));
+
+    act(() => result.current.openSession(teamSession.id));
+    await waitFor(() => expect(result.current.currentSession?.id).toBe(teamSession.id));
+    expect(result.current.computerApproval).toBeNull();
+    act(() => result.current.openSession(employeeSession.id));
+    await waitFor(() => expect(result.current.computerApproval?.id).toBe('approval-1'));
+
+    await act(() => result.current.answerComputerApproval(true));
+    const approval = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/computer-use/approval'));
+    expect(JSON.parse(String(approval?.[1]?.body))).toEqual({
+      approval_id: 'approval-1', client_turn_id: turnId, allow: true,
+    });
+    expect(result.current.computerApproval).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/computer-use?'))).toHaveLength(0);
+    await act(async () => {
+      emit('stream_end', {});
+      bodyController?.close();
+      await sending;
+    });
   });
 
   it('filters the unified session list to a selected team group', async () => {

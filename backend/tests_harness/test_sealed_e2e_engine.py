@@ -532,6 +532,49 @@ def test_web_sse_entry_projects_only_public_reply_before_completion(db, fake_mod
         assert "7" in public
 
 
+def test_web_stream_projects_computer_approval_without_recording_it(db, fake_model, monkeypatch):
+    import asyncio
+    from app.api import chat
+    from app.db.models import AgentEvent
+
+    _, base = fake_model
+    agent, user = _seed(db, base)
+    tenant_id, user_id = user.tenant_id, user.id
+    turn_id = "web-computer-approval"
+    approval = {"id": "approval-id", "message": "允许临时测试窗口？"}
+    pending = approval
+
+    def lookup(turn):
+        assert (turn.tenant_id, turn.user_id, turn.client_turn_id) == (tenant_id, user_id, turn_id)
+        return pending
+
+    monkeypatch.setattr(chat, "pending_approval", lookup)
+    monkeypatch.setattr(chat, "is_local_request", lambda _: True)
+    monkeypatch.setattr(chat, "_schedule_session_title_summary", lambda *a, **k: None)
+    response = chat.chat_stream(ChatTurnRequest(
+        tenant_id=tenant_id, agent_id=agent.id, user_id="ignored-input",
+        message="退货期限是几天？", channel="web", client_turn_id=turn_id, use_computer=True,
+    ), current_user=user, db=db)
+
+    async def approvals_from_stream():
+        nonlocal pending
+        updates = []
+        async for block in response.body_iterator:
+            if block.startswith("event: computer_use_approval\n"):
+                data = json.loads(block.splitlines()[1].removeprefix("data: "))
+                updates.append(data)
+                pending = None
+        return updates
+
+    assert asyncio.run(approvals_from_stream()) == [
+        {"client_turn_id": turn_id, "approval": approval},
+        {"client_turn_id": turn_id, "approval": None},
+    ]
+    assert not db.exec(
+        select(AgentEvent).where(AgentEvent.event_type == "computer_use_approval")
+    ).all()
+
+
 def test_real_engine_interrupts_unavailable_capability_loop_and_keeps_checkpoint(db, fake_model):
     from app.db.models import HarnessAgentLoopRecord
 

@@ -200,6 +200,7 @@ for line in sys.stdin:
                 await asyncio.sleep(0.02)
             assert approval is not None
             computer_use.revoke_computer_use(turn.tenant_id, turn.user_id)
+            assert computer_use.pending_approval(turn) is None
             assert not computer_use.answer_approval(turn, approval["id"], True)
             stopped = await asyncio.wait_for(stopped_call, 8)
             assert "stopped" in stopped.content[0].text

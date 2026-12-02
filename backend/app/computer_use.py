@@ -148,6 +148,12 @@ def revoke_computer_use(tenant_id: str, user_id: str) -> None:
     with _approval_lock:
         owner = tenant_id, user_id
         _revocation_generations[owner] = _revocation_generations.get(owner, 0) + 1
+        pending = [
+            _approvals.pop(turn) for turn in list(_approvals)
+            if (turn.tenant_id, turn.user_id) == owner
+        ]
+    for approval in pending:
+        _resolve_approval(approval, False)
 
 
 def pending_approval(turn: ComputerUseTurn) -> dict[str, str] | None:
@@ -166,12 +172,16 @@ def answer_approval(turn: ComputerUseTurn, approval_id: str, allow: bool) -> boo
             return False
         _approvals.pop(turn)
 
+    _resolve_approval(approval, allow)
+    return True
+
+
+def _resolve_approval(approval: _Approval, allow: bool) -> None:
     def answer() -> None:
         if not approval.decision.done():
             approval.decision.set_result(allow)
 
     approval.decision.get_loop().call_soon_threadsafe(answer)
-    return True
 
 
 @dataclass
@@ -265,6 +275,8 @@ class _DesktopConnection:
             decision=asyncio.get_running_loop().create_future(),
         )
         with _approval_lock:
+            if turn.generation != _revocation_generations.get((turn.tenant_id, turn.user_id), 0):
+                return False
             _approvals[turn] = approval
         try:
             return await asyncio.wait_for(approval.decision, _APPROVAL_TIMEOUT_SECONDS)
@@ -272,7 +284,8 @@ class _DesktopConnection:
             return False
         finally:
             with _approval_lock:
-                _approvals.pop(turn, None)
+                if _approvals.get(turn) is approval:
+                    _approvals.pop(turn)
 
     async def close(self) -> None:
         self.worker.cancel()
