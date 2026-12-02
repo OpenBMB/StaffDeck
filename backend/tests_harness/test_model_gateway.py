@@ -121,6 +121,29 @@ def test_non_streaming_and_provider_failure():
     assert [e for e, _ in traces2] == ["llm_call_started", "llm_call_failed"]
 
 
+def test_midstream_provider_error_uses_the_redacted_diagnostic_everywhere(caplog):
+    class FailingStream(_Driver):
+        def stream(self, request):
+            yield _Chunk({"choices": [{"delta": {"content": "partial"}}]})
+            raise RuntimeError("Provider refused Authorization: Bearer fixture.stream-secret")
+
+    registry = ActivationRegistry()
+    activation, traces = _activation(registry)
+    client = _app(registry, _Client(FailingStream([], [])))
+    response = client.post(
+        CHAT_COMPLETIONS_PATH,
+        json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
+        headers={"authorization": f"Bearer {activation.token}"},
+    )
+    assert response.status_code == 200
+    assert "PROVIDER_ERROR" in response.text
+    event, payload = traces[-1]
+    assert event == "llm_call_failed"
+    for exposed in (response.text, payload["error"], caplog.text):
+        assert "fixture.stream-secret" not in exposed
+        assert "[redacted]" in exposed
+
+
 def test_anthropic_model_is_streamed_through_the_tool_aware_adapter():
     """A non-chat-completions ModelConfig is no longer refused: the adapter layer serves it."""
     events = [
