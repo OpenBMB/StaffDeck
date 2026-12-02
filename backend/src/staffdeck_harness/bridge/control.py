@@ -231,4 +231,12 @@ class ExecutionHost:
                 self.exhausted = self.total_actions >= self.max_actions and host.slot.finish is None
                 return result, receipt
             except ActivationFenced as exc:
+                if host.slot.closed and host.slot.finish is not None:
+                    return ModuleResult(success=False, error={
+                        "code": exc.code,
+                        "message": "步骤结果已验收。结束当前步骤，后续由流程推进。",
+                        "retryable": False,
+                        "executed": False,
+                        "next_action": "finish_step",
+                    }), None
                 return ModuleResult.fail(exc.code, exc.message), None

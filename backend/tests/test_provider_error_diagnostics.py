@@ -21,6 +21,7 @@ def test_protocol_call_error_expands_status_and_provider_message():
     assert "provider_code=invalid_parameter_error" in message
     assert "Range of input length" in message
     assert "request_id=req_abc123" in message
+    assert "upstream_body" not in message
 
 
 def test_protocol_call_error_without_detail_falls_back_to_code_only():

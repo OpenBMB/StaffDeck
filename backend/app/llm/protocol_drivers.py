@@ -109,6 +109,10 @@ class ChatCompletionsDriver:
                 for chunk in stream:
                     _raise_if_cancelled(request)
                     yield chunk
+            except ProtocolCallError:
+                raise
+            except Exception as exc:
+                raise _protocol_call_error(exc) from exc
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -790,7 +794,10 @@ def _redact_sensitive_values(value: Any) -> Any:
         redacted: dict[str, Any] = {}
         for key, item in value.items():
             normalized = str(key).lower().replace("-", "_")
-            if any(marker in normalized for marker in ("api_key", "authorization", "token", "secret")):
+            if any(
+                marker in normalized
+                for marker in ("api_key", "authorization", "token", "secret", "password")
+            ):
                 redacted[str(key)] = "[redacted]"
             else:
                 redacted[str(key)] = _redact_sensitive_values(item)
@@ -803,16 +810,14 @@ def _redact_sensitive_values(value: Any) -> Any:
 
 
 def _redact_sensitive_text(value: str) -> str:
-    # 规则顺序不能反：`Authorization: Bearer <token>` 若先跑 key=value 规则，group3 只会
-    # 吃掉 "Bearer" 这个词本身，真凭据原样留在文本里（回归测试实测复现：
-    # 'Authorization: Bearer SUPERSECRETTOKEN' -> 'Authorization: [redacted] SUPERSECRETTOKEN'）。
-    # 这段文本会进 llm_call_failed 事件与错误响应，等于把模型凭据写进日志。
-    redacted = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+", "Bearer [redacted]", value)
+    # Remove the credential before masking its Authorization field.
+    redacted = re.sub(
+        r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+", "Bearer [redacted]", value,
+    )
     return re.sub(
         r"(?i)(api[-_ ]?key|authorization|access[-_ ]?token|secret|password)"
-        r"(\s*[\"']?\s*[:=]\s*[\"']?)(?:Bearer\s+\[redacted\]|[^\s\"',;}]+)",
-        r"\1\2[redacted]",
-        redacted,
+        r"(\s*(?:[\"']\s*)?[:=]\s*[\"']?)(?:Bearer\s+\[redacted\]|[^\s\"',;}]+)",
+        r"\1\2[redacted]", redacted,
     )
 
 
@@ -849,12 +854,12 @@ def _tool_arguments_state(value: Any) -> str:
         return "invalid"
     try:
         parsed = json.loads(value)
-    except (ValueError, TypeError):
+    except (ValueError, RecursionError):
         end = value.rfind("}")
         if end > 0:
             try:
                 parsed = json.loads(value[:end + 1])
-            except (ValueError, TypeError):
+            except (ValueError, RecursionError):
                 return "invalid"
             return "salvageable"
         return "invalid"
@@ -869,7 +874,10 @@ def count_invalid_tool_call_arguments(messages: Any) -> int:
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
-        for call in msg.get("tool_calls") or []:
+        calls = msg.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
             if not isinstance(call, dict):
                 continue
             fn = call.get("function")
@@ -888,7 +896,10 @@ def repair_tool_call_arguments(messages: Any) -> Any:
         return messages
     out = []
     for msg in messages:
-        if not isinstance(msg, dict) or msg.get("role") != "assistant" or not msg.get("tool_calls"):
+        if (
+            not isinstance(msg, dict) or msg.get("role") != "assistant"
+            or not isinstance(msg.get("tool_calls"), list)
+        ):
             out.append(msg)
             continue
         calls = []
@@ -911,7 +922,7 @@ def repair_tool_call_arguments(messages: Any) -> Any:
                 for candidate in ([raw] + ([raw[:end + 1]] if end > 0 else [])):
                     try:
                         parsed = json.loads(candidate)
-                    except (ValueError, TypeError):
+                    except (ValueError, RecursionError):
                         continue
                     if isinstance(parsed, dict):
                         fixed = parsed
@@ -930,7 +941,8 @@ def repair_tool_call_arguments(messages: Any) -> Any:
 def _wire_request(request: dict[str, Any]) -> dict[str, Any]:
     payload = {key: value for key, value in request.items() if not key.startswith("_")}
     # 出口统一净化：任何 chat.completions 调用方都不会再因一条畸形历史而全程 400。
-    payload["messages"] = repair_tool_call_arguments(payload.get("messages"))
+    if "messages" in payload:
+        payload["messages"] = repair_tool_call_arguments(payload["messages"])
     return payload
 
 

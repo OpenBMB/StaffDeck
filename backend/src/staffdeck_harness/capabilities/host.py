@@ -25,7 +25,6 @@ import time
 import threading
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -47,34 +46,14 @@ SIDE_EFFECTING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def _invalid_arguments(name: str, error: Any) -> ModuleResult:
-    """把 jsonschema 的失败翻成模型能照做的下一句话。
-
-    details 里有 expected，但模型看到的 tool 结果正文若不含缺哪个字段，就会反复提交同一个
-    错误形状（实测 tool_invoke 连犯 4 次触发能力熔断，整条 SOP 停在 gwas 之后）。
-    """
     path = list(error.absolute_path)
     location = ".".join(str(part) for part in path) or "arguments"
-    rule = str(error.validator)
-    expected = error.validator_value
-    hint = ""
-    if rule == "required":
-        keys = [str(x) for x in (expected or [])]
-        shape = json.dumps({k: "<按该工具 schema 填写>" for k in keys}, ensure_ascii=False)
-        hint = (f" 该位置缺的顶层必填字段是 {keys}；正确形状：{shape}。"
-                "注意这些字段要放在本工具调用的顶层，不要再嵌一层 arguments。")
-    elif rule == "type":
-        hint = f" 该位置期望类型：{expected}。"
-    elif rule in ("enum", "anyOf"):
-        hint = f" 该位置允许的取值/形状：{expected}。"
     return ModuleResult(success=False, error={
         "code": "INVALID_ARGUMENTS", "retryable": False, "executed": False,
-        "message": (f"{name} 的参数在 {location} 未通过 {rule} 校验，本次未执行业务操作。"
-                    "请对照初始工具定义或 capability_describe 的 schema 修正字段、类型和嵌套层级。"
-                    + hint),
+        "message": f"{name} 的参数在 {location} 未通过 {error.validator} 校验，本次未执行业务操作。请对照初始工具定义或 capability_describe 的 schema 修正字段、类型和嵌套层级。",
         "next_action": "correct_arguments",
-        "details": {"path": path, "rule": rule, "expected": expected},
+        "details": {"path": path, "rule": error.validator, "expected": error.validator_value},
     })
-
 
 # Stable model-facing proxy tools. Names are wire-stable; the engine sees only these.
 PROXY_TOOLS: dict[str, dict[str, Any]] = {
@@ -282,22 +261,13 @@ class CapabilityHost:
             return self._invoke_proxy(proxy_name, arguments, ctx)
 
     def _invoke_proxy(self, proxy_name: str, arguments: Mapping[str, Any], ctx: InvocationContext) -> tuple[ModuleResult, Receipt | None]:
-        fenced: ActivationFenced | None = None
         try:
             self.fence.check(self.slot)
         except ActivationFenced as exc:
-            # 不再立刻拒绝：业务调用继续走到 _invoke，那里会先尝试复用已完成结果；
-            # 复用不到时才返回下面这个原始 fenced 结果。
-            fenced = exc
-
-        def _fenced_result() -> tuple[ModuleResult, None]:
-            return ModuleResult(success=False, error={"code": fenced.code,
-                "message": "当前执行上下文已关闭或失效，本次未执行业务操作。"
-                           "同一步已成功的调用无需重投；确需再查请等新装配。",
+            return ModuleResult(success=False, error={"code": exc.code,
+                "message": "当前执行上下文已关闭或失效，本次未执行业务操作。停止使用旧上下文，等待重新装配。",
                 "retryable": False, "executed": False, "next_action": "replan"}), None
         spec = PROXY_TOOLS.get(proxy_name)
-        if spec is None and fenced is not None:
-            return _fenced_result()
         if spec is None:
             return ModuleResult(success=False, error={"code": "TOOL_NOT_AVAILABLE",
                 "message": f"未知系统工具 {proxy_name}，本次未执行业务操作。请使用初始 prompt 中列出的 mcp__staffdeck__ 系统接口；业务名称不能当作代理函数名。",
@@ -310,12 +280,6 @@ class CapabilityHost:
             return _invalid_arguments(proxy_name, exc), None
         op = spec["operation"]
         if op == "capability.invoke/v1":
-            if fenced is not None:
-                # 仍走 _invoke 复用判定，但参数校验失败之类不占用业务执行
-                operation_probe = str(arguments.get("operation") or "")
-                contract_probe = self.registry.operations.get(operation_probe) if self.registry else None
-                if contract_probe is None:
-                    return _fenced_result()
             operation = str(arguments.get("operation") or "")
             contract = self.registry.operations.get(operation) if self.registry else None
             if contract is None:
@@ -333,8 +297,6 @@ class CapabilityHost:
                 return _invalid_arguments(operation, exc), None
             return self.invoke(ModuleInvocation(invocation_id=ctx.trace_id or f"hcall_{time.time_ns()}", module_id=operation.split(".")[0], operation=operation, arguments=args, context=ctx, binding_id=str(arguments.get("resource_id") or ""), side_effecting=contract.side_effecting))
         if op == "capability.describe/v1":
-            if fenced is not None:
-                return _fenced_result()
             return ModuleResult.ok(self.describe(str(arguments.get("kind") or "all"))), None
         args = dict(arguments)
         binding_id: str | None = None
@@ -371,28 +333,6 @@ class CapabilityHost:
             except ModuleSdkError as exc:
                 return ModuleResult.fail(exc.code, exc.message), None
 
-    def _replay_after_fence(self, inv: ModuleInvocation) -> tuple[ModuleResult, Receipt] | None:
-        """关闭的 activation 里复用已完成调用；任何不确定都继续按 fence 处理。"""
-        replay = None
-        try:
-            replay = self._ledger.replay_or_block(inv)
-        except Exception:  # noqa: BLE001  outcome_unknown/DB 异常都必须保持原 fence 语义
-            replay = None
-        if replay is None:
-            # 重投递常发生在下一个节点的 activation 里，step_id 已变，side_effect_key 对不上；
-            # 退一步按 (tenant, task_frame, request_digest) 找本帧已完成记录。
-            try:
-                replay = self._ledger.replay_by_digest(inv)
-            except Exception:  # noqa: BLE001
-                replay = None
-        if replay is None:
-            return None
-        result, receipt = replay
-        self._emit('capability_replayed_after_fence', {
-            'operation': inv.operation, 'resource': inv.binding_id,
-            'replayed_from': receipt.replayed_from, 'success': result.success})
-        return replay
-
     def _invoke(self, inv: ModuleInvocation) -> tuple[ModuleResult, Receipt | None]:
         if self.slot.snapshot.session_policy.get("read_only"):
             readable = inv.operation == "general_skill.consume/v1" or (
@@ -409,11 +349,6 @@ class CapabilityHost:
                 raise ActivationFenced("调用身份与当前装配不一致")
             self._fence_resource(inv)
         except ActivationFenced as exc:
-            # 同一条调用本帧已成功执行过时，重投递应当拿回原结果而不是失败：
-            # 引擎的续跑会把上一步的调用再发一次，返回 fenced 会让模型误判能力损坏。
-            replay = self._replay_after_fence(inv)
-            if replay is not None:
-                return self._postprocess(inv, *replay)
             return ModuleResult(success=False, error={"code": exc.code, "message": exc.message,
                 "retryable": False, "executed": False,
                 "next_action": "check_binding" if exc.details.get("reason") == "RESOURCE_NOT_BOUND" else "replan",

@@ -600,10 +600,12 @@ class HarnessV3TaskAgent:
             pre = self.pipeline.run("pre_step", ctx1, state)
             if pre.kind == "deny":
                 return finish(self._failed(requirement, "PRE_STEP_DENIED", pre.reason or "pre-step denied", actions=0))
-            try:
-                bound = list((execution_host.capabilities.describe("tool") or {}).get("items") or [])
-            except Exception:  # noqa: BLE001  提示块缺失只退化为旧行为，不能拖垮整步
-                bound = []
+            bound = []
+            if requirement.kind == "sop":
+                try:
+                    bound = list((execution_host.capabilities.describe("tool") or {}).get("items") or [])
+                except Exception:  # noqa: BLE001 - These descriptions are prompt guidance.
+                    pass
             prompt = _step_prompt(requirement, state, list(pre.contexts), t.attachments_text,
                                   system_tools=execution_host.model_tool_names(),
                                   bound_resources=bound)

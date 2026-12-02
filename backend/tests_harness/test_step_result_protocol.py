@@ -128,7 +128,6 @@ def test_recovery_still_ignores_business_failures():
 def test_illegal_next_step_id_is_reported_before_missing_status():
     # 模型同时漏 status 又自造节点 id（实测提交 "qc" 而真名是 genotype_qc）：
     # 只报缺 status 会让它补完 status 继续提交同一个非法 id。
-    cap = _host(db, CompositionCompiler(hooks=()).compile(_staff())) if False else None
     err = illegal_transition_error({"reply_fragment": "x", "next_step_id": "qc"},
                                    {"genotype_qc", "report"})
     assert err is not None and err.error["code"] == "INVALID_TRANSITION"

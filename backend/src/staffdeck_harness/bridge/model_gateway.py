@@ -216,12 +216,13 @@ class ModelGateway:
                 if trace:
                     trace("llm_call_finished", {**span, "duration_ms": _ms(started), "status": "success", "finish_reason": finish_reason, **_usage(usage)})
             except Exception as exc:  # noqa: BLE001
-                logger.exception("model gateway stream failed")
-                act.host.model_error = provider_error_message(exc)
+                detail = provider_error_message(exc)
+                logger.warning("model gateway stream failed: %s", detail)
+                act.host.model_error = detail
                 if trace:
-                    trace("llm_call_failed", {**span, "duration_ms": _ms(started), "error": provider_error_message(exc)})
+                    trace("llm_call_failed", {**span, "duration_ms": _ms(started), "error": detail})
                 # Mid-stream: the only thing the engine can act on is an error payload before [DONE]
-                yield f"data: {json.dumps({'error': {'code': 'PROVIDER_ERROR', 'message': provider_error_message(exc)}})}\n\n".encode()
+                yield f"data: {json.dumps({'error': {'code': 'PROVIDER_ERROR', 'message': detail}})}\n\n".encode()
 
         return StreamingResponse(body_iter(), media_type="text/event-stream", headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
 
