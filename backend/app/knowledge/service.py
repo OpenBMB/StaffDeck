@@ -641,6 +641,28 @@ class KnowledgeService:
                 okf_citations=okf_citations,
             )
 
+        concept_document_ids = [
+            str(ref.get("document_id"))
+            for concept in selected_concepts
+            for ref in (concept.source_refs_json or [])
+            if isinstance(ref, dict) and ref.get("document_id")
+        ]
+        exact_match = None
+        if (
+            model_config and request.mode == "chat" and request.query_type == "answer"
+            and request.need_evidence_pack and request.max_buckets > 0 and request.max_chunks > 0
+            and (request.knowledge_base_ids or request.knowledge_base_version_ids)
+            and len(documents) == 1 and set(concept_document_ids[:3]) <= {documents[0].id}
+        ):
+            exact_match = self._single_index_evidence(request, documents[0])
+        if exact_match:
+            route_trace.append({
+                "phase": "single_index_exact_match",
+                "message": "唯一可见文档的正文有明确匹配，直接读取引用来源",
+                "selected_count": 1,
+            })
+        route_strategy = "exact_match" if exact_match else "llm" if model_config else "lexical"
+
         route_trace.append(
             {
                 "phase": "document_route",
@@ -653,10 +675,12 @@ class KnowledgeService:
             "knowledge_span",
             "knowledge.route_documents",
             candidate_count=len(documents),
-            strategy="llm" if model_config else "lexical",
+            strategy=route_strategy,
         ) as span:
             selected_document_ids: list[str] = []
-            if model_config:
+            if exact_match:
+                selected_document_ids = [documents[0].id]
+            elif model_config:
                 route_documents = _route_candidates(
                     _score_documents(query, documents),
                     documents,
@@ -688,12 +712,6 @@ class KnowledgeService:
                     }
                 )
             span.finish(selected_count=len(selected_document_ids))
-        concept_document_ids = [
-            str(ref.get("document_id"))
-            for concept in selected_concepts
-            for ref in (concept.source_refs_json or [])
-            if isinstance(ref, dict) and ref.get("document_id")
-        ]
         selected_document_ids = _unique_strings(selected_document_ids + concept_document_ids[:3])
 
         selected_documents = [row for row in documents if row.id in set(selected_document_ids)]
@@ -705,7 +723,9 @@ class KnowledgeService:
         with observed_span(
             "knowledge_span", "knowledge.load_buckets", document_count=len(selected_document_ids)
         ) as span:
-            buckets = self._load_buckets_for_search(request, selected_document_ids)
+            buckets = [exact_match[0]] if exact_match else self._load_buckets_for_search(
+                request, selected_document_ids
+            )
             span.finish(candidate_count=len(buckets))
         if not buckets:
             route_trace.append({"phase": "no_buckets", "message": "所选文档没有可展开的内部索引"})
@@ -729,10 +749,12 @@ class KnowledgeService:
             "knowledge_span",
             "knowledge.route_buckets",
             candidate_count=len(buckets),
-            strategy="llm" if model_config else "lexical",
+            strategy=route_strategy,
         ) as span:
             selected_ids: list[str] = []
-            if model_config:
+            if exact_match:
+                selected_ids = [exact_match[0].id]
+            elif model_config:
                 route_buckets = _route_candidates(
                     _score_buckets(query, buckets, request.query_type),
                     buckets,
@@ -807,7 +829,7 @@ class KnowledgeService:
         with observed_span(
             "knowledge_span", "knowledge.load_chunks", bucket_count=len(selected_ids)
         ) as span:
-            chunks = self._load_chunks_for_buckets(
+            chunks = exact_match[1] if exact_match else self._load_chunks_for_buckets(
                 request.tenant_id,
                 selected_ids,
                 None,
@@ -1236,6 +1258,40 @@ class KnowledgeService:
         if request.knowledge_base_version_ids:
             stmt = stmt.where(KnowledgeBucket.knowledge_base_version_id.in_(request.knowledge_base_version_ids))
         return self.db.exec(stmt.order_by(KnowledgeBucket.created_at.asc())).all()
+
+    def _single_index_evidence(
+        self, request: KnowledgeSearchRequest, document: KnowledgeDocument,
+    ) -> tuple[KnowledgeBucket, list[KnowledgeChunk]] | None:
+        """Skip model routing only for a small, unambiguous literal lookup."""
+        variants = _query_variants(request.query)
+        if len(variants) != 1:
+            return None
+        lookup = variants[0].strip("？！?！!。．\"“”").strip()
+        for prefix in QUERY_NOISE_PHRASES:
+            if lookup.startswith(prefix):
+                lookup = lookup[len(prefix):].lstrip(" ，,：:")
+                break
+        if len(lookup) > 120 or sum(char.isalnum() for char in lookup) < 3:
+            return None
+
+        buckets = self._load_buckets_for_search(request, [document.id])
+        if len(buckets) != 1:
+            return None
+        bucket = buckets[0]
+        # Keep the entire candidate set within the normal excerpt ranking budget.
+        limit = min(request.max_chunks, 8)
+        chunks = self._load_chunks_for_buckets(request.tenant_id, [bucket.id], limit + 1)
+        if len(chunks) > limit:
+            return None
+        literal = re.compile(r"(?<![a-z0-9_])" + re.escape(lookup) + r"(?![a-z0-9_])", re.I)
+        for chunk in chunks:
+            excerpt = " ".join(chunk.content[:CITATION_EXCERPT_CHAR_LIMIT].split())
+            if (
+                chunk.document_id == document.id and chunk.source_ref and literal.search(excerpt)
+                and _score_text(request.query, chunk.content) >= SEARCH_MIN_CHUNK_SCORE
+            ):
+                return bucket, chunks
+        return None
 
     def _select_documents_with_llm(
         self,

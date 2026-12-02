@@ -8,7 +8,11 @@ from staffdeck_harness.contracts.engine_phase import (
     PhaseRunner as EnginePhaseRunner,
 )
 
-from staffdeck_harness.runtime.structured_output import parse_json_object, generate_structured, StructuredOutputError
+from staffdeck_harness.runtime.structured_output import (
+    StructuredOutputError,
+    generate_structured,
+    parse_json_object as parse_json_object,
+)
 
 
 class EngineTurnPlanner:
@@ -99,9 +103,11 @@ def stage_prompt_text(payload: dict[str, Any]) -> str:
     history: list[str] = []
     context = payload.get("conversation_context")
     try:
-        from app.llm.client import _project_messages_from_context  # noqa: PLC0415 - legacy helper, read-only
+        from app.llm.client import _project_stage_history
 
-        for m in _project_messages_from_context(context):
+        # The runner supplies current images through its validated image adapter.
+        messages, _ = _project_stage_history(context, str(payload.get("user_message") or "").strip())
+        for m in messages:
             role = str(m.get("role") or "")
             content = m.get("content")
             text = (

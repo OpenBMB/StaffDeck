@@ -3,11 +3,13 @@ import re
 import pytest
 
 from app.core.task_request_compiler import TaskRequirement
+from app.llm.stage_protocol import stage_payload
 from staffdeck_harness.bridge.task_agent import _step_prompt
 from staffdeck_harness.bridge.tool_guide import system_tool_guide
 from staffdeck_harness.capabilities.host import PROXY_TOOLS
 from staffdeck_harness.composition.compiler import CompositionCompiler
 from staffdeck_harness.interactions.pipeline_host import PipelineState
+from staffdeck_harness.runtime.model_phases import stage_prompt_text
 from tests_harness.test_capability_host_hardening import db as db, _ctx, _host, _staff
 
 
@@ -31,6 +33,40 @@ def test_guide_does_not_advertise_unavailable_tool_proxies_and_sop_control_is_ex
     advertised = set(re.findall(r"^- mcp__staffdeck__(\w+)：", guide, re.M))
     assert advertised == {"capability_describe", "capability_invoke"}
     assert "mcp__staffdeck__submit_step_result" in guide
+
+
+def test_stage_prompt_keeps_summary_and_prior_turn_but_projects_current_input_once():
+    current_text = "确认任务的当前指令"
+    context = {"messages": [
+        {"role": "user", "content": "历史的信息可以被总结为：用户要求先确认负责人。"},
+        {"role": "user", "content": current_text},
+        {"role": "assistant", "content": "已确认项目一的负责人。"},
+        {"role": "user", "content": current_text},
+    ]}
+    prompt = stage_prompt_text(stage_payload(
+        phase="TurnPlanner", user_message=current_text, conversation_context=context,
+        memory_context=None, instructions="识别当前任务", stage_data={}, output_contract="JSON",
+    ))
+    assert "用户要求先确认负责人" in prompt
+    assert f"[用户] {current_text}" in prompt
+    assert "已确认项目一的负责人" in prompt
+    assert prompt.count(current_text) == 2
+    assert len(context["messages"]) == 4
+
+
+@pytest.mark.parametrize("same_message", [False, True])
+def test_execution_prompt_keeps_distinct_original_input(same_message):
+    current_text = "收到，按方案执行"
+    source = current_text if same_message else "请整理项目的负责人"
+    requirement = TaskRequirement(
+        task_frame_id="frame", kind="conversation", goal="整理任务",
+        source_user_message=source, current_user_message=current_text,
+    )
+    state = PipelineState(CompositionCompiler(hooks=()).compile(_staff()))
+    prompt = _step_prompt(requirement, state, [], "")
+    assert prompt.count(current_text) == 1
+    if not same_message:
+        assert f"# 用户原话\n{source}" in prompt
 
 
 @pytest.mark.parametrize("name,args,code,action", [
