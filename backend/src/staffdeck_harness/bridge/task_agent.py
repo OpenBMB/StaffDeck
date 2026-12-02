@@ -255,7 +255,10 @@ def _step_prompt(requirement: TaskRequirement, state: PipelineState, decision_co
             summary[key] = {k: d.get(k) for k in ("filename", "kind", "content_type", "size", "workspace_relative_path", "sandbox_path", "preview", "note") if d.get(k) not in (None, "")}
         if summary:
             parts.append("# 附件\n" + json.dumps(json_safe(summary, path="$.attachments"), ensure_ascii=False, indent=1, allow_nan=False))
-    if requirement.source_user_message:
+    if (
+        requirement.source_user_message
+        and requirement.source_user_message != requirement.current_user_message
+    ):
         parts.append("# 用户原话\n" + requirement.source_user_message)
     parts.append(
         "# 执行规则\n"

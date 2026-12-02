@@ -1759,16 +1759,27 @@ def _prepare_stage_user_input(
     user_payload: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], str | list[dict[str, Any]]]:
     context = user_payload.get("conversation_context")
-    payload = copy.deepcopy(
-        {
-            key: value
-            for key, value in user_payload.items()
-            if key != "conversation_context"
-        }
+    context_messages, current_images = _project_stage_history(
+        context, str(user_payload.get("user_message") or "").strip()
     )
-    payload.pop(STAGE_PROTOCOL_KEY, None)
+    turn_stage_messages = _project_turn_stage_messages(context)
+    context_messages.extend(turn_stage_messages)
+    serialized = render_stage_user_message(
+        user_payload, include_turn_header=not turn_stage_messages
+    )
+    if not current_images:
+        return context_messages, _CurrentStageText(serialized)
+    return context_messages, [
+        {"type": "text", "text": serialized},
+        *current_images,
+    ]
+
+
+def _project_stage_history(
+    context: Any, user_message: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Project compacted history and move the current turn's images out of it."""
     context_messages = _project_messages_from_context(context)
-    user_message = str(payload.pop("user_message", "") or "").strip()
     current_images: list[dict[str, Any]] = []
     for index in range(len(context_messages) - 1, -1, -1):
         message = context_messages[index]
@@ -1786,17 +1797,7 @@ def _prepare_stage_user_input(
         context_messages.pop(index)
         break
 
-    turn_stage_messages = _project_turn_stage_messages(context)
-    context_messages.extend(turn_stage_messages)
-    serialized = render_stage_user_message(
-        user_payload, include_turn_header=not turn_stage_messages
-    )
-    if not current_images:
-        return context_messages, _CurrentStageText(serialized)
-    return context_messages, [
-        {"type": "text", "text": serialized},
-        *current_images,
-    ]
+    return context_messages, current_images
 
 
 def _project_messages_from_context(context: Any) -> list[dict[str, Any]]:
