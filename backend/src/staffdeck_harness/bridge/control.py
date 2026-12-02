@@ -61,6 +61,15 @@ class StepCompletionPort:
         host, slot = self.capabilities, self.capabilities.slot
         host.fence.check(slot)
         from staffdeck_harness.runtime.structured_output import validate_result
+        from staffdeck_harness.sop.submission import illegal_transition_error, infer_step_status
+        # 顺序：非法转移 -> 补可无歧义推出的 status -> schema 必填。
+        bad = illegal_transition_error(arguments, slot.allowed_next_steps)
+        if bad is not None:
+            return bad
+        arguments, inferred = infer_step_status(arguments, allowed_next_steps=slot.allowed_next_steps)
+        if inferred:
+            host._emit('harness_step_status_inferred',
+                       {**inferred, 'iteration': getattr(host, 'actions', None)})
         shape = validate_result(arguments, STEP_RESULT_SCHEMA)
         if not shape.success:
             return shape
@@ -222,4 +231,12 @@ class ExecutionHost:
                 self.exhausted = self.total_actions >= self.max_actions and host.slot.finish is None
                 return result, receipt
             except ActivationFenced as exc:
+                if host.slot.closed and host.slot.finish is not None:
+                    return ModuleResult(success=False, error={
+                        "code": exc.code,
+                        "message": "步骤结果已验收。结束当前步骤，后续由流程推进。",
+                        "retryable": False,
+                        "executed": False,
+                        "next_action": "finish_step",
+                    }), None
                 return ModuleResult.fail(exc.code, exc.message), None

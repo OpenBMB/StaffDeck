@@ -34,7 +34,18 @@ def connection_diagnostic(exc: BaseException) -> dict[str, object]:
 
 
 def provider_error_message(exc: Exception) -> str:
-    from app.llm.protocol_drivers import _redact_sensitive_text
+    from app.llm.protocol_drivers import ProtocolCallError, _redact_sensitive_text
+
+    if isinstance(exc, ProtocolCallError):
+        # Keep provider diagnostics limited to the fields used to explain the error.
+        bits = [str(exc.code)]
+        for key, value in (("status", exc.status_code),
+                           ("provider_code", exc.provider_code),
+                           ("provider_message", exc.provider_message),
+                           ("request_id", exc.request_id)):
+            if value:
+                bits.append(f"{key}={_redact_sensitive_text(str(value))[:200]}")
+        return " | ".join(bits)[:600]
     message = _redact_sensitive_text(str(exc))[:350]
     info = connection_diagnostic(exc)
     if any("Connect" in name or "Timeout" in name or "SSL" in name or name == "ProxyError"

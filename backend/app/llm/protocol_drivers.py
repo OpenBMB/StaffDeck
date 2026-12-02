@@ -88,17 +88,31 @@ class ChatCompletionsDriver:
 
     def complete(self, request: dict[str, Any]) -> Any:
         _raise_if_cancelled(request)
-        return self.client.chat.completions.create(**_wire_request(request))
+        try:
+            return self.client.chat.completions.create(**_wire_request(request))
+        except ProtocolCallError:
+            raise
+        except Exception as exc:
+            raise _protocol_call_error(exc) from exc
 
     def stream(self, request: dict[str, Any]) -> Iterator[Any]:
         _raise_if_cancelled(request)
-        stream = self.client.chat.completions.create(**_wire_request(request), stream=True)
+        try:
+            stream = self.client.chat.completions.create(**_wire_request(request), stream=True)
+        except ProtocolCallError:
+            raise
+        except Exception as exc:
+            raise _protocol_call_error(exc) from exc
 
         def iterate() -> Iterator[Any]:
             try:
                 for chunk in stream:
                     _raise_if_cancelled(request)
                     yield chunk
+            except ProtocolCallError:
+                raise
+            except Exception as exc:
+                raise _protocol_call_error(exc) from exc
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -822,8 +836,114 @@ def _raise_if_cancelled(request: dict[str, Any]) -> None:
         raise ProtocolCallError("MODEL_CANCELLED")
 
 
+def _tool_arguments_state(value: Any) -> str:
+    """判定 assistant tool_calls 里的 arguments 能否直接发给 provider。
+
+    DashScope/Qwen 的 chat.completions 要求 `function.arguments` 是 **JSON 字符串**
+    （实测报错：The "function.arguments" parameter of the code model must be in JSON format）。
+    模型偶发写出畸形 JSON，引擎把它原样存进会话历史，于是**之后每一步**都在重放同一个畸形
+    请求、每次都被 400 拒掉——表现为 "Harness stream ended without a complete response"，
+    看上去像上游不稳定，实际是历史被一次性污染。
+    返回 ok / dict / empty / salvageable / invalid。
+    """
+    if isinstance(value, dict):
+        return "dict"
+    if value is None or value == "":
+        return "empty"
+    if not isinstance(value, str):
+        return "invalid"
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        end = value.rfind("}")
+        if end > 0:
+            try:
+                parsed = json.loads(value[:end + 1])
+            except (ValueError, RecursionError):
+                return "invalid"
+            return "salvageable"
+        return "invalid"
+    return "ok" if isinstance(parsed, dict) else "invalid"
+
+
+def count_invalid_tool_call_arguments(messages: Any) -> int:
+    """只数不改，供调用前观测（畸形 arguments 出现在第几次工具调用、有没有变多）。"""
+    if not isinstance(messages, list):
+        return 0
+    n = 0
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        calls = msg.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function")
+            if isinstance(fn, dict) and _tool_arguments_state(fn.get("arguments")) not in ("ok",):
+                n += 1
+    return n
+
+
+def repair_tool_call_arguments(messages: Any) -> Any:
+    """把 assistant tool_calls 的 arguments 归一成合法 JSON 字符串（幂等）。
+
+    畸形且无法从头解析出完整对象时退化为 "{}"：宁可丢掉一次未完成的调用意图，
+    也不让整段历史此后每次请求都被拒。工具结果消息保持原样，模型仍能看到该步发生了什么。
+    """
+    if not isinstance(messages, list):
+        return messages
+    out = []
+    for msg in messages:
+        if (
+            not isinstance(msg, dict) or msg.get("role") != "assistant"
+            or not isinstance(msg.get("tool_calls"), list)
+        ):
+            out.append(msg)
+            continue
+        calls = []
+        touched = False
+        for call in msg["tool_calls"]:
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                calls.append(call)
+                continue
+            fn = call["function"]
+            state = _tool_arguments_state(fn.get("arguments"))
+            if state == "ok":
+                calls.append(call)
+                continue
+            raw = fn.get("arguments")
+            if isinstance(raw, dict):
+                fixed: Any = raw
+            elif isinstance(raw, str):
+                end = raw.rfind("}")
+                fixed = None
+                for candidate in ([raw] + ([raw[:end + 1]] if end > 0 else [])):
+                    try:
+                        parsed = json.loads(candidate)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(parsed, dict):
+                        fixed = parsed
+                        break
+            else:
+                fixed = None
+            if not isinstance(fixed, dict):
+                fixed = {}
+            new_fn = {**fn, "arguments": json.dumps(fixed, ensure_ascii=False)}
+            calls.append({**call, "function": new_fn})
+            touched = True
+        out.append({**msg, "tool_calls": calls} if touched else msg)
+    return out
+
+
 def _wire_request(request: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in request.items() if not key.startswith("_")}
+    payload = {key: value for key, value in request.items() if not key.startswith("_")}
+    # 出口统一净化：任何 chat.completions 调用方都不会再因一条畸形历史而全程 400。
+    if "messages" in payload:
+        payload["messages"] = repair_tool_call_arguments(payload["messages"])
+    return payload
 
 
 def _anthropic_content(value: Any, role: str) -> list[dict[str, Any]]:
