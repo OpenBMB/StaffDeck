@@ -56,6 +56,7 @@ import RuntimeSettingsPage from "./pages/RuntimeSettingsPage";
 import ScenePresetsPage from "./pages/ScenePresetsPage";
 import BrowserExtensionPage from "./pages/BrowserExtensionPage";
 import WechatPage from "./pages/WechatPage";
+import WorkbuddyPage from "./pages/WorkbuddyPage";
 import ApiKeyApprovalsPage from "./pages/ApiKeyApprovalsPage";
 import OpenPlatformPage from "./pages/OpenPlatformPage";
 import PlatformUpdatesPage from "./pages/PlatformUpdatesPage";
@@ -868,6 +869,10 @@ function Shell({
               <Route
                 path="/enterprise/wechat"
                 element={<WechatPage currentUser={auth.user} onLogout={onLogout} />}
+              />
+              <Route
+                path={EnterpriseRoute.Workbuddy}
+                element={<WorkbuddyPage currentUser={auth.user} />}
               />
               <Route
                 path="/enterprise/api-key-approvals"

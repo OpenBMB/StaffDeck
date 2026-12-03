@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     # 转人工静默超时（2026-11-20）：人工回复后这么久用户没再说话，就自动结束
     # 人工协助、把会话交回数字员工，并在微信里补一句说明。0 = 关闭该行为。
     wechat_handoff_idle_minutes: int = 30
+    # ---- WorkBuddy 账号授权（转发 workbuddy2api-panel 设备流）----
+    # 面板内网地址。只允许内网访问：面板的 /internal/v1/oauth/* 是免鉴权入口，
+    # 一旦出公网，任何人往账号池里加号都不会被拦。
+    workbuddy_panel_base_url: str = "http://localhost:7860"
+    # 单次转发超时（秒）。start 要等上游 auth/state，poll 要等 codebuddy 换 token，
+    # 都不是秒回的端点；10s 足够，再长前端 5s 轮询会叠请求。
+    workbuddy_panel_timeout_seconds: float = 10.0
     # ---- 互联网检索（内部 web_search 能力）----
     # 部署级总闸：False 时 web_search 能力从所有冻结清单中消失，
     # 即使本轮请求带 web_search=True 也不可用（企业内网禁外联用）。
