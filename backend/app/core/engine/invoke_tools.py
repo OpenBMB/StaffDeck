@@ -114,6 +114,7 @@ from app.core.engine.invoke_support import (
     _KNOWLEDGE_SOURCE_READ_TOOL_NAME,
     _FETCH_PAGE_TOOL_NAME,
     _SANDBOX_JSON_FILE_KIND,
+    _SKILL_INPUT_RELATIVE_PATH,
     _WEB_SEARCH_TOOL_NAME,
 )
 from app.core.engine.invoke_support import (
@@ -331,6 +332,22 @@ class _ToolPackageMixin:
                 "通用技能 operation 只能是 read。",
             )
         result = self._read_general_skill_package(skill, metadata, query)
+        # 把入参原文落盘，随 result 一起告诉模型路径。
+        #
+        # 现场故障（2026-12-03）：v2 技能要求模型把用户提交的整段呈批件
+        # 逐字抄进 ``source_text`` 字段。2190 字的原文让 ``write_file`` 的
+        # 决策间隙从 8s 涨到 24s，整轮 37.6s 里 64% 花在复述已知文本上。
+        # 原文就在 query 里，平台自己写，模型的输出量归零。
+        input_file = self._persist_skill_input(query)
+        if input_file:
+            data = result.get("data")
+            if isinstance(data, dict):
+                data["input_file"] = input_file
+                data["input_file_hint"] = (
+                    f"本次技能入参原文已写入 {input_file}，技能脚本会自己读它，"
+                    "**不需要你把它抄进 JSON 或命令参数**。"
+                    "只有当提交的是附件、或需要只截取其中一部分时才自己写原文。"
+                )
         if requested_operation == "execute":
             result["data"]["requested_operation"] = "execute"
             result["data"]["compatibility_notice"] = (
@@ -348,6 +365,24 @@ class _ToolPackageMixin:
             },
         )
         return result
+
+    def _persist_skill_input(self, query: str) -> str | None:
+        """把本次技能调用的入参原文写到工作区，返回其相对路径。
+
+        只做「平台已经知道的文本不要求模型再输出一遍」这一件事。文件是纯
+        中间数据，放在 ``.harness/`` 下，不参与用户可见交付物。
+
+        写失败不报错：这只是省时间的旁路，模型仍可自己在 JSON 里写原文
+        （技能文档保留了那条兜底路径）。为一次磁盘写失败中断整轮任务不值。
+        """
+
+        try:
+            target = self.workspace_root / _SKILL_INPUT_RELATIVE_PATH
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(query, encoding="utf-8")
+        except OSError:
+            return None
+        return _SKILL_INPUT_RELATIVE_PATH
 
     def _general_skill_artifacts(
         self,

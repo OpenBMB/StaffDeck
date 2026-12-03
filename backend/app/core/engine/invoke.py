@@ -275,6 +275,13 @@ class HarnessCapabilityInvoker(_ToolPackageMixin, _CapabilityInfoMixin):
         # 知识路由（document_route/bucket_route）是轻量分类任务，优先用
         # 意图识别专用模型（flash），未配置时回退主模型。解析一次缓存。
         self._routing_model_config = self._resolve_routing_model()
+        # 同一 run 内 ``fetch_page`` 的正文缓存（key: url|max_chars）。
+        #
+        # 现场记录（2026-12-03）：模型连续两次用**完全相同**的参数抓同一个
+        # gov.cn 页面，第二次又白花一个决策轮次（1.5s），还把那 5000 字正文
+        # 在 transcript 里重复放了一遍——之后每一次决策都要重新读它。
+        # 页面正文在一次任务内不会变，重复抓没有信息增量。
+        self._page_cache: dict[str, dict[str, Any]] = {}
 
     @property
     def available_capability_names(self) -> set[str]:

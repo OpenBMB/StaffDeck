@@ -6293,3 +6293,116 @@ def test_harness_own_error_is_retryable_not_locked_as_model_mistake() -> None:
     assert _is_non_retryable_failure(harness_error) is False
     # 进程内异常没有产生外部副作用，不应占住 logical_action_key
     assert _failure_was_not_sent(harness_error) is True
+
+
+class _CapabilityHost:
+    """最小宿主：只提供 ``_fetch_page`` / ``_persist_skill_input`` 用到的属性。"""
+
+    def __init__(self, workspace) -> None:
+        self.workspace_root = workspace
+        self._page_cache: dict[str, dict] = {}
+        self.traces: list[tuple[str, dict]] = []
+
+    def _emit_trace(self, event: str, payload: dict) -> None:
+        self.traces.append((event, payload))
+
+    def _accumulate_fetched_source(self, *, url: str, title: str, text: str):
+        """原文池由真实宿主写；这里只关心 fetch 缓存，不落盘。"""
+        return None
+
+
+def test_fetch_page_reuses_identical_call_within_one_run(monkeypatch, tmp_path) -> None:
+    """同一 run 内完全相同的抓取不再发第二次请求。
+
+    现场记录（2026-12-03）：模型连着两次用**逐字节相同**的参数抓同一个
+    gov.cn 页面，第二次出现在 1.5s 之后。多花的不是那 46ms 的网络时间，
+    而是一个模型决策轮次，外加把 5000 字正文又塞进 transcript 一遍——
+    此后每一次决策都要重读它。
+    """
+
+    from app.core.engine import invoke_introspect as module
+    from app.web_search.page import PageContent
+
+    calls: list[tuple[str, int]] = []
+
+    def fake_fetch(url: str, *, max_chars: int) -> PageContent:
+        calls.append((url, max_chars))
+        return PageContent(
+            url=url,
+            final_url=url,
+            title="单用途商业预付卡管理办法（试行）",
+            text="第一条 为加强管理……\n第七条 发卡企业应在开展业务之日起30日内办理备案。",
+            truncated=False,
+            total_chars=64,
+            content_type="text/html",
+            elapsed_ms=12,
+        )
+
+    monkeypatch.setattr(module, "fetch_page", fake_fetch)
+    host = _CapabilityHost(tmp_path)
+
+    first = module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 5000})
+    second = module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 5000})
+
+    assert first["success"] is True and second["success"] is True
+    # 只真正请求了一次
+    assert calls == [("https://a.gov.cn/x", 5000)]
+    assert second["data"]["cache_hit"] is True
+    assert "不要再抓第二遍" in second["data"]["notice"]
+    assert second["data"]["text"] == first["data"]["text"]
+    # 复用的是副本：改返回值不能污染缓存
+    second["data"]["text"] = "被调用方改掉"
+    third = module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 5000})
+    assert third["data"]["text"].startswith("第一条")
+    assert len(calls) == 1
+
+    # 换了 max_chars 就是另一次抓取，不能命中缓存
+    module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 8000})
+    assert calls == [("https://a.gov.cn/x", 5000), ("https://a.gov.cn/x", 8000)]
+
+
+def test_fetch_page_failures_are_not_cached(monkeypatch, tmp_path) -> None:
+    """抓取失败是瞬时的，缓存下来等于替模型放弃重试机会。"""
+
+    from app.core.engine import invoke_introspect as module
+    from app.web_search.page import PageFetchError
+
+    calls: list[str] = []
+
+    def flaky_fetch(url: str, *, max_chars: int):
+        calls.append(url)
+        raise PageFetchError("PAGE_HTTP_ERROR", "页面已迁移", retryable=True)
+
+    monkeypatch.setattr(module, "fetch_page", flaky_fetch)
+    host = _CapabilityHost(tmp_path)
+
+    first = module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 5000})
+    second = module._CapabilityInfoMixin._fetch_page(host, {"url": "https://a.gov.cn/x", "max_chars": 5000})
+
+    assert first["success"] is False and second["success"] is False
+    assert calls == ["https://a.gov.cn/x", "https://a.gov.cn/x"]
+
+
+def test_skill_input_is_persisted_for_the_report_script(tmp_path) -> None:
+    """平台把技能入参原文落盘，模型的 ``write_file`` 就不必再复述一遍。
+
+    现场记录（2026-12-03）：一份 2190 字的呈批件，光是让模型把原文逐字
+    抄进 JSON 的 ``source_text``，``write_file`` 的决策间隙就从 8s 涨到
+    24s，整轮 37.6s 里 64% 花在重抄平台已有的文本上。
+    """
+
+    from app.core.engine.invoke_support import _SKILL_INPUT_RELATIVE_PATH
+    from app.core.engine.invoke_tools import _ToolPackageMixin
+
+    host = _CapabilityHost(tmp_path)
+    query = "尊敬的领导：\n为迎接三周年庆，现申请上线臻享会员储值卡政策。\n以上妥否，请批示。"
+
+    relative = _ToolPackageMixin._persist_skill_input(host, query)
+
+    assert relative == _SKILL_INPUT_RELATIVE_PATH
+    written = (tmp_path / _SKILL_INPUT_RELATIVE_PATH).read_text(encoding="utf-8")
+    # 逐字落盘，不做 strip / 合并段落：报告要原样呈现给用户核对
+    assert written == query
+    # 再写一次覆盖旧内容，不会追加出两份
+    _ToolPackageMixin._persist_skill_input(host, "第二次的原文")
+    assert (tmp_path / _SKILL_INPUT_RELATIVE_PATH).read_text(encoding="utf-8") == "第二次的原文"

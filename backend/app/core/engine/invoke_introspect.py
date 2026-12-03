@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 import base64
+import copy
 import hashlib
 import json
 import mimetypes
@@ -736,6 +737,27 @@ class _CapabilityInfoMixin:
             # 这次抓取就完全白费。宁可少给正文，也不能给一段读不了的东西。
             max_chars = max(500, min(raw_max, MAX_ALLOWED_CHARS))
 
+        # 同一 run 内完全相同的抓取直接复用。
+        #
+        # 现场记录（2026-12-03）：模型连着两次用一模一样的参数抓同一个
+        # gov.cn 页面（第二次出现在 1.5s 之后，参数逐字节相同）。多花的不是
+        # 那 46ms 的网络时间，而是一个决策轮次，加上把 5000 字正文又塞进
+        # transcript 一遍——之后每次决策都要重读它。
+        cache_key = f"{url}|{max_chars}"
+        cached = self._page_cache.get(cache_key)
+        if cached is not None:
+            self._emit_trace(
+                "fetch_page_cache_hit",
+                {"url": url, "max_chars": max_chars},
+            )
+            replay = copy.deepcopy(cached)
+            replay["data"]["cache_hit"] = True
+            replay["data"]["notice"] = (
+                "同一地址与同一下限在本轮已抓过，以上是复用结果（未重新请求）。"
+                "正文与上次完全一致，不要再抓第二遍。"
+            )
+            return replay
+
         try:
             page = fetch_page(url, max_chars=max_chars)
         except PageFetchError as exc:
@@ -795,7 +817,7 @@ class _CapabilityInfoMixin:
                 "直接在 laws[].article 写条号，脚本会按条号逐字截取原文；"
                 "不要用 exec_command/read_file 去正文里 find 条号（白烧动作轮次）。"
             )
-        return {
+        result = {
             "success": True,
             "data": data,
             "citations": [
@@ -808,6 +830,10 @@ class _CapabilityInfoMixin:
                 }
             ],
         }
+        # 只缓存成功结果：失败（超时、被拦、不是文本页）往往是瞬时的，
+        # 缓存下来等于替模型放弃重试机会。
+        self._page_cache[cache_key] = copy.deepcopy(result)
+        return result
 
     def _accumulate_fetched_source(
         self,

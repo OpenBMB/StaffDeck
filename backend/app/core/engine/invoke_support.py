@@ -86,6 +86,17 @@ from app.tools.tool_schema import ToolCall
 _INLINE_JSON_TOOL_RESULT_MAX_CHARS = 2_000
 _INTERNAL_TOOL_RESULT_DIRECTORY = ".harness/tool-results"
 _GENERAL_SKILL_PACKAGE_DIRECTORY = ".harness/skill-packages"
+# 本次技能调用的入参原文（用户提交的待处理内容）。
+#
+# 为什么由平台写：报告类技能要把「用户原话」原样放进交付物，原先要求模型
+# 把它抄进 JSON 的 ``source_text`` 字段。实测一次 2190 字的呈批件，光是
+# 复述原文就让 ``write_file`` 的决策间隙从 8s 涨到 24s——输出 token 直接
+# 决定延迟。原文本来就在平台手里（``general_skill`` 的 ``query`` 参数），
+# 平台落盘、脚本直接读，模型的输出量归零。
+#
+# 放 ``.harness/`` 下：被 ``_is_user_facing_workspace_file`` 排除，不会混进
+# 用户下载列表。
+_SKILL_INPUT_RELATIVE_PATH = ".harness/skill-input.txt"
 _SANDBOX_JSON_FILE_KIND = "sandbox_json_file"
 # 知识检索结果内联后正文按预算裁剪，需要逐字核对时用这个窄接口按 id 取原文
 # （替代「让模型盲读整包 JSON」）。
