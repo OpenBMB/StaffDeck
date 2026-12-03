@@ -958,9 +958,13 @@ describe('MessageBubble 用户消息复制按钮', () => {
 
     renderUserMessage('帮我订一张去上海的票', undefined, [], onSubmit);
     const button = screen.getByRole('button', { name: '复制消息' });
-    // 绝对定位 + 气泡右侧预留 padding：按钮不会挤进正文流导致文案折行。
+    // 按钮挂在气泡右下角外侧：绝对定位，且不再占用气泡右侧 padding——
+    // 早先贴在右上角时才需要 pr 给按钮让位，那会让长文案提前折行。
     expect(button.className).toContain('absolute');
-    expect(button.closest('[class*="e5e4e0"]')?.className).toContain('pr-[38px]');
+    expect(button.className).toContain('right-');
+    expect(button.className).toContain('bottom-');
+    expect(button.className).not.toContain('top-');
+    expect(button.closest('[class*="e5e4e0"]')?.className).not.toContain('pr-[38px]');
 
     fireEvent.click(button);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('帮我订一张去上海的票'));

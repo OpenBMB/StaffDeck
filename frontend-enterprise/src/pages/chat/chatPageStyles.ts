@@ -131,13 +131,19 @@ export const CHAT_QUEUED_BUBBLE_CLASS =
 export const CHAT_QUEUED_DELETE_BTN_CLASS =
   'absolute right-[8px] top-[8px] inline-grid size-[24px] place-items-center rounded-[7px] border-0 bg-transparent p-0 text-[#9a9a9f] transition-colors hover:bg-[#eeece9] hover:text-[#18181a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(24,24,26,0.12)]';
 /**
- * 用户气泡右上角复制钮：和排队删除钮同一套绝对定位语汇，只在 hover / 键盘
- * 聚焦时显形，避免常驻小图标和正文抢注意力。触屏设备没有 hover，常驻显示。
+ * 用户气泡右下角的复制钮。
+ *
+ * 位置从右上角改到右下角：长消息读到末尾时鼠标停在下方，按钮若在顶边，
+ * 消息一过一屏就得先往回滚才点得到——「复制」被放大成一次滚动。
+ *
+ * 用 `bottom:-13px` 让按钮**骑在气泡底边上**：22px 的按钮有 9px 压住气泡
+ * 底部的 padding 区、13px 探到下方行间距里。这样既不会遮住最后一行文字
+ * （padding 正好 9px），又不会像纯外挂那样飘着——同一人连发两条时，
+ * 悬浮在中间空档的按钮会被误认成下一条消息的操作。
+ * 白色圆片 + 0.5px 发丝线是为了让它压在浅灰气泡上时边界仍然干净。
  */
 export const CHAT_USER_COPY_BTN_CLASS =
-  'absolute right-[7px] top-[6px] inline-grid size-[22px] place-items-center rounded-[7px] border-0 bg-transparent p-0 text-[#9a9a9f] opacity-0 transition-opacity hover:bg-[#dcdbd7] hover:text-[#18181a] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(24,24,26,0.12)] group-hover:opacity-100 [@media(hover:none)]:opacity-100';
-/** 给绝对定位的复制钮让出位置：正文仍独占一行流，不会被按钮挤到折行。 */
-export const CHAT_USER_COPY_BUBBLE_CLASS = 'pr-[38px]';
+  'absolute right-[3px] bottom-[-13px] inline-grid size-[22px] place-items-center rounded-full border-[0.5px] border-[rgba(24,24,26,0.10)] bg-white p-0 text-[#8f8f93] opacity-0 shadow-[0_1px_3px_rgba(17,17,17,0.10)] transition-[opacity,color,border-color] hover:border-[rgba(24,24,26,0.20)] hover:text-[#18181a] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(24,24,26,0.12)] group-hover:opacity-100 [@media(hover:none)]:opacity-100';
 /** 流式输出的光标：2px 竖条缀在最后一个字后面，跟 tuffui 的 streaming caret 同款。 */
 export const CHAT_STREAM_CURSOR_CLASS =
   'ml-[2px] inline-block h-[1.05em] w-[2px] translate-y-[2px] rounded-full bg-[#0f766e] animate-pulse motion-reduce:animate-none';

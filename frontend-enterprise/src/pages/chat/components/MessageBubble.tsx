@@ -61,7 +61,6 @@ import {
   CHAT_QUEUED_DELETE_BTN_CLASS,
   CHAT_QUEUED_MESSAGE_ITEM_CLASS,
   CHAT_USER_COPY_BTN_CLASS,
-  CHAT_USER_COPY_BUBBLE_CLASS,
   CHAT_STREAM_CURSOR_CLASS,
   CHAT_SUGGESTED_ACTIONS_CLASS,
   CHAT_SUGGESTED_ACTION_BTN_CLASS,
@@ -852,7 +851,6 @@ export default function MessageBubble({
             className={cn(
               chatBubbleClass(item.role, item.isError, statusOnly || Boolean(item.isError)),
               queuedMessage && CHAT_QUEUED_BUBBLE_CLASS,
-              hasCopyableUserText && CHAT_USER_COPY_BUBBLE_CLASS,
             )}
           >
           {queuedMessage && (
@@ -866,8 +864,9 @@ export default function MessageBubble({
               <StaffdeckIcon name="trash" size={14} />
             </button>
           )}
-          {/* 绝对定位在右上角，不进正文流：右侧 padding 由
-              CHAT_USER_COPY_BUBBLE_CLASS 预留，长文案仍按原来的宽度折行。
+          {/* 绝对定位在气泡右下角外侧，不进正文流、也不占气泡尺寸：
+              纵向落在气泡底部 9px padding 与下方 22px 行间距之间，不遮最后一行，
+              短消息的气泡形状也不受影响。
               type="button" + preventDefault 保证不会触发表单提交或消息重发。 */}
           {hasCopyableUserText && (
             <button
