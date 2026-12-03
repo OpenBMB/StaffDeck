@@ -872,7 +872,7 @@ function Shell({
               />
               <Route
                 path={EnterpriseRoute.Workbuddy}
-                element={<WorkbuddyPage currentUser={auth.user} />}
+                element={<WorkbuddyPage />}
               />
               <Route
                 path="/enterprise/api-key-approvals"

@@ -448,7 +448,7 @@ export default function AppHeader({
                   className="h-[36px] cursor-pointer gap-2 rounded-[10px] px-[12px] text-[14px] text-[#3d3d3f]"
                 >
                   <Globe className="size-[16px]" />
-                  WorkBuddy 账号
+                  积分助手
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem

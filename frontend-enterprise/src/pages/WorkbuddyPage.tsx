@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 
 import { ApiError, api } from '../api/client';
-import type { EnterpriseAuthUser } from '../auth';
 import { notify } from '@/components/ui/app-toast';
 import { Button } from '@/components/ui/button';
 
@@ -20,15 +19,11 @@ interface PollResponse {
   nickname: string;
 }
 
-type Props = {
-  currentUser: EnterpriseAuthUser | null;
-};
-
 /** 轮询间隔：面板换 token 是一次上游往返，比这更密只会把请求叠在它上面。 */
 const POLL_INTERVAL_MS = 5000;
 
 /**
- * WorkBuddy 账号授权页。
+ * 积分助手（WorkBuddy 账号授权）。
  *
  * 用户登录不了 workbuddy2api-panel，所以这里只代理一件事：
  * 点「添加账号」→ 后端向面板申请一次性授权地址 → 用户在自己浏览器里登录同意 →
@@ -36,51 +31,43 @@ const POLL_INTERVAL_MS = 5000;
  *
  * 本页不展示账号列表也不保存任何记录：授权完成，账号就归面板了。
  */
-export default function WorkbuddyPage({ currentUser }: Props) {
+export default function WorkbuddyPage() {
   const [addOpen, setAddOpen] = useState(false);
 
   return (
     <div className="mx-auto w-full max-w-[1040px] px-[32px] py-[28px]">
       <header className="mb-[24px]">
-        <h1 className="text-[26px] font-semibold tracking-tight text-[#1a1a1a]">WorkBuddy 账号</h1>
+        <h1 className="text-[26px] font-semibold tracking-tight text-[#1a1a1a]">积分助手</h1>
         <p className="mt-[6px] text-[14px] text-[#6b6b6f]">
-          在这里把 WorkBuddy 账号授权给平台，授权由你本人在浏览器里完成，平台不会接触你的密码。
-          {currentUser && (
-            <span className="text-[#8a8a8f]">
-              （当前登录：{currentUser.display_name || currentUser.username}）
-            </span>
-          )}
+          把 WorkBuddy 账号授权给平台，之后这些事都自动帮你做。
         </p>
       </header>
 
       <section className="rounded-[20px] border border-[#e8e6e1] bg-white p-[24px] shadow-[0_1px_2px_rgba(26,26,26,0.04)]">
         <div className="flex items-start justify-between gap-[16px]">
-          <div>
-            <h2 className="text-[16px] font-medium text-[#1a1a1a]">授权账号</h2>
-            <p className="mt-[4px] text-[13px] leading-[1.6] text-[#6b6b6f]">
-              授权完成后账号会直接进入平台的 WorkBuddy 账号池，无需在这里再做别的操作。
-            </p>
-          </div>
+          <h2 className="text-[16px] font-medium text-[#1a1a1a]">授权后自动帮你做</h2>
           <Button onClick={() => setAddOpen(true)} className="shrink-0">
             添加账号
           </Button>
         </div>
 
-        <div className="mt-[20px] grid gap-[10px] sm:grid-cols-3">
-          {[
-            ['1. 发起', '点「添加账号」，平台向 WorkBuddy 申请一个一次性授权地址'],
-            ['2. 你本人授权', '在打开的页面里登录并同意，平台拿不到你的密码'],
-            ['3. 自动完成', '本页每 5 秒确认一次，成功后账号就进入账号池'],
-          ].map(([title, desc]) => (
+        <div className="mt-[16px] flex flex-col gap-[10px]">
+          {['自动签到', '自动完成旅行任务巡检'].map((item, index) => (
             <div
-              key={title}
-              className="rounded-[12px] border border-[#eeece7] bg-[#fcfcfb] px-[14px] py-[12px]"
+              key={item}
+              className="flex items-center gap-[10px] rounded-[12px] border border-[#eeece7] bg-[#fcfcfb] px-[16px] py-[13px]"
             >
-              <div className="text-[13px] font-medium text-[#1a1a1a]">{title}</div>
-              <div className="mt-[4px] text-[12px] leading-[1.5] text-[#6b6b6f]">{desc}</div>
+              <span className="inline-flex size-[20px] shrink-0 items-center justify-center rounded-full bg-[#eef2ff] text-[12px] font-medium text-[#1a71ff]">
+                {index + 1}
+              </span>
+              <span className="text-[14px] text-[#1a1a1a]">{item}</span>
             </div>
           ))}
         </div>
+
+        <p className="mt-[14px] text-[12px] leading-[1.6] text-[#8a8a8f]">
+          授权由你本人在浏览器里完成，平台不会接触你的密码；授权一次后无需再到这里操作。
+        </p>
       </section>
 
       <AddAccountDialog open={addOpen} onClose={() => setAddOpen(false)} />

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// 页面级验证「WorkBuddy 账号」页：
+// 页面级验证「积分助手」页：
 //   1) 页面只做授权代理，不拉任何账号列表；
 //   2) 添加账号会发起授权并把一次性地址摆给用户；
 //   3) 轮询拿到 done 后提示完成；
@@ -8,16 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
-import type { EnterpriseAuthUser } from '@/auth';
-
 import WorkbuddyPage from './WorkbuddyPage';
-
-const currentUser: EnterpriseAuthUser = {
-  id: 'user-1',
-  username: 'alice',
-  tenant_id: 'tenant_demo',
-  role: 'member',
-};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -45,12 +36,17 @@ afterEach(() => {
 });
 
 describe('WorkbuddyPage', () => {
-  it('只做授权代理，不请求账号列表', async () => {
+  it('只做授权代理：展示能力清单，不请求账号列表', async () => {
     const fetchMock = stubFetch(() => jsonResponse({}));
 
-    render(<WorkbuddyPage currentUser={currentUser} />);
+    render(<WorkbuddyPage />);
 
-    expect(await screen.findByRole('button', { name: '添加账号' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '积分助手' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '添加账号' })).toBeTruthy();
+    expect(screen.getByText('自动签到')).toBeTruthy();
+    expect(screen.getByText('自动完成旅行任务巡检')).toBeTruthy();
+    // 页面不再显示「当前登录：xxx」
+    expect(screen.queryByText(/当前登录/)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -70,7 +66,7 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage currentUser={currentUser} />);
+    render(<WorkbuddyPage />);
     fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
 
     // 授权地址是给用户复制/手动打开的兜底，必须原样出现在弹窗里
@@ -95,7 +91,7 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage currentUser={currentUser} />);
+    render(<WorkbuddyPage />);
     fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
 
     expect(await screen.findByText(/授权完成：Alice 的号/)).toBeTruthy();
@@ -116,7 +112,7 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage currentUser={currentUser} />);
+    render(<WorkbuddyPage />);
     fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
 
     expect(await screen.findByText(/授权链接已过期/)).toBeTruthy();
