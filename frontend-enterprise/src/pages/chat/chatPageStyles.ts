@@ -546,8 +546,13 @@ export const CHAT_COMPOSER_ATTACHMENT_PROGRESS_CLASS =
   'pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-[2px] bg-[#0f766e] transition-[width] duration-200';
 export const CHAT_COMPOSER_ATTACHMENT_REMOVE_CLASS =
   // 不移出 tab 序：`hidden` 会让键盘用户永远够不着它，改成透明 +
-// hover / 键盘进入时显形。
-  'absolute -right-[6px] -top-[6px] z-[3] grid size-[15px] place-items-center rounded-full border-0 bg-white p-0 text-[#6d6d72] opacity-0 shadow-[0_0_0_0.5px_rgba(24,24,26,0.20)] transition-opacity group-hover/attach:opacity-100 group-focus-within/attach:opacity-100 hover:text-[#d11a1a] focus-visible:opacity-100';
+  // hover / 键盘进入时显形。
+  //
+  // `pointer-events-auto` 不能少：托盘容器是 `pointer-events-none`（它盖在
+  // textarea 上方，不能让浮层吃掉正文点击），而 `pointer-events` 在 HTML 里
+  // 是**可继承**属性 —— 不写这一句，✕ 就继承了 none：看得见、点不到，鼠标
+  // 一离开瓷砖还会因为 wrap 丢掉 hover 而淡回去。瓷砖显式写了 auto，✕ 漏了。
+  'pointer-events-auto absolute -right-[6px] -top-[6px] z-[3] grid size-[15px] place-items-center rounded-full border-0 bg-white p-0 text-[#6d6d72] opacity-0 shadow-[0_0_0_0.5px_rgba(24,24,26,0.20)] transition-opacity group-hover/attach:opacity-100 group-focus-within/attach:opacity-100 hover:text-[#d11a1a] focus-visible:opacity-100';
 /** hover 展开的文件名：26px 瓷砖光看图/图标分不清是哪一个文件。 */
 export const CHAT_COMPOSER_ATTACHMENT_LABEL_CLASS =
   'pointer-events-none absolute right-0 top-[calc(100%+6px)] z-[3] hidden max-w-[280px] truncate rounded-[7px] bg-[#18181a] px-[7px] py-[3px] text-[11px] leading-[1.35] text-white group-hover/attach:block';

@@ -305,4 +305,26 @@ describe('Composer attachment tray', () => {
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
     expect(textarea.style.paddingRight).toBe('144px');
   });
+
+  it('✕ 能把附件摘掉，且不会被托盘的 pointer-events:none 挡住', () => {
+    const chat = buildChat();
+    // 加号菜单开着时 Radix 会给页面其余节点打 aria-hidden，role 查询全部失效。
+    chat.composerPlusOpen = false;
+    chat.composerAttachments = [attachment(1)] as never;
+    render(
+      <I18nProvider>
+        <Composer chat={chat} />
+      </I18nProvider>,
+    );
+
+    const button = screen.getByRole('button', { name: '移除附件 门店巡检-1.pdf' });
+
+    // 现场故障（2026-12-03）：粘贴的图片看得见 ✕、点下去毫无反应。
+    // 根因是托盘容器 `pointer-events-none`，而 `pointer-events` 在 HTML 里可继承，
+    // ✕ 没显式写 auto 就继承了 none —— jsdom 不做命中测试，只能靠类名断言。
+    expect(button.className).toContain('pointer-events-auto');
+
+    fireEvent.click(button);
+    expect(chat.removeComposerAttachment).toHaveBeenCalledWith('key-1');
+  });
 });
