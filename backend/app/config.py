@@ -138,6 +138,8 @@ class Settings(BaseSettings):
 
     # ---- Redis（可选底座：缓存 / 分布式锁）----
     # redis_host 留空 = 完全禁用，所有涉及点回退现状行为（无缓存 / PG advisory 锁）。
+    # 例外：WorkBuddy 账号绑定（app/workbuddy/store.py）依赖 Redis 记录「谁绑了哪个号」，
+    # 未配置时该功能返回 503，不会静默放行（否则会重复往面板账号池里加号）。
     redis_host: str = ""
     redis_port: int = 6379
     redis_db: int = 0

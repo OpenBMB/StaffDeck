@@ -1,21 +1,24 @@
 """workbuddy2api-panel 授权接口客户端（无 FastAPI 依赖）。
 
 面板这几条接口是**免鉴权**的内网入口，契约见 workbuddy2api-panel
-``internal/panel/login.go``：
+``internal/panel/login.go`` 与 ``internal_accounts.go``：
 
 - ``POST /internal/v1/oauth/start``  body ``{"user_id": "...", "realm": "cn"}``
   → ``{ok, state, url, realm, expires_in}``
 - ``GET  /internal/v1/oauth/poll?state=...``
   → ``{done: false, message}`` / ``{done: true, uid, nickname, realm, ...}``
+- ``GET  /internal/v1/accounts/{uid}`` → ``{ok, exists, nickname, realm, credits...}``
+- ``DELETE /internal/v1/accounts/{uid}`` → ``{ok, removed}``（幂等）
 
 凭证不进 AIStaff：panel 拿 token 后自己落盘到 ``auths/`` 并热加载进账号池。
-这里只做转发；``user_id`` 带过去是为了让 panel 在完成回调里原样回显，
-用于确认「这个 state 是不是当前用户发起的」（不存储、不建映射）。
+``user_id`` 带过去是为了让 panel 在完成回调里原样回显，用于确认「这个 state
+是不是当前用户发起的」；归属关系由本服务的 ``store`` 记录。
 """
 
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -123,3 +126,26 @@ def poll_login(state: str) -> dict[str, Any]:
         "/internal/v1/oauth/poll",
         params={"state": state},
     )
+
+
+def account_exists(uid: str) -> bool:
+    """面板的账号池里是否还有这个号。
+
+    面板对「查不到」返回 200 + ``exists=false``（不是 404），所以这里不会把
+    「号没了」误判成 state 过期。
+    """
+
+    body = _request("GET", f"/internal/v1/accounts/{quote(uid, safe='')}")
+    return bool(body.get("exists"))
+
+
+def remove_account(uid: str) -> bool:
+    """让面板删掉这个号（出池 + 删 auth 文件）。
+
+    幂等：号本来就不在池里时面板返回 ``removed=false``，不抛异常。
+    返回值只表示「这次确实删掉了」，调用方不该据此决定绑定记录是否删除——
+    解绑的语义是「用户不想再绑」，账号在不在池里都要把绑定解掉。
+    """
+
+    body = _request("DELETE", f"/internal/v1/accounts/{quote(uid, safe='')}")
+    return bool(body.get("removed"))
