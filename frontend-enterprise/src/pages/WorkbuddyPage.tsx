@@ -65,9 +65,10 @@ export default function WorkbuddyPage() {
           ))}
         </div>
 
-        <p className="mt-[14px] text-[12px] leading-[1.6] text-[#8a8a8f]">
-          授权由你本人在浏览器里完成，平台不会接触你的密码；授权一次后无需再到这里操作。
-        </p>
+        <div className="mt-[14px] flex flex-col gap-[4px] text-[12px] leading-[1.6] text-[#8a8a8f]">
+          <p>仅需授权一次，无需再重复操作。</p>
+          <p>授权过程使用官方接口，无安全风险。</p>
+        </div>
       </section>
 
       <AddAccountDialog open={addOpen} onClose={() => setAddOpen(false)} />

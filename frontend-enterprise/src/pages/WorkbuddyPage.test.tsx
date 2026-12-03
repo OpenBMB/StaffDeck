@@ -45,6 +45,8 @@ describe('WorkbuddyPage', () => {
     expect(screen.getByRole('button', { name: '添加账号' })).toBeTruthy();
     expect(screen.getByText('自动签到')).toBeTruthy();
     expect(screen.getByText('自动完成旅行任务巡检')).toBeTruthy();
+    expect(screen.getByText('仅需授权一次，无需再重复操作。')).toBeTruthy();
+    expect(screen.getByText('授权过程使用官方接口，无安全风险。')).toBeTruthy();
     // 页面不再显示「当前登录：xxx」
     expect(screen.queryByText(/当前登录/)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
