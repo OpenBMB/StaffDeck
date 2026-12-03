@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 
-// 页面级验证「积分助手」页：
-//   1) 页面只做授权代理，不拉任何账号列表；
-//   2) 添加账号会发起授权并把一次性地址摆给用户；
-//   3) 轮询拿到 done 后提示完成；
-//   4) state 过期（404）给「重新获取」。
-import { afterEach, describe, expect, it, vi } from 'vitest';
+// 「积分助手」弹窗：能力说明、发起授权、展示一次性地址、轮询完成、过期可重来。
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
-import WorkbuddyPage from './WorkbuddyPage';
+import { notify } from '@/components/ui/app-toast';
+import { I18nProvider } from '@/i18n';
+
+import WorkbuddyAuthDialog from './WorkbuddyAuthDialog';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -29,30 +28,48 @@ function stubFetch(handler: Handler) {
   return fetchMock;
 }
 
+function renderDialog(open = true) {
+  const onClose = vi.fn();
+  render(
+    <I18nProvider>
+      <WorkbuddyAuthDialog open={open} onClose={onClose} />
+    </I18nProvider>,
+  );
+  return { onClose };
+}
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false;
+  Element.prototype.releasePointerCapture = () => {};
+  Element.prototype.scrollIntoView = () => {};
+});
+
+beforeEach(() => {
+  vi.spyOn(notify, 'success').mockImplementation(() => 'toast' as never);
+  vi.spyOn(notify, 'error').mockImplementation(() => 'toast' as never);
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe('WorkbuddyPage', () => {
-  it('只做授权代理：展示能力清单，不请求账号列表', async () => {
+describe('WorkbuddyAuthDialog', () => {
+  it('打开即展示能力清单，未点授权前不打接口', () => {
     const fetchMock = stubFetch(() => jsonResponse({}));
 
-    render(<WorkbuddyPage />);
+    renderDialog();
 
-    expect(await screen.findByRole('heading', { name: '积分助手' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '添加账号' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '积分助手' })).toBeTruthy();
     expect(screen.getByText('自动签到')).toBeTruthy();
     expect(screen.getByText('自动完成旅行任务巡检')).toBeTruthy();
-    expect(screen.getByText('仅需授权一次，无需再重复操作。')).toBeTruthy();
-    expect(screen.getByText('授权过程使用官方接口，无安全风险。')).toBeTruthy();
-    // 页面不再显示「当前登录：xxx」
-    expect(screen.queryByText(/当前登录/)).toBeNull();
+    expect(screen.getByText(/仅需授权一次，无需再重复操作/)).toBeTruthy();
+    expect(screen.getByText(/授权过程使用官方接口，无安全风险/)).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('添加账号：发起授权并把地址展示给用户', async () => {
+  it('点授权：发起请求并把地址展示给用户', async () => {
     stubFetch((url) => {
       if (url.includes('/oauth/start')) {
         return jsonResponse({
@@ -68,8 +85,8 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: '授权 WorkBuddy 账号' }));
 
     // 授权地址是给用户复制/手动打开的兜底，必须原样出现在弹窗里
     expect(await screen.findByText('https://auth.example.com/device?code=abc')).toBeTruthy();
@@ -93,8 +110,8 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: '授权 WorkBuddy 账号' }));
 
     expect(await screen.findByText(/授权完成：Alice 的号/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '完成' })).toBeTruthy();
@@ -114,8 +131,8 @@ describe('WorkbuddyPage', () => {
       return jsonResponse({});
     });
 
-    render(<WorkbuddyPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '添加账号' }));
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: '授权 WorkBuddy 账号' }));
 
     expect(await screen.findByText(/授权链接已过期/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新获取' })).toBeTruthy();

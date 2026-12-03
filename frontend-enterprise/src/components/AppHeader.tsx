@@ -27,6 +27,7 @@ import {
 import { fetchUnreadNotificationCount } from '../lib/unreadNotifications';
 import LanguageSwitcher from './LanguageSwitcher';
 import AccountApiKeyDialog from './AccountApiKeyDialog';
+import WorkbuddyAuthDialog from './WorkbuddyAuthDialog';
 import EditDepartmentDialog from './EditDepartmentDialog';
 import UserNotificationsDialog, { NOTIFICATIONS_CHANGED_EVENT } from './UserNotificationsDialog';
 
@@ -91,6 +92,7 @@ export default function AppHeader({
   const avatarBlobUrlRef = useRef('');
   const [avatarSaving, setAvatarSaving] = useState(false);
   const [apiKeyOpen, setApiKeyOpen] = useState(false);
+  const [workbuddyOpen, setWorkbuddyOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [editDepartmentOpen, setEditDepartmentOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -444,7 +446,7 @@ export default function AppHeader({
               )}
               {user && (
                 <DropdownMenuItem
-                  onSelect={() => navigate(EnterpriseRoute.Workbuddy)}
+                  onSelect={() => setWorkbuddyOpen(true)}
                   className="h-[36px] cursor-pointer gap-2 rounded-[10px] px-[12px] text-[14px] text-[#3d3d3f]"
                 >
                   <Globe className="size-[16px]" />
@@ -476,6 +478,7 @@ export default function AppHeader({
         open={apiKeyOpen}
         onClose={() => setApiKeyOpen(false)}
       />
+      <WorkbuddyAuthDialog open={workbuddyOpen} onClose={() => setWorkbuddyOpen(false)} />
       <EditDepartmentDialog
         open={editDepartmentOpen}
         currentDepartment={user?.department || ''}

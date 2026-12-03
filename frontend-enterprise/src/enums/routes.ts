@@ -25,5 +25,4 @@ export enum EnterpriseRoute {
   AiReviewer = '/enterprise/ai-reviewer',
   BrowserExtension = '/enterprise/browser-extension',
   Wechat = '/enterprise/wechat',
-  Workbuddy = '/enterprise/workbuddy',
 }
