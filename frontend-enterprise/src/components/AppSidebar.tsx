@@ -103,9 +103,6 @@ const WORKSPACE_NAV: NavItem[] = [
   { route: EnterpriseRoute.Squads, label: '我的小队', Icon: IconSquads },
   // 微信接入（2026-11-19）：数字员工的对外连接，与「我的小队」同属工作区一级入口
   { route: EnterpriseRoute.Wechat, label: '微信接入', Icon: IconChatBubble },
-  // WorkBuddy 账号（2026-12-03）：个人把自己的 WorkBuddy 号授权给平台使用，
-  // 与「微信接入」同属「一个人接一个外部账号」的事，放同一组
-  { route: EnterpriseRoute.Workbuddy, label: 'WorkBuddy 账号', Icon: IconGlobe },
 ];
 
 const PLATFORM_NAV: NavItem[] = [

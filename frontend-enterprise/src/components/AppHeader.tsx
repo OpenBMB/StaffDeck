@@ -9,7 +9,7 @@ import {
 import { Button as UIButton } from '@/components/ui/button';
 import { notify } from '@/components/ui/app-toast';
 import { cn } from '@/lib/utils';
-import { Bell, KeyRound, Puzzle } from 'lucide-react';
+import { Bell, Globe, KeyRound, Puzzle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 import { EnterpriseRoute } from '../enums/routes';
@@ -440,6 +440,15 @@ export default function AppHeader({
                 >
                   <Puzzle className="size-[16px]" />
                   浏览器插件
+                </DropdownMenuItem>
+              )}
+              {user && (
+                <DropdownMenuItem
+                  onSelect={() => navigate(EnterpriseRoute.Workbuddy)}
+                  className="h-[36px] cursor-pointer gap-2 rounded-[10px] px-[12px] text-[14px] text-[#3d3d3f]"
+                >
+                  <Globe className="size-[16px]" />
+                  WorkBuddy 账号
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
