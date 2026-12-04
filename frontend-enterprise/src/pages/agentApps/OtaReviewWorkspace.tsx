@@ -239,8 +239,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   const [maxBatch, setMaxBatch] = useState(OTA_REVIEW_MAX_BATCH);
   const [maxChars, setMaxChars] = useState(OTA_REVIEW_MAX_CHARS);
   const [catalogVersion, setCatalogVersion] = useState('');
-  /** 实际用的模型名（只读展示，页面不提供选择）。 */
-  const [modelLabel, setModelLabel] = useState('');
   /** 单条最多标签数（业务硬上限 6，服务端配置只能收紧）。 */
   const [maxTags, setMaxTags] = useState(OTA_REVIEW_MAX_TAGS);
   /** 标签库状态：`ready` 才允许分析；`unavailable` = 后端 409 `CATALOG_NOT_READY`。 */
@@ -295,9 +293,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
         if (Number.isFinite(access.max_chars) && access.max_chars > 0) setMaxChars(access.max_chars);
         if (Number.isFinite(access.max_labels) && access.max_labels! > 0) setMaxTags(access.max_labels!);
         if (access.catalog_version) setCatalogVersion(access.catalog_version);
-        // 模型只展示：`model` 是实际模型名，`model_id` 是配置维度 id，优先展示前者
-        const label = access.model || access.model_id || '';
-        if (label) setModelLabel(label);
       })
       .catch(() => {
         // 接入信息拉不到就用常量兜底（与 200 / 1500 一致），不影响使用
@@ -557,8 +552,7 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
             <div className="flex shrink-0 flex-col gap-[8px] border-t-[0.5px] border-[#eef0f5] pt-[12px]">
               <span className={HINT_CLASS}>
                 单条上限 {maxChars} 字、单批上限 {maxBatch} 条；极性只看原文褒贬事实，标签最多{' '}
-                {maxTags} 个。模型由平台按功能统一配置，不需要自己配模型
-                {modelLabel ? ` (${modelLabel})` : ''}。
+                {maxTags} 个。
               </span>
               <div className="grid grid-cols-[86px_minmax(0,1fr)] gap-[8px]">
                 <UIButton

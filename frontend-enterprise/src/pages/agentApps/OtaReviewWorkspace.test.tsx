@@ -171,9 +171,9 @@ describe('OtaReviewWorkspace 外壳与空态', () => {
     expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
     expect(screen.getByText('← 返回 Agent 广场')).toBeTruthy();
     expect(screen.getByRole('button', { name: /API 接入/ })).toBeTruthy();
-    // 模型由服务端按功能统一配置：页面上不该出现模型下拉
+    // 模型由服务端按功能统一配置：页面上不该出现模型下拉，也不展示模型说明
     expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
-    expect(await screen.findByText(/不需要自己配模型/)).toBeTruthy();
+    expect(screen.queryByText(/模型由平台按功能统一配置/)).toBeNull();
   });
 
   it('空态：未输入时按钮禁用，右栏给出引导文案', async () => {
