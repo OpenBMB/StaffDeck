@@ -69,6 +69,19 @@
       "status": "active"
     },
     {
+      "id": "ota-review",
+      "name": "OTA 渠道评价分析",
+      "summary": "粘贴携程 / 美团 / 大众点评 / 抖音的评价，一次拿到每条的极性（正向/负向/中性）与维度标签，可批量、可导出、可接 API。",
+      "description": "面向渠道评价归类的打标 Agent。左侧粘贴评价（按空行切分多条），右侧逐条给出整条极性结论与标签（维度 - 分类 - 明细，最多 6 个），支持复制 JSON / CSV 与下载 CSV，也能通过开放 API 批量接入内部系统。极性只看原文褒贬事实：只要含任何吐槽即为负向（混合评价也算），标签库没覆盖的方面（停车、订座）照常判极性、标签留空。模型由平台按功能统一配置，不需要自己配模型。",
+      "author": "平台产品组",
+      "updated_at": "2026-12-05",
+      "category": "数据分析",
+      "tags": ["评价打标", "批量", "正负向", "开放API"],
+      "entry": "ota-review",
+      "capability": "ota-review",
+      "status": "active"
+    },
+    {
       "id": "code-reviewer",
       "name": "AI CodeReviewer",
       "summary": "把仓库的 PR / MR 交给异步评审队列，完成后查看逐行评审意见，可一键回写平台评论区。",

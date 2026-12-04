@@ -381,6 +381,91 @@ describe('AgentAppPage', () => {
     expect(await screen.findByText('← 返回 Agent 广场')).toBeTruthy();
   });
 
+  describe('OTA 渠道评价分析', () => {
+    function jsonCapable(body: unknown): Response {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => body,
+        text: async () => JSON.stringify(body ?? {}),
+      } as unknown as Response;
+    }
+
+    it('走 ota-review 能力分发：深链直接渲染工作台，外壳与其他 Agent 统一', async () => {
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('ota-review:catalog')) {
+          // 后端下发的是原始三级树（`dimensions[].categories[].details[]`）
+          return jsonCapable({
+            catalog_version: '1203',
+            content_sha1: 'sha1',
+            stats: { dimensions: 1, categories: 1, details: 1 },
+            dimensions: [
+              {
+                dimension_code: 'D1',
+                dimension: '菜品与口味',
+                categories: [
+                  {
+                    category_code: 'D1-C1',
+                    category: '食材新鲜度',
+                    details: [
+                      {
+                        detail_code: 'T001',
+                        detail: '食材新鲜',
+                        polarity: '正向',
+                        keywords: ['新鲜'],
+                        examples: ['菜品很新鲜'],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        if (url.includes('ota-review:api-access')) {
+          return jsonCapable({
+            feature_key: 'ota-review',
+            required_scope: 'ota-review:run',
+            endpoint_path: '/api/v1/ota-review',
+            docs_path: '/api/v1/docs',
+            public_base_url: '',
+            catalog_version: '1203',
+            content_sha1: 'sha1',
+            max_batch: 200,
+            max_chars: 1500,
+            max_labels: 6,
+            model_id: 'qwen-plus-ota',
+            model: 'qwen-plus',
+            warnings: [],
+          });
+        }
+        return jsonResponse({});
+      }));
+      renderPage('ota-review');
+
+      expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
+      expect(await screen.findByText('← 返回 Agent 广场')).toBeTruthy();
+      // 不选模型：模型由平台按功能统一配置
+      expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
+      expect((screen.getByRole('button', { name: /开始分析/ }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('普通成员也能打开（条目不是 admin_only），不会被弹回广场', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => jsonCapable({
+        catalog_version: '1203',
+        content_sha1: 'sha1',
+        stats: { dimensions: 7, categories: 24, details: 54 },
+        tags: [],
+      })));
+      renderPage('ota-review');
+
+      expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
+      expect(screen.queryByText('Agent 广场列表')).toBeNull();
+    });
+  });
+
   it('AI CodeReviewer 是 adminOnly：普通成员深链直进会被弹回广场', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse([])));
     renderPage('code-reviewer');

@@ -10,6 +10,7 @@ import DecisionAssistantPage from '@/pages/decision/DecisionAssistantPage';
 import DocReviewWorkspace from './DocReviewWorkspace';
 import OaAssistantPage from './OaAssistantPage';
 import OcrWorkspace from './OcrWorkspace';
+import OtaReviewWorkspace from './OtaReviewWorkspace';
 import SlidesMakerWorkspace from './SlidesMakerWorkspace';
 
 /** adminOnly Agent 的深链回退地址（与返回按钮一致）。 */
@@ -60,6 +61,11 @@ export default function AgentAppPage({ currentUser, onLogout }: AgentAppPageProp
   // OA 浏览器代填：书签把面板注入用户当前的 OA 页面，服务端不开浏览器，用户零安装。
   if (entry && entry.capability === 'oa-assistant') {
     return <OaAssistantPage currentUser={currentUser} onLogout={onLogout} />;
+  }
+
+  // OTA 渠道评价分析：粘贴评价 → 逐条极性 + 标签。模型由平台按功能统一配置，页面不选模型。
+  if (entry && entry.capability === 'ota-review') {
+    return <OtaReviewWorkspace entry={entry} currentUser={currentUser} onLogout={onLogout} />;
   }
 
   // AI CodeReviewer：原独立页面整体搬进 Agent 广场，外壳同样统一；仅管理员可见（上面已挡）。

@@ -21,13 +21,22 @@ export class ApiError extends Error {
   body: string;
   code?: string;
 
-  constructor(status: number, body: string, statusText: string) {
+  /**
+   * @param headerCode 响应头 `X-Error-Code` 里的机器可读错误码。
+   *
+   * 有些后端接口（如 `ota-review:*`）响应体沿用 `{detail}` 保持与既有接口一致，
+   * 只把稳定 code 放进这个头里。body 里没有 code 时用它兜底，调用方才能按 code
+   * 分支而不是去 match 中文文案（文案会改，code 是契约）。
+   * 与 body 里的 code 一样要过 `STABLE_ERROR_CODE_PATTERN`：头是不可信输入，
+   * 不合规就当没有，而不是把脏值塞进 `code` 让调用方去猜。
+   */
+  constructor(status: number, body: string, statusText: string, headerCode?: string) {
     const parsed = parseErrorPayload(body);
     super(parsed.message || statusText || `HTTP ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.body = body;
-    this.code = parsed.code;
+    this.code = parsed.code ?? stableErrorCode(headerCode);
   }
 }
 
@@ -46,10 +55,25 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   });
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    // 稳定错误码优先取响应头：`ota-review:*` 等接口的 body 只有 `{detail}`
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   const text = await response.text();
   return (text ? JSON.parse(text) : {}) as T;
+}
+
+/**
+ * 读取 `X-Error-Code` 响应头。
+ *
+ * 单独抽出来是为了容错：测试桩、某些跨域/代理环境可能拿不到 headers，
+ * 读错误码失败绝不该让「请求失败」这件事本身再抛一次错。
+ */
+function readErrorCodeHeader(response: Response): string | undefined {
+  try {
+    return response.headers?.get?.('X-Error-Code') || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function keepalivePost<T>(path: string, body?: unknown): Promise<T> {
