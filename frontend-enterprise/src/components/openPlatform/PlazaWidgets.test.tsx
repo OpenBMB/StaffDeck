@@ -8,7 +8,7 @@ import { NewsPanel, QuickAccessTiles } from './PlazaWidgets';
 
 //: 默认磁贴 = 清单里前 6 个在线 Agent 应用（`defaultChips()` 有 6 格上限）；
 //: 数量随清单变化，不能写死（新增 Agent 时这里自动跟着走，不用改断言）。
-const DEFAULT_TILE_COUNT = Math.min(6, listAgentCatalog(true).length);
+const DEFAULT_TILE_COUNT = Math.min(6, listAgentCatalog().length);
 
 // 组件内通过 api client 拉新闻与数字员工候选——测试里 mock 掉，不真发请求。
 const apiGet = vi.fn();

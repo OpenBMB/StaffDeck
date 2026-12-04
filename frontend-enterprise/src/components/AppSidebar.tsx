@@ -70,8 +70,6 @@ type NavItem = {
   Icon: IconComponent;
   /** 挂一枚「火热」火苗角标（新上线 / 主推功能）。 */
   hot?: boolean;
-  /** 仅管理员可见（页面路由也会挡一层，这里只管入口展示）。 */
-  adminOnly?: boolean;
   /**
    * 同路由下的页面内 tab 深链（如 `/enterprise/agents#dispatchers`）。
    * 多智能体独立成页内 tab 后，「成员与路由规则」若只跳 /agents 会落到数字员工列表，
@@ -106,8 +104,7 @@ const WORKSPACE_NAV: NavItem[] = [
 ];
 
 const PLATFORM_NAV: NavItem[] = [
-  // 决策助手 / AI CodeReviewer 已移入「Agent 广场」清单（agent-catalog.json），
-  // 入口随广场走（CodeReviewer 为 adminOnly 条目，仅管理员视角可见），侧边栏不再单列
+  // 决策助手已移入「Agent 广场」清单（agent-catalog.json），入口随广场走，侧边栏不再单列
   { route: EnterpriseRoute.Models, label: '模型配置', Icon: IconModels },
   // 平台更新内容：渲染仓库根目录的 changelog.md，全体成员可见
   { route: EnterpriseRoute.PlatformUpdates, label: '平台更新内容', Icon: IconListBulleted },

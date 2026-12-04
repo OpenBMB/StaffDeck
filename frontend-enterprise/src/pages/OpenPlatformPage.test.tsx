@@ -273,19 +273,6 @@ describe('Agent 广场', () => {
     expect(screen.getByText(/只能使用、不能编辑或删除/)).toBeTruthy();
   });
 
-  it('AI CodeReviewer 是 adminOnly 条目：管理员可见，普通成员看不到', async () => {
-    stubPlatformFetch();
-    renderPlatform('/enterprise/platform/agent-apps');
-    expect(await screen.findByText('AI CodeReviewer')).toBeTruthy();
-    cleanup();
-
-    const member: EnterpriseAuthUser = { ...admin, id: 'user-member', username: 'member', role: 'member' };
-    stubPlatformFetch();
-    renderPlatform('/enterprise/platform/agent-apps', member, false);
-    expect(await screen.findByText(slidesEntry.name)).toBeTruthy();
-    expect(screen.queryByText('AI CodeReviewer')).toBeNull();
-  });
-
   it('免费员工的卡片显示「免费」徽标', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

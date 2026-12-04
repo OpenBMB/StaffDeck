@@ -19,8 +19,6 @@ const user: EnterpriseAuthUser = {
   role: 'member',
 };
 
-const adminUser: EnterpriseAuthUser = { ...user, id: 'user-admin', username: 'admin', role: 'admin' };
-
 function modelConfig(overrides: Partial<ModelConfigRead> = {}): ModelConfigRead {
   return {
     id: 'model-1',
@@ -64,8 +62,6 @@ function renderPage(entryId = 'slides-maker', currentUser: EnterpriseAuthUser = 
       <MemoryRouter initialEntries={[`/enterprise/agent-apps/${entryId}`]}>
         <Routes>
           <Route path="/enterprise/agent-apps/:entryId" element={<AgentAppPage currentUser={currentUser} />} />
-          {/* adminOnly 深链守卫会把普通成员弹回广场，这里给个落点方便断言 */}
-          <Route path="/enterprise/platform/agent-apps" element={<div>Agent 广场列表</div>} />
         </Routes>
       </MemoryRouter>
     </I18nProvider>,
@@ -372,13 +368,11 @@ describe('AgentAppPage', () => {
     expect(await screen.findByText('← 返回 Agent 广场')).toBeTruthy();
   });
 
-  it('AI CodeReviewer 走 code-review 能力分发，外壳与其他 Agent 统一', async () => {
+  it('清单外的 entry 深链直进落到「无法打开」页', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse([])));
-    renderPage('code-reviewer', adminUser);
+    renderPage('not-in-catalog');
 
-    // 页面标题（AppHeader，与其他 Agent 统一口径）与右上角返回入口都在
-    expect(await screen.findByText('Agent 广场 · AI CodeReviewer')).toBeTruthy();
-    expect(await screen.findByText('← 返回 Agent 广场')).toBeTruthy();
+    expect(await screen.findByText('该 Agent 暂时无法打开')).toBeTruthy();
   });
 
   describe('OTA 渠道评价分析', () => {
@@ -452,7 +446,7 @@ describe('AgentAppPage', () => {
       expect((screen.getByRole('button', { name: /开始分析/ }) as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('普通成员也能打开（条目不是 admin_only），不会被弹回广场', async () => {
+    it('普通成员也能打开，不会被弹回广场', async () => {
       vi.stubGlobal('fetch', vi.fn(async () => jsonCapable({
         catalog_version: '1203',
         content_sha1: 'sha1',
@@ -462,16 +456,7 @@ describe('AgentAppPage', () => {
       renderPage('ota-review');
 
       expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
-      expect(screen.queryByText('Agent 广场列表')).toBeNull();
     });
-  });
-
-  it('AI CodeReviewer 是 adminOnly：普通成员深链直进会被弹回广场', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse([])));
-    renderPage('code-reviewer');
-
-    expect(await screen.findByText('Agent 广场列表')).toBeTruthy();
-    expect(screen.queryByText('Agent 广场 · AI CodeReviewer')).toBeNull();
   });
 
   it('OA 浏览器代填走 oa-assistant 能力分发：给出可拖拽的 javascript 书签', async () => {

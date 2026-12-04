@@ -111,7 +111,6 @@
 
 ## 202609 w4
 
-- **New**: 引入open-code-review，用于代码审查
 - **New**: Agent广场，增加可直接使用的agent
 - **Perf**: 调整页面布局
 

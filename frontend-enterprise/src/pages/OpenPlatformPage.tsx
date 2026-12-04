@@ -645,8 +645,7 @@ export default function OpenPlatformPage({
   const platformItems = useMemo<Record<PlatformKind, PlatformItem[]>>(() => ({
     // Agent 广场的数据来自本地清单文件（src/data/agent-catalog.json），不请求后端：
     // 这批 Agent 是平台统一定制的，成员只能使用不能编辑，列表口径不随用户变化。
-    // 唯一的例外是 adminOnly 条目（如 AI CodeReviewer），只进管理员视角。
-    'agent-apps': listAgentCatalog(isAdmin).map((entry) => ({
+    'agent-apps': listAgentCatalog().map((entry) => ({
       id: entry.entry,
       deleteKey: entry.entry,
       title: entry.name,

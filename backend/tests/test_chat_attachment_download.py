@@ -1,6 +1,6 @@
 """会话附件下载接口的路由层测试。
 
-沿用 test_ai_review_api.py 的做法：路由函数直接以「内存 SQLite + 显式
+沿用 test_ota_review 的做法：路由函数直接以「内存 SQLite + 显式
 current_user」调用，不建 lifespan、不连远程 PG。
 
 覆盖的核心风险：附件字节按 (tenant, **uploader**, attachment_id) 寻址，

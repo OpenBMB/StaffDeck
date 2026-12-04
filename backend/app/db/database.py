@@ -28,7 +28,7 @@ def init_db() -> None:
     **历史上那层「给老表逐条补列」的迁移已在 2026-11-08 删除**（当时 8 个迁移：
     agent_profiles.kind / free_model_enabled、model_configs.is_global_free、
     ui_configs.show_knowledge_citations、mcp_servers.timeout_seconds、
-    general_skills.category / download_count、ai_review_tasks 两列 + 部分唯一索引，
+    general_skills.category / download_count，
     以及 Tool 绑定语义的一次性数据回填）。删除前逐项核对过线上库：
     所有列与索引均已在位，回填待处理项为 0。
 

@@ -9,7 +9,6 @@ from app.api import (
     agent_apps,
     agent_shares,
     agents,
-    ai_review,
     api_key_applications,
     app_updates,
     auth,
@@ -216,7 +215,6 @@ app.include_router(plaza_hot.router)
 app.include_router(api_key_applications.router)
 app.include_router(laya.router)
 app.include_router(oa_assistant.router)
-app.include_router(ai_review.router)
 app.include_router(memories.router)
 app.include_router(faq.router)
 app.include_router(feedback.router)
