@@ -50,6 +50,11 @@ OPERATION_JSON_REPAIR_ATTEMPTS: dict[str, int] = {
     # 不在对话关键路径上，但失败会整批退化成「按列推断」（质量下降），
     # 所以保留 1 次修复；再多就是烧 token 换几秒。
     "faq.import_match": 1,
+    # OTA 渠道评价分析：单条打标是小 payload（system prompt + 54 行标签目录 +
+    # 一条评价，最坏 ~4K 字符）、短输出（极性 + 理由 + 最多 6 个标签）。
+    # 保留 1 次修复：整批里单条失败只影响该条（进 results[].error），
+    # 但一次修复比让用户自己点「重试失败项」更省事；再多就是烧 token。
+    "agent_app.ota_review": 1,
 }
 
 
@@ -86,6 +91,9 @@ OPERATION_TIMEOUT_SECONDS: dict[str, float] = {
     # FAQ 批量导入：一批 40 行的归并输出（最多 ~40 条 QA、每条约 300 字）比单页
     # 幻灯片大，慢模型需要更久；仍在后台任务里跑，用户看得到阶段而不是干等。
     "faq.import_match": 240.0,
+    # OTA 渠道评价分析：单条打标是短输入短输出，60s 足够；批量跑在
+    # ThreadPoolExecutor 里（默认 6 并发），单条挂死不能拖住整批。
+    "agent_app.ota_review": 60.0,
 }
 
 
@@ -125,6 +133,13 @@ OPERATION_THINKING_MODE: dict[str, str] = {
     # 只覆盖这一个 operation：**不要**改成 `response.generate_stream` / `response.generate`，
     # 那两个是通用对话/多轮综合的作答 operation，全局关思考会拖低通用回答质量。
     "response.knowledge_answer": "disabled",
+    # OTA 渠道评价分析：纯分类 + 从固定清单选标签，思维链纯亏。
+    # 实测不关时 deepseek 系把 completion token 全烧在 reasoning 上，
+    # 正文返回空串 + finish_reason=length（表现为「模型什么都没说」）。
+    # 注意：配置文件里的 disable_thinking 已在 extra_body 里传了同一参数，
+    # 这里是双保险——即使有人把 disable_thinking 改成 false，operation 级
+    # 覆盖仍然生效（本功能不存在「需要思考」的场景）。
+    "agent_app.ota_review": "disabled",
 }
 
 

@@ -248,6 +248,25 @@ class Settings(BaseSettings):
     # 并在正文末尾标注，避免一本几百页的标书把 worker 占满。
     knowledge_ocr_max_pages: int = 300
 
+    # ---- OTA 渠道评价分析（Agent 广场「ota-review」）----
+    # 功能键是一等公民：贯穿配置文件 features key、用量表、API 响应与日志。
+    ota_review_feature_key: str = "ota-review"
+    # 标签库产物路径。留空 = backend/config/ota_tag_catalog.v1203.json。
+    # 该产物由 scripts/build_review_tag_catalog.py 从 Excel 生成并随代码提交；
+    # 运行期**只读它**（不读 xlsx），并按 mtime 热重载。
+    ota_review_catalog_path: str = ""
+    # 覆盖配置文件里的 temperature。None = 以配置文件的值为准（默认 0）。
+    # 打标是确定性任务，正常不需要改这一项。
+    ota_review_temperature: float | None = None
+    # 单批上限。超过直接 400 INVALID_REQUEST，由前端分批。
+    ota_review_max_batch: int = 200
+    # 单条原文上限（字符）。超长截断并在结果里标 truncated，不报错。
+    ota_review_max_chars: int = 1500
+    # 单条最多标签数（1..6）。6 是业务硬上限，配置只允许收紧。
+    ota_review_max_labels: int = 6
+    # 批量打标的线程数。默认 6：再多只是把网关打满，单条延迟反而更长。
+    ota_review_concurrency: int = 6
+
     model_config = SettingsConfigDict(
         env_file=_os.environ.get("ULTRARAG_DOTENV", ".env"),
         env_file_encoding="utf-8", extra="ignore",

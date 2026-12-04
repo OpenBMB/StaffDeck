@@ -22,6 +22,7 @@ Agent 广场里的定制 Agent（`agent-catalog.json`）是**前端本地清单�
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -31,6 +32,26 @@ from app.db.database import engine
 from app.db.models import AppUsageCounter, utc_now
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_counter_factory(session_factory: Any) -> Any:
+    """选出计数要写入的 Session 工厂，**绝不让测试静默写进生产库**。
+
+    与 `app.llm.feature_usage._resolve_factory` 同一套护栏、同一个理由：
+    `bump_app_usage` 是「失败也不该抛」的旁路，漏传 `session_factory` 时静默回落到
+    全局 engine 只会安静污染真库、测试照旧全绿（2026-12-04 实测污染了 4 行
+    usage + `ota-review=2` 的计数器）。测试若想验真实写入，显式传 engine fixture。
+    """
+
+    if session_factory is not None:
+        return session_factory
+    if "pytest" in sys.modules:
+        logger.warning(
+            "app usage bump skipped: running under pytest without an explicit "
+            "session_factory; refusing to touch the production engine."
+        )
+        return None
+    return engine
 
 
 def bump_app_usage(app_key: str, *, session_factory: Any = None) -> int | None:
@@ -43,7 +64,9 @@ def bump_app_usage(app_key: str, *, session_factory: Any = None) -> int | None:
     """
     if not app_key:
         return None
-    factory = session_factory or engine
+    factory = _resolve_counter_factory(session_factory)
+    if factory is None:
+        return None
     try:
         with Session(factory) as db:
             _ensure_counter_row(db, app_key)

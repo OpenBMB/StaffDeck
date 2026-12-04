@@ -83,9 +83,9 @@ CATALOG_APP_META: dict[str, tuple[str, str]] = {
         "OCR 助手",
         "扫描件 / 截图 / 图片 PDF 转成可复制的 Markdown 或纯文本，带逐行坐标与版面块",
     ),
-    "decision-assistant": (
-        "决策助手",
-        "表单式批量决策：是非 / 分类 / 评分三类问题一次判定，给出结论与置信度",
+    "ota-review": (
+        "OTA 渠道评价分析",
+        "把携程 / 美团等渠道评价批量打成「整条极性 + 命中标签」，支持导出 JSON / CSV",
     ),
 }
 

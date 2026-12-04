@@ -17,6 +17,12 @@ Agent 广场里的 Agent（清单由前端 `src/data/agent-catalog.json` 管理�
   JSON，上游是 Indra OCR 服务（契约见仓库根目录 `indra.md`）。**不消耗模型额度**，
   也不需要用户配置模型：识别完全在 OCR 服务里完成，这里只做代理与归一化。
 
+- ``ota-review`` —— OTA 渠道评价分析。把渠道评价原文批量打成「极性 + 命中标签」。
+  与上面三个能力的最大差异是**用户不选模型**：模型由平台按功能统一配置
+  （`backend/config/model_profiles.json` 的 `features["ota-review"]`），
+  否则同一条评价在不同人手里会得到不同结论，横向聚合就失效了。
+  执行体在 `app.ota_review.service`，本模块只是薄壳。
+
 模型归属是本模块的硬约束：生成必须使用**当前用户自己**在「模型配置」里配置并启用的模型，
 缺省不回落租户/管理员的默认模型（与 `model_for_agent` 的宽松策略不同），否则同一个 Agent 会
 用别人的额度出内容。
@@ -68,6 +74,18 @@ from app.db.models import ModelConfig, User
 from app.llm import LLMClient, LLMError
 from app.llm.model_config_resolver import resolve_model_config_for_runtime
 from app.observability.spans import llm_operation
+from app.ota_review.model_profile import OtaReviewError
+from app.ota_review.schemas import (
+    OtaReviewApiAccessResponse,
+    OtaReviewBatchRequest,
+    OtaReviewBatchResponse,
+    OtaReviewCatalogResponse,
+)
+from app.ota_review.service import (
+    access_response,
+    catalog_response,
+    execute_ota_review,
+)
 from app.security.auth import get_current_user
 from app.security.tenant import ensure_tenant
 
@@ -628,3 +646,90 @@ def ocr_run(
         include_blocks=include_blocks,
         include_timings=include_timings,
     )
+
+
+# ---------------------------------------------------------------------------
+# OTA 渠道评价分析（capability: ``ota-review``）
+# ---------------------------------------------------------------------------
+#
+# 与前三个能力不同，这里**不接收 `model_config_id`**：模型由平台按功能
+# （`features["ota-review"]`）统一配置，用户不选模型 —— 让每个人各自选模型会导致
+# 同一个功能在不同时间给出不同结论，而打标结果是要横向聚合的。
+#
+# 本段是**薄壳**：鉴权、DB 会话、`OtaReviewError → HTTPException` 翻译。
+# 校验、调模型、后处理 6 步、token 记账全在 `app.ota_review.service.execute_ota_review`
+# 里，与企业端开放 API 共用同一份实现（两处各写一遍必然漂移）。
+#
+# **这里不许出现任何极性判断**：`正向/负向/中性` 的取舍只在 `ota_review.tagger`
+# 的后处理里，路由层连 `POLARITY_*` 常量都不 import（有 AST 级单测守着）。
+
+OTA_REVIEW_OPEN_API_SCOPE = "ota-review:run"
+OTA_REVIEW_OPEN_API_ENDPOINT_PATH = "/api/v1/ota-review"
+OTA_REVIEW_OPEN_API_DOCS_PATH = "/api/v1/docs"
+
+#: OTA 分析在 `app_usage_counters` 里的 key，必须与 `agent-catalog.json` 的 `id` 一致
+#: （前端 `openHotItem` 靠 `findAgentCatalogEntry(ref_id)` 反查工作台路由）。
+OTA_REVIEW_APP_KEY = "ota-review"
+
+
+def _ota_http_error(exc: OtaReviewError) -> HTTPException:
+    """把服务层的 `OtaReviewError` 翻译成 `HTTPException`。
+
+    状态码与文案都来自服务层，这里**只搬运不加工**：任何「这个错该不该报 409」
+    的判断如果写在这里，开放 API 就会漏掉同一份判断（它走的是另一个 handler）。
+
+    `X-Error-Code` 头额外带出机器可读的 `code`：响应体仍是 `{detail}`（与
+    `agent_apps` 其他接口一致），但前端/脚本可以按 code 分支而不是去 match 中文文案
+    ——文案迟早会被改，code 是契约。
+    """
+
+    return HTTPException(
+        status_code=exc.status_code,
+        detail=exc.message,
+        headers={"X-Error-Code": exc.code},
+    )
+
+
+@router.get("/ota-review:catalog", response_model=OtaReviewCatalogResponse)
+def ota_review_catalog() -> OtaReviewCatalogResponse:
+    """标签库全量（含 `keywords` / `examples`），供前端渲染标签树。
+
+    标签库缺失 → 409 `CATALOG_NOT_READY`（不是 500）：运维换个文件就能好。
+    前端据此把「开始分析」按钮置灰并显示黄条，而不是让用户点下去才失败。
+    """
+
+    try:
+        return catalog_response()
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+@router.get("/ota-review:api-access", response_model=OtaReviewApiAccessResponse)
+def ota_review_api_access() -> OtaReviewApiAccessResponse:
+    """给前端「API 接入」弹窗用的接入信息。
+
+    **模型未配置时不报错**（只是 `model_id`/`model` 留空 + `warnings` 说明）：
+    弹窗本身得能打开告诉运维缺什么，而不是整页白屏。
+    """
+
+    return access_response()
+
+
+@router.post("/ota-review:run", response_model=OtaReviewBatchResponse)
+def ota_review_run(
+    request: OtaReviewBatchRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewBatchResponse:
+    """批量分析 OTA 渠道评价，返回每条的极性 + 命中标签。
+
+    `tenant_id` 取自登录态而不是请求体：请求体若能指定租户，一个成员就能把
+    用量记到别人账上。
+    """
+
+    tenant_id = current_user.tenant_id
+    ensure_tenant(db, tenant_id)
+    try:
+        return execute_ota_review(request, tenant_id=tenant_id)
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc

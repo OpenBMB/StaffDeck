@@ -204,10 +204,13 @@ def test_hot_ranks_by_real_counters_and_skips_unpublished():
 
 
 def test_catalog_app_usage_counters_are_listed():
-    """前端本地清单类 Agent（OA 单据助手 / OCR 助手 / 决策助手）用过之后要进首页排行。
+    """前端本地清单类 Agent（OA 单据助手 / OCR 助手 / OTA 渠道评价分析）用过之后要进首页排行。
 
     这类 Agent 是 `agent-catalog.json` 里的静态条目、不落库，热度只能来自
     `app_usage_counters`；`ref_id` 必须等于清单的 `id`，前端靠它反查工作台路由。
+
+    决策助手已按业务要求**从排行榜统计中移除**（2026-12-04）：即使计数器有历史
+    累积值，也不得进榜。见本文件末尾 `test_decision_assistant_is_not_ranked`。
     """
     with _test_session() as db:
         _seed_minimal_tenant(db)
@@ -216,6 +219,7 @@ def test_catalog_app_usage_counters_are_listed():
 
         db.add(AppUsageCounter(app_key="oa-assistant", usage_count=5))
         db.add(AppUsageCounter(app_key="ocr-assistant", usage_count=25))
+        # 决策助手的计数仍然会被写入（功能本身没变），但不该进榜
         db.add(AppUsageCounter(app_key="decision-assistant", usage_count=18))
         db.commit()
 
@@ -223,7 +227,6 @@ def test_catalog_app_usage_counters_are_listed():
         for ref_id, expected in (
             ("oa-assistant", 5),
             ("ocr-assistant", 25),
-            ("decision-assistant", 18),
         ):
             row = by_ref[ref_id]
             assert row.kind == "agents"
@@ -231,10 +234,60 @@ def test_catalog_app_usage_counters_are_listed():
             assert row.metric_label == "被使用"
 
         assert by_ref["ocr-assistant"].title == "OCR 助手"
-        assert by_ref["decision-assistant"].title == "决策助手"
-        # 排序仍按真实计数降序
-        assert [i.ref_id for i in _call(db).items][:3] == [
+        # 排序仍按真实计数降序，且决策助手不在其中
+        assert [i.ref_id for i in _call(db).items][:2] == [
             "ocr-assistant",
-            "decision-assistant",
             "oa-assistant",
         ]
+        assert "decision-assistant" not in by_ref
+
+
+def test_decision_assistant_is_not_ranked():
+    """决策助手**不参与**首页热门排行统计（业务要求，2026-12-04）。
+
+    注意区分两件事：功能本身照常可用、`bump_app_usage` 照常计数，只是不展示在
+    热门榜。所以这里断言的是「即使计数器有值也不进榜」，而不是「不能写计数」。
+    """
+    from app.api.plaza_hot import CATALOG_APP_META
+
+    assert "decision-assistant" not in CATALOG_APP_META
+
+    with _test_session() as db:
+        _seed_minimal_tenant(db)
+        db.add(AppUsageCounter(app_key="decision-assistant", usage_count=13245))
+        db.commit()
+
+        refs = [i.ref_id for i in _call(db).items]
+        assert "decision-assistant" not in refs
+
+
+def test_ota_review_app_counter_is_listed():
+    """OTA 渠道评价分析（T12）：`ref_id == "ota-review"` 必须与 catalog `id` 逐字一致。
+
+    `ota-review` 的 key 有三个来源必须对齐，任一处写错就静默掉榜：
+    ① `agent-catalog.json` 的 `id`；② `plaza_hot.CATALOG_APP_META` 的 key；
+    ③ `agent_apps.OTA_REVIEW_APP_KEY`（`bump_app_usage` 实参）。
+    这里断言 ② 与 ③ 相等，并把 ① 交给前端 T12 的用例守。
+    """
+
+    from app.api.agent_apps import OTA_REVIEW_APP_KEY
+    from app.api.plaza_hot import CATALOG_APP_META
+    from app.ota_review import FEATURE_KEY
+
+    assert OTA_REVIEW_APP_KEY == FEATURE_KEY == "ota-review"
+    assert OTA_REVIEW_APP_KEY in CATALOG_APP_META
+
+    with _test_session() as db:
+        _seed_minimal_tenant(db)
+        # 没用过 → 不进榜
+        assert "ota-review" not in {i.ref_id for i in _call(db).items}
+
+        db.add(AppUsageCounter(app_key=OTA_REVIEW_APP_KEY, usage_count=12))
+        db.commit()
+
+        row = {i.ref_id: i for i in _call(db).items}["ota-review"]
+        assert row.kind == "agents"
+        assert row.metric_value == 12
+        assert row.metric_label == "被使用"
+        assert row.title == "OTA 渠道评价分析"
+        assert row.description  # 前端热门榜会渲染这句话

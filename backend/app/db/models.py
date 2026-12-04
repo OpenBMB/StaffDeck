@@ -2364,3 +2364,58 @@ class SceneRun(SQLModel, table=True):
     status: str = Field(default="ok", index=True)  # ok | no_match | error
     feedback: str = Field(default="")
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class FeatureLLMUsage(SQLModel, table=True):
+    """按「租户 × 功能 × 模型配置 × 天」累计的 LLM 用量。
+
+    与 `GlobalFreeModelUsage`（配额）和 `AppUsageCounter`（执行次数）都不重叠：
+    这张表回答的是「某个功能这个月在哪个模型上烧了多少 token」。
+
+    **统计维度是 `model_id` + `model`，没有 `model_config_id`。** 功能级模型
+    配置来自 `backend/config/model_profiles.json`（只认文件、不建表，见
+    `app/ota_review/model_profile.py`），所以不存在能引用的 `model_configs` 行。
+    两个维度分工明确：
+
+    * `model_id` —— 配置文件里的「配置名」，换 key / 换端点不变，用于**趋势连续**；
+    * `model` —— 实际调用的模型名，换模型后历史不被追溯改写，用于**成本归因**。
+
+    `usage_date` 用 UTC `YYYY-MM-DD` 字符串而非 Date 列：与
+    `GlobalFreeModelUsage` 同约定，规避 SQLite/PG 的时区列类型差异。
+
+    计数列全部 `server_default="0"`，所以老行/并发插入都能被 SQL 侧自增直接吃下。
+    """
+
+    __tablename__ = "feature_llm_usage"
+    __table_args__ = (
+        # 约束名必须独一份：`global_free_model_usage` 已占用 `uq_free_model_usage_day`，
+        # 重名在 PG 上是**全局唯一**的（约束名是 schema 级对象），建表会直接失败。
+        UniqueConstraint(
+            "tenant_id",
+            "feature_key",
+            "model_id",
+            "usage_date",
+            name="uq_feature_llm_usage_day",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: new_id("featusage"), primary_key=True)
+    tenant_id: str = Field(index=True)
+    #: 功能键（如 `ota-review`），与 `app_usage_counters.app_key`、配置 `features` key 同值
+    feature_key: str = Field(index=True)
+    #: 配置维度的模型名（`model_profiles.json` 的 `model_id`）
+    model_id: str = Field(index=True)
+    #: 实际调用的模型名（换模型后历史不失真）
+    model: str = Field(default="")
+    usage_date: str = Field(index=True)
+    calls: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    failed_calls: int = Field(
+        default=0, sa_column=Column(Integer, nullable=False, server_default="0")
+    )
+    prompt_tokens: int = Field(
+        default=0, sa_column=Column(Integer, nullable=False, server_default="0")
+    )
+    completion_tokens: int = Field(
+        default=0, sa_column=Column(Integer, nullable=False, server_default="0")
+    )
+    updated_at: datetime = Field(default_factory=utc_now)

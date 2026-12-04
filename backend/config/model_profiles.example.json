@@ -1,0 +1,32 @@
+{
+  "_note": "功能级模型配置模板（入库）。复制成 model_profiles.json 后填入真实值——model_profiles.json 已被 .gitignore 忽略，永远不要提交。运行时只读 model_profiles.json，本文件不参与运行。",
+  "_howto": [
+    "1. cp backend/config/model_profiles.example.json backend/config/model_profiles.json",
+    "2. chmod 600 backend/config/model_profiles.json（含密钥的文件不要给组/其他用户读权限）",
+    "3. 把 api_key 写成 \"${OTA_REVIEW_API_KEY}\" 环境变量引用（推荐），并在部署环境里设置该环境变量；内网便捷场景也可直接写明文，但会在 GET /api/enterprise/agent-apps/ota-review:api-access 的 warnings 里告警。",
+    "4. 改完不需要重启：本模块按文件 mtime 热重载（进程级缓存，mtime 或 size 变化即重载）。"
+  ],
+  "_fields": {
+    "model_id": "配置维度的稳定标识（换 key / 换端点不变），统计按它聚合；留空时退化为 model。",
+    "base_url": "OpenAI 兼容端点基址，例如 https://ai-gateway.example.com/flash/v1（不要带 /chat/completions）。",
+    "model": "实际模型名，换模型后统计里的 model 维度会跟着变，历史不失真。",
+    "api_key": "\"${ENV_NAME}\" 引用环境变量，或明文串（允许但告警）。解析为空 → 503 FEATURE_MODEL_NOT_CONFIGURED，绝不用空 key 调模型。",
+    "temperature": "默认 0。打标是确定性任务，不要调高。",
+    "disable_thinking": "默认 true。deepseek 系模型开着思考时 completion token 全烧在 reasoning 上，正文返回空串且 finish_reason=length。",
+    "description": "给人看的备注，不参与任何判定。",
+    "api_protocol": "可选，默认 openai_chat_completions；支持 anthropic_messages / openai_responses / gemini_generate_content。",
+    "max_output_tokens": "可选，默认 4096。单条打标输出很短，给太大没意义。"
+  },
+  "features": {
+    "ota-review": {
+      "model_id": "deepseek",
+      "base_url": "https://ai-gateway.example.com/flash/v1",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key": "${OTA_REVIEW_API_KEY}",
+      "temperature": 0,
+      "disable_thinking": true,
+      "max_output_tokens": 40960,
+      "description": "给OTA渠道评价分析用的"
+    }
+  }
+}

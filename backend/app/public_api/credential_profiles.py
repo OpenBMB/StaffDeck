@@ -58,6 +58,9 @@ USER_FULL_ACCESS_SCOPES = frozenset(
         "decisions:run",
         # OCR 助手同理：识别在 OCR 服务内完成，与租户内某个员工无关。
         "ocr:run",
+        # OTA 渠道评价分析同理：打标是功能级能力，模型由平台按功能配置，
+        # 与某个员工的个人模型无关。员工级密钥（AGENT_RUNTIME_SCOPES）不授予。
+        "ota-review:run",
     }
 )
 

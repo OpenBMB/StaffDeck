@@ -355,6 +355,204 @@ POST     /agents/{agent_id}/scheduled-tasks/{task_id}:archive
 
 定时任务复用与对话相同的 Harness v2 和 SOP-specific 能力判断。
 
+## OTA 渠道评价分析
+
+把渠道评价（携程 / 美团 / 大众点评等）批量打成「整条极性 + 命中标签」。适用于把导出的点评表交给外部系统做舆情汇总、门店排名、问题归类。
+
+### 权限
+
+```text
+scope: ota-review:run
+```
+
+只挂在**账号级全量密钥**上。员工级运行密钥（`AGENT_RUNTIME_SCOPES`）不授予该 scope，调用会返回 `403 INSUFFICIENT_SCOPE`，且在打到模型之前就被拒绝。
+
+### 接口
+
+```text
+POST /ota-review            批量打标（需 ota-review:run）
+GET  /ota-review/catalog    标签库全量树（公开只读，无需 scope）
+```
+
+### 请求
+
+```http
+POST /api/v1/ota-review
+Authorization: Bearer sd_live_...
+Content-Type: application/json
+```
+
+```json
+{
+  "reviews": [
+    { "id": "r1", "text": "菜品很新鲜，服务员也热情，下次还来", "channel": "携程" },
+    { "id": "r2", "text": "停车很方便，就是上菜太慢", "channel": "美团", "store_id": "S-9" }
+  ],
+  "max_tags": 6
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `reviews` | array | 是 | 1..200 条 |
+| `reviews[].id` | string | 否 | 可省略（服务端回填为 `idx-N`）；给了原样回传，用于对齐 |
+| `reviews[].text` | string | 是 | 非空；超 1500 字截断，结果标 `truncated` |
+| `reviews[].channel` | string | 否 | 渠道标识，原样回显，**不参与判定** |
+| `reviews[].store_id` | string | 否 | 门店标识，原样回显，**不参与判定** |
+| `max_tags` | int | 否 | 1..6，默认 6；服务端可用配置进一步收紧，实际值见 `:api-access` 的 `max_labels` |
+
+模型由服务端按功能统一配置，**请求体不接受模型选择**。
+
+### 判定口径
+
+整条评价只出一个结论，不是每个标签各带方向：
+
+- **负向** —— 只要包含任何批评、吐槽、抱怨、投诉、诉求。**混合评价（有表扬也有吐槽）也判负向**。
+- **正向** —— 完全没有负面内容，且明确表达满意、夸赞、认可、推荐、复购意愿。
+- **中性** —— 既无夸赞也无吐槽：客观陈述、信息说明、单纯提问。中性时 `tags` 恒为 `[]`。
+
+**极性与标签解耦**：标签库没覆盖的方面（例如"没停车位"）也可能判出正确极性，此时 `tags` 为空但 `polarity` 不为 `中性`。不要因为 `tags` 为空就认为判定失败。
+
+占位符文本（`-`、`——`、`无`、`此用户未填写评价内容` 等）直接判中性、`tags` 为 `[]`，且不消耗模型调用。
+
+### 响应
+
+```json
+{
+  "ok": true,
+  "catalog_version": "1203",
+  "model": { "feature_key": "ota-review", "model_id": "deepseek", "model": "deepseek-v4.1-flash-1017" },
+  "results": [
+    {
+      "id": "r1",
+      "text": "菜品很新鲜，服务员也热情，下次还来",
+      "polarity": "正向",
+      "tags": [
+        { "dimension": "菜品与口味", "category": "食材新鲜度", "detail": "食材新鲜", "polarity": "正向" },
+        { "dimension": "服务与运营", "category": "服务态度", "detail": "服务态度好", "polarity": "正向" }
+      ],
+      "reason": "明确夸赞菜品新鲜、服务员热情，并表达复购意愿",
+      "truncated": false,
+      "low_confidence": false,
+      "channel": "携程"
+    },
+    {
+      "id": "r2",
+      "text": "停车很方便，就是上菜太慢",
+      "polarity": "负向",
+      "tags": [
+        { "dimension": "服务与运营", "category": "服务响应与效率", "detail": "上菜慢", "polarity": "负向" }
+      ],
+      "reason": "包含对上菜太慢的吐槽",
+      "truncated": false,
+      "low_confidence": false,
+      "channel": "美团",
+      "store_id": "S-9"
+    }
+  ],
+  "usage": { "total": 2, "succeeded": 2, "failed": 0, "prompt_tokens": 1503, "completion_tokens": 30 },
+  "warnings": []
+}
+```
+
+- `ok` —— 批次是否全部成功。**部分条目失败仍返回 200**，此时 `ok=false`，失败条目在 `results[]` 里带 `error` 且 `polarity=null`、`tags=[]`。
+- `low_confidence` —— 模型给出了标签但一个都没通过标签库校验，同时极性仍非中性。**不影响极性结论**，只表示标签证据较弱。
+- `usage` —— token 统计；`warnings` —— 非致命提示（例如 `catalog_version` 与服务端不一致）。
+
+### 错误码
+
+| 状态 | code | 含义 |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | `reviews` 为空 / 超 200 条 / `max_tags` 越界 / `text` 非字符串 |
+| 401 | `NOT_AUTHENTICATED` | 请求头里没有 `Authorization: Bearer <key>` |
+| 401 | `INVALID_API_KEY` | key 格式对但无效、已吊销或已过期（`sd_live_*`） |
+| 401 | `INVALID_USER_TOKEN` | 用 WorkBuddy 登录态换的 token 无效（非 `sd_live_` 前缀） |
+| 403 | `INSUFFICIENT_SCOPE` | key 缺少 `ota-review:run`（`WWW-Authenticate` 头会回显缺哪个 scope） |
+| 409 | `CATALOG_NOT_READY` | 标签库未加载或校验失败，联系平台维护者执行转换脚本 |
+| 422 | `VALIDATION_ERROR` | 请求体**结构**不合法（`reviews` 不是数组、`max_tags` 不是整数、多传了 `model_config_id` 等），见下方说明 |
+| 503 | `FEATURE_MODEL_NOT_CONFIGURED` | 该功能未配置模型或被停用 |
+| 502 / 504 | `UPSTREAM_*` | 上游模型报错或超时，保留上游状态语义，可重试 |
+
+错误统一为 `problem+json`，含 `type` / `title` / `status` / `code` / `detail` / `request_id`。
+
+#### 400 与 422 的分工
+
+这两者容易混，按「**谁发现的**」区分：
+
+- **422 `VALIDATION_ERROR`** —— 请求体在**反序列化阶段**就失败了（字段类型不对、缺必填、多传了未定义字段）。此时业务代码还没执行。`errors[]` 里逐条给出 `path` / `message` / `type`，例如：
+
+  ```json
+  {
+    "type": "urn:staffdeck:error:validation_error",
+    "title": "VALIDATION_ERROR",
+    "status": 422,
+    "code": "VALIDATION_ERROR",
+    "detail": "The request payload is invalid.",
+    "request_id": "req_xxx",
+    "errors": [
+      { "path": "body.model_config_id", "message": "Extra inputs are not permitted", "type": "extra_forbidden" }
+    ]
+  }
+  ```
+
+- **400 `INVALID_REQUEST`** —— 结构合法但**业务规则**不通过（200 条上限、`max_tags` 范围、空文本、占位符之外的校验）。`detail` 是可直接展示给终端用户的中文句子。
+
+  所以「`max_tags: 9`」是 400（整数但越界），「`max_tags: "9"`」是 422（类型不对）。
+
+#### 请求体不接受 `model_config_id`
+
+模型由平台按功能统一配置，请求体**不接受** `model_config_id`。若传了，schema 的 `extra="forbid"` 会让它落进 **422 `VALIDATION_ERROR`**（`type: "extra_forbidden"`），而不是 400 —— 这是「未定义字段」的统一语义，与本 API 其他接口一致。
+
+### 标签库
+
+`GET /api/v1/ota-review/catalog` 公开只读，便于外部系统先对齐口径：
+
+```json
+{
+  "catalog_version": "1203",
+  "content_sha1": "e0dabd52cbc1e48b8a50d8b8b653f373602a4018",
+  "stats": { "dimensions": 7, "categories": 24, "details": 54 },
+  "dimensions": [
+    {
+      "dimension": "菜品与口味",
+      "dimension_code": "D1",
+      "categories": [
+        {
+          "category": "菜品种类",
+          "category_code": "D1-C1",
+          "details": [
+            {
+              "detail": "菜品种类丰富",
+              "detail_code": "T001",
+              "polarity": "正向",
+              "keywords": ["种类丰富", "菜品丰富", "品种多"],
+              "examples": ["菜品种类丰富", "菜品丰富", "品种多"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+标签唯一键是 `detail` 名称（`detail_code` 仅作对外标识）。当前版本 7 个维度 / 24 个分类 / 54 条明细（正向 27 / 负向 27）。`stats` 里另含 `polarity_positive` / `polarity_negative` / `keywords_items` / `examples_items` 等字段，可直接用于对齐。
+
+### 调用示例
+
+```bash
+curl -X POST 'https://your-host/api/v1/ota-review' \
+  -H 'Authorization: Bearer sd_live_REPLACE_WITH_YOUR_KEY' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "reviews": [
+      {"id": "r1", "text": "菜品很新鲜，服务员也热情，下次还来", "channel": "携程"},
+      {"id": "r2", "text": "停车很方便，就是上菜太慢", "channel": "美团"}
+    ],
+    "max_tags": 6
+  }'
+```
+
 ## 通用协议
 
 ### 幂等
