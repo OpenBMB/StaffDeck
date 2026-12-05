@@ -146,6 +146,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build
+        id: qa_package_build
         env:
           STAFFDECK_MACOS_ARCH: ${{ matrix.macos_arch }}
           SKIP_FRONTEND: "1"
@@ -233,6 +234,7 @@ jobs:
         run: python packaging/source_release.py --version "$VERSION" --output packaging/out
 
       - uses: actions/upload-artifact@v7
+        if: always() && steps.qa_package_build.outcome == 'success'
         with:
           name: staffdeck-${{ matrix.os }}
           path: packaging/out/StaffDeck-*

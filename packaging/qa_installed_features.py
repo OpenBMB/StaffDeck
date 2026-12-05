@@ -46,6 +46,8 @@ class ModelFixture(BaseHTTPRequestHandler):
                 }],
                 "task_updates": [],
             }, ensure_ascii=False)
+        elif body.get("response_format") or "只返回 JSON object" in prompt:
+            reply["content"] = '{"ok":true}'
         elif search in tools and "交接暗号" in prompt:
             if not evidence:
                 finish = "tool_calls"
