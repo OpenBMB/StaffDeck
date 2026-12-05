@@ -61,6 +61,12 @@ class KnowledgeDocumentUploadRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class FeishuDocumentImportRequest(BaseModel):
+    tenant_id: str
+    url: str = Field(min_length=1, max_length=2048)
+    capability_scope: CapabilityScope = "general"
+
+
 class KnowledgeIngestJobRead(BaseModel):
     id: str
     tenant_id: str

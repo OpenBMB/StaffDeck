@@ -104,9 +104,13 @@ class LocalPep(PepPort):
         return Decision.allow("tenant member", source="OSS_LOCAL")
 
     def _authorize_agent(self, ctx: SecurityContext, action: str, resource: ResourceRef) -> Decision:
+        owner = _attr(resource, "owner_user_id")
+        if _attr(resource, "personal_twin") is True:
+            if owner == ctx.principal_id and action != "share":
+                return Decision.allow("personal twin owner", source="OSS_LOCAL")
+            return Decision.deny("personal twin is restricted to its owner", source="OSS_LOCAL")
         if action in _USE_ACTIONS and _attr(resource, "channel_bound_agent") is True:
             return Decision.allow("use through the configured channel binding", source="OSS_LOCAL")
-        owner = _attr(resource, "owner_user_id")
         is_overall = bool(_attr(resource, "is_overall", False))
         published = _attr(resource, "published_to_gallery") is True
         if action in _MANAGE_ACTIONS:

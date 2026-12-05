@@ -109,7 +109,7 @@ import { useI18n } from "./i18n";
 
 const ENTERPRISE_SIDEBAR_STORAGE_KEY = "ultrarag_enterprise_sidebar_expanded";
 const MODEL_CONFIGS_UPDATED_EVENT = "ultrarag-enterprise-model-configs-updated";
-type AgentCreateMode = "copy" | "blank";
+type AgentCreateMode = "copy" | "blank" | "personal";
 
 type AgentCreateFormState = {
   name: string;
@@ -398,7 +398,7 @@ function Shell({
   const showEmployeeEmptyState =
     agentsLoaded && !hasEmployees && isEmployeeScopedRoute;
   const sourceAgents = agents.filter((item) =>
-    canAccessEmployeeAgent(item, auth.user, {
+    item.metadata?.personal_twin !== true && canAccessEmployeeAgent(item, auth.user, {
       activeOnly: true,
       includeOverall: isAdmin,
     }),
@@ -425,7 +425,8 @@ function Shell({
       notify.error("请填写数字员工姓名");
       return;
     }
-    const isBlankOnboarding = agentForm.sourceMode === "blank";
+    const isPersonalTwin = agentForm.sourceMode === "personal";
+    const isBlankOnboarding = agentForm.sourceMode !== "copy";
     let sourceAgent = agentForm.copyFromAgentId
       ? sourceAgents.find((item) => item.id === agentForm.copyFromAgentId)
       : undefined;
@@ -446,7 +447,7 @@ function Shell({
     const roleName =
       agentForm.roleName.trim() ||
       (!isBlankOnboarding ? sourceRoleName : "") ||
-      "待补充职位";
+      (isPersonalTwin ? "个人分身" : "待补充职位");
     const description =
       agentForm.description.trim() ||
       (!isBlankOnboarding
@@ -477,7 +478,8 @@ function Shell({
           tenant_id: TENANT_ID,
           name,
           description,
-          source_mode: agentForm.sourceMode,
+          source_mode: isBlankOnboarding ? "blank" : "copy",
+          ...(isPersonalTwin ? { personal_twin: true, persona_prompt: description } : {}),
           copy_from_agent_id:
             agentForm.sourceMode === "copy"
               ? agentForm.copyFromAgentId || undefined
@@ -489,6 +491,7 @@ function Shell({
       );
       await loadAgents();
       changeAgentScope(created.id);
+      if (isPersonalTwin) navigate(EnterpriseRoute.Dashboard);
       setAgentCreateOpen(false);
       window.dispatchEvent(new Event("ultrarag-enterprise-agent-scope-refresh"));
       notify.success("数字员工创建成功");
@@ -851,6 +854,7 @@ function Shell({
                 {[
                   { label: "从广场复制", value: "copy" as const },
                   { label: "从空白开始", value: "blank" as const },
+                  { label: "个人分身", value: "personal" as const },
                 ].map((option) => (
                   <button
                     key={option.value}
@@ -866,7 +870,7 @@ function Shell({
                         ...prev,
                         sourceMode: option.value,
                         copyFromAgentId:
-                          option.value === "blank" ? "" : prev.copyFromAgentId,
+                          option.value === "copy" ? prev.copyFromAgentId : "",
                       }))
                     }
                   >
@@ -931,6 +935,11 @@ function Shell({
                 从空白开始创建，不继承任何已有配置。
               </div>
             )}
+            {agentForm.sourceMode === "personal" && (
+              <div className="agent-definition-note">
+                用自己的规则交办工作。创建后可以添加资料、接入消息渠道和设定定时任务。
+              </div>
+            )}
             </div>
             <label>
               数字员工姓名
@@ -945,7 +954,7 @@ function Shell({
               />
             </label>
             <label>
-              岗位描述
+              {agentForm.sourceMode === "personal" ? "做事要求" : "岗位描述"}
               <Textarea
                 rows={3}
                 value={agentForm.description}
@@ -955,7 +964,9 @@ function Shell({
                     description: event.target.value,
                   }))
                 }
-                placeholder="概括这个数字员工的岗位边界、服务风格和执行重点"
+                placeholder={agentForm.sourceMode === "personal"
+                  ? "例如整理周报时，先列完成的工作，再写下周计划"
+                  : "概括这个数字员工的岗位边界、服务风格和执行重点"}
               />
             </label>
           </div>
