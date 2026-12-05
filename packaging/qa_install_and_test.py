@@ -1,8 +1,8 @@
 """Run smoke checks from copies extracted from the installer artifacts."""
 
 import os
+import hashlib
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,9 +64,29 @@ def verify_installer(directory):
             try:
                 native_tools(payload)
             except subprocess.CalledProcessError:
-                destination = Path(os.environ["RUNNER_TEMP"]) / "sdcu"
-                shutil.copytree(payload, destination)
-                print("Testing the identical payload from a short diagnostic path.", flush=True)
+                diagnostic = payload / "windows/dsh-cua-windows.log"
+                if diagnostic.exists():
+                    print("Native helper log:", flush=True)
+                    lines = diagnostic.read_text(encoding="utf-8", errors="replace").splitlines()
+                    print("\n".join(line for line in lines[-30:]
+                                    if not any(part in line.lower() for part in (
+                                        "authorization", "password", "secret", "token",
+                                    ))), flush=True)
+                destination = Path(os.environ["RUNNER_TEMP"]) / "sdcu-reference"
+                run(sys.executable, "packaging/stage_computer_use.py", destination,
+                    "--platform", "win32", "--arch", "x86_64")
+                def manifest(path):
+                    return {p.relative_to(path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                            for p in path.rglob("*") if p.is_file() and p.suffix != ".log"}
+                installed = manifest(payload / "windows")
+                control = manifest(destination / "windows")
+                print("Native file differences", {
+                    "missing": sorted(control.keys() - installed.keys()),
+                    "extra": sorted(installed.keys() - control.keys()),
+                    "modified": sorted(k for k in installed.keys() & control.keys()
+                                       if installed[k] != control[k]),
+                }, flush=True)
+                print("Testing the freshly staged control on the same runner.", flush=True)
                 native_tools(destination)
                 raise
             return
