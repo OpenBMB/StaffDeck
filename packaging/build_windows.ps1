@@ -147,6 +147,10 @@ Copy-Item -Recurse -Force packaging\sandbox_runtime packaging\out\staffdeck\sand
 & $PY.Command @($PY.PrefixArgs) packaging\smoke_sandbox_bundle.py packaging\out\staffdeck\sandbox
 Assert-NativeCommandSucceeded "Final SRT bundle smoke test"
 
+Write-Host "==> [4c/6] Bundle StaffDeck Computer Use"
+backend\.venv\Scripts\python packaging\stage_computer_use.py packaging\out\staffdeck\computer-use --platform win32 --arch x86_64
+Assert-NativeCommandSucceeded "Windows Computer Use staging"
+
 if ($signingConfigured) {
   Write-Host "Signing bundled Windows executable payload"
   $signableExtensions = @(".exe", ".dll", ".pyd", ".node")

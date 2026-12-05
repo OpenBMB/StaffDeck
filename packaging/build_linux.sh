@@ -118,6 +118,9 @@ python3 packaging/fetch_sandbox_runtime.py packaging/sandbox_runtime
 cp -a packaging/sandbox_runtime packaging/out/staffdeck/sandbox
 python3 packaging/smoke_sandbox_bundle.py packaging/out/staffdeck/sandbox
 
+echo "==> [5c/8] Bundling StaffDeck Computer Use for X11"
+"$VENV_PY" packaging/stage_computer_use.py packaging/out/staffdeck/computer-use --platform linux --arch x86_64
+
 echo "==> [6/8] Building Debian package"
 STAGE="packaging/out/deb"
 rm -rf "$STAGE"
@@ -158,6 +161,7 @@ Version: $DEB_VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
+Depends: libx11-6, libxcomposite1, libxtst6, libxkbcommon0
 Installed-Size: $INSTALLED_SIZE
 Maintainer: OpenBMB <support@openbmb.cn>
 Description: StaffDeck desktop service
