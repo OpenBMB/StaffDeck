@@ -286,9 +286,39 @@ def test_user_home_dir_isolated_per_user(monkeypatch, tmp_path: Path) -> None:
     home_a = runner.user_home_dir("tenant-1", "user/a")
     home_b = runner.user_home_dir("tenant-1", "user-b")
     assert home_a != home_b
+    assert home_a.name == "user_a"
     assert home_a.is_dir() and home_b.is_dir()
     if os.name == "posix":
         assert stat.S_IMODE(home_a.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("tenant_id,user_key", [(".", "u1"), ("t1", "..")])
+def test_lark_profiles_reject_non_identity_components(monkeypatch, tmp_path, tenant_id, user_key):
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(runner.LarkCliRunError) as raised:
+        runner.user_home_dir(tenant_id, user_key)
+    assert raised.value.code == "LARK_CLI_PROFILE_INVALID"
+
+
+@pytest.mark.parametrize("entry", ["home", "config", "tmp"])
+def test_lark_profile_entries_are_isolated(monkeypatch, tmp_path, entry):
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    home = runner.user_home_dir("tenant-1", "u1")
+    sibling = runner.user_home_dir("tenant-1", "u2")
+    link = {"home": home.parent / "u3", "config": home / ".lark-cli", "tmp": home / "tmp"}[entry]
+    try:
+        link.symlink_to(sibling, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory aliases unavailable: {exc}")
+
+    with pytest.raises(runner.LarkCliRunError) as raised:
+        if entry == "home":
+            runner.user_home_dir("tenant-1", "u3")
+        elif entry == "config":
+            runner.configured_app_ids(home)
+        else:
+            runner.process_environment(home)
+    assert raised.value.code == "LARK_CLI_PROFILE_INVALID"
 
 
 # ---------------------------------------------------------------------------
