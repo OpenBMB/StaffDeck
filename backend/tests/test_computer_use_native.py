@@ -138,7 +138,8 @@ def test_native_computer_use_observes_click_and_typing(monkeypatch, tmp_path):
                         allow = None
                     await asyncio.sleep(0.02)
                 result = await work
-            assert bool(getattr(result, "is_error", False)) == error, result
+            assert bool(getattr(result, "is_error", False)) == error, \
+                "\n".join(getattr(item, "text", item.type) for item in result.content)
             return result
 
         async def windows_code(code, **options):

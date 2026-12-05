@@ -268,6 +268,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       STAFFDECK_QA_DIAGNOSE_WINDOWS: '1'
+      STAFFDECK_QA_WINDOWS_NATIVE_ONLY: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

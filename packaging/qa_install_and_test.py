@@ -2,6 +2,7 @@
 
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,20 @@ def verify_installer(directory):
         log = directory / "staffdeck-setup.log"
         installer = OUT / "StaffDeck-windows-x64-setup.exe"
         quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/LOG={log}"]
+        if os.environ.get("STAFFDECK_QA_WINDOWS_NATIVE_ONLY") == "1":
+            location = Path(os.environ["LOCALAPPDATA"]) / "Programs/StaffDeck"
+            run(installer, *quiet)
+            payload = location / "computer-use"
+            print("Testing the native helper at the default installed path.", flush=True)
+            try:
+                native_tools(payload)
+            except subprocess.CalledProcessError:
+                destination = Path(os.environ["RUNNER_TEMP"]) / "sdcu"
+                shutil.copytree(payload, destination)
+                print("Testing the identical payload from a short diagnostic path.", flush=True)
+                native_tools(destination)
+                raise
+            return
         try:
             run(installer, *quiet, f"/DIR={location}")
         except subprocess.CalledProcessError:
