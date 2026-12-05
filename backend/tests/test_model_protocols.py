@@ -8,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
 from app.db.models import ModelConfig
+from app.llm.connection_diagnostics import provider_error_message
 from app.llm.model_config_resolver import (
     resolve_model_config_for_runtime,
     resolve_model_config_for_verification,
@@ -67,6 +68,21 @@ def test_chat_thinking_options_are_strictly_typed() -> None:
     with pytest.raises(HTTPException) as exc_info:
         normalize_chat_protocol_options({"thinking": {"type": "disabled", "vendor": 1}})
     assert exc_info.value.detail == "MODEL_PROTOCOL_OPTIONS_INVALID"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Authorization: Bearer fixture.secret-123 rejected",
+        '{"Authorization": "Bearer fixture.secret-123"}',
+        "Upstream refused Bearer fixture.secret-123",
+        "password=fixture.secret-123",
+    ],
+)
+def test_provider_error_message_masks_credentials(error):
+    diagnostic = provider_error_message(RuntimeError(error))
+    assert "fixture.secret-123" not in diagnostic
+    assert "[redacted]" in diagnostic
 
 
 def test_fingerprint_normalizes_equivalent_base_urls() -> None:

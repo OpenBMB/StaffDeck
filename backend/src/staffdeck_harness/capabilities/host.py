@@ -284,7 +284,9 @@ class CapabilityHost:
             contract = self.registry.operations.get(operation) if self.registry else None
             if contract is None:
                 return ModuleResult(success=False, error={"code": "UNSUPPORTED_CAPABILITY",
-                    "message": "该扩展操作未注册，本次未执行业务操作。先调用 capability_describe，使用返回的版本化 operation 和资源 id，不要猜测操作名。",
+                    "message": "该扩展操作未注册，本次未执行业务操作。业务工具（SOP 里按名字点名的那些）走 "
+                    "tool_invoke + tool_id，不走 capability_invoke；确属扩展模块才先调 "
+                    "capability_describe 取回版本化 operation 与资源 id，不要猜操作名。",
                     "retryable": False, "executed": False, "next_action": "capability_describe"}), None
             from jsonschema import ValidationError, validate
 

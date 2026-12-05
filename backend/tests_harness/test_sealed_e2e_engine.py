@@ -727,7 +727,10 @@ class ContinuityModel:
         return [_chunk("sop", {"role": "assistant", "tool_calls": [{"index": 0, "id": f"control-{len(self.requests)}", "type": "function", "function": {"name": "mcp__staffdeck__submit_step_result", "arguments": args}}]}), _chunk("sop", {}, "tool_calls")]
 
 
-@pytest.mark.parametrize('submission_mode', ['valid', 'repair', 'pause_then_repair', 'exhaust', 'supervised_exhaust', 'repair_exhausted', 'resume_repair', 'resume_legacy'])
+@pytest.mark.parametrize('submission_mode', [
+    'valid', 'late_repeat', 'repair', 'pause_then_repair', 'exhaust',
+    'supervised_exhaust', 'repair_exhausted', 'resume_repair', 'resume_legacy',
+])
 def test_sop_tool_receipt_survives_next_node_serialization(db, fake_model, monkeypatch, submission_mode):
     from app.db.models import Skill, Tool
     from app.tools import ToolExecutor
@@ -754,6 +757,7 @@ def test_sop_tool_receipt_survives_next_node_serialization(db, fake_model, monke
     resumed=[]
     supervised=[]
     tool_receipts=[]
+    late_notices = []
     def execute(self, tenant, call, **kwargs):
         calls.append(tenant.name)
         return ToolResult(tool_name=tenant.name,success=True,data={"marker":"real-receipt"})
@@ -782,6 +786,15 @@ def test_sop_tool_receipt_survives_next_node_serialization(db, fake_model, monke
         def call(name,args,identifier):
             return [_chunk(identifier,{"tool_calls":[{"index":0,"id":identifier,"type":"function",
                 "function":{"name":name,"arguments":json.dumps(args)}}]}),_chunk(identifier,{},"tool_calls")]
+        last_call = messages[-1].get("tool_call_id") if messages else None
+        if submission_mode == "late_repeat" and last_call == "submit-next":
+            return call(
+                "mcp__staffdeck__tool_invoke", {"tool_id": tool.id, "arguments": {}},
+                "repeat-after-completion",
+            )
+        if last_call == "repeat-after-completion":
+            late_notices.append(str(messages[-1].get("content") or ""))
+            return [_chunk("done", {"content": "tool done"}), _chunk("done", {}, "stop")]
         if messages and messages[-1].get("role")=="tool" and str(messages[-1].get("tool_call_id","")).startswith("submit"):
             return [_chunk("done",{"content":"RECEIPT-END-OK" if final_node else "tool done"}),_chunk("done",{},"stop")]
         if final_node:
@@ -835,6 +848,10 @@ def test_sop_tool_receipt_survives_next_node_serialization(db, fake_model, monke
         assert len(repair_requests)==1
     if submission_mode=='exhaust':
         assert len(bad_submissions)>=3
+    if submission_mode == "late_repeat":
+        assert len(late_notices) == 1
+        assert "finish_step" in late_notices[0]
+        assert "real-receipt" not in late_notices[0]
     assert response.runtime_error_code is None,(response.reply,script_trace[-4:])
     assert calls==[tool.name] and final_phases
     assert "RECEIPT-END-OK" in response.reply and response.session_state.active_skill_id is None
