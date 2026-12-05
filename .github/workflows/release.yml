@@ -15,6 +15,10 @@ on:
         description: "Retest the Windows installer from the QA build"
         type: boolean
         default: false
+      build_qa_intel:
+        description: "Build an ad-hoc signed Intel Mac test package"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ concurrency:
 
 jobs:
   checks:
-    if: github.event_name != 'workflow_dispatch' || !inputs.retest_windows
+    if: github.event_name != 'workflow_dispatch' || (!inputs.retest_windows && !inputs.build_qa_intel)
     uses: ./.github/workflows/oss-checks.yml
 
   build:
@@ -285,3 +289,36 @@ jobs:
         run: |
           python -m pip install -e 'backend[dev]' pillow
           python packaging/qa_install_and_test.py
+
+  build-qa-intel-macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_qa_intel
+    runs-on: macos-15-intel
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.19.0'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Prepare the same public sources for the Intel runner
+        env:
+          QA_VERSION: ${{ inputs.version }}
+        run: |
+          python packaging/stamp_release.py "$QA_VERSION" >> "$GITHUB_ENV"
+          npm install --global pnpm@11.7.0
+          python prepare.py --without-backend
+      - name: Build the Intel Mac QA disk image
+        id: intel_image
+        env:
+          SKIP_FRONTEND: '1'
+          STAFFDECK_MACOS_ARCH: x86_64
+        run: bash packaging/build_macos.sh
+      - name: Install and test both features from the disk image
+        run: python packaging/qa_install_and_test.py
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.intel_image.outcome == 'success'
+        with:
+          name: staffdeck-macos-15-intel-qa
+          path: packaging/out/StaffDeck-macos-x86_64.dmg
