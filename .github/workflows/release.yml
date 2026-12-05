@@ -11,6 +11,10 @@ on:
         description: "Version used for manual packaging runs"
         required: true
         default: "0.6.0"
+      retest_windows:
+        description: "Retest the Windows installer from the QA build"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +25,7 @@ concurrency:
 
 jobs:
   checks:
+    if: github.event_name != 'workflow_dispatch' || !inputs.retest_windows
     uses: ./.github/workflows/oss-checks.yml
 
   build:
@@ -252,3 +257,31 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/StaffDeck-*
+
+  retest-windows-installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.retest_windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONUTF8: '1'
+      STAFFDECK_QA_DIAGNOSE_WINDOWS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Retrieve the exact installer from the QA build
+        uses: actions/download-artifact@v8
+        with:
+          name: staffdeck-windows-latest
+          run-id: 47473833899
+          github-token: ${{ github.token }}
+          path: packaging/out
+      - name: Retest the previously built Windows installer
+        shell: bash
+        run: |
+          python -m pip install -e 'backend[dev]' pillow
+          python packaging/qa_install_and_test.py
