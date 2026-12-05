@@ -152,6 +152,7 @@ jobs:
         run: ${{ matrix.script }}
 
       - name: Native OSS login and CLI acceptance
+        if: github.event_name != 'workflow_dispatch'
         timeout-minutes: 18
         shell: bash
         run: |
@@ -161,6 +162,22 @@ jobs:
             python packaging/smoke_oss.py --server packaging/out/staffdeck/staffdeck.exe --cli packaging/out/staffdeck/staffdeck-cli.exe --restart-with-cli
           else
             python packaging/smoke_oss.py --server packaging/out/staffdeck/staffdeck --cli packaging/out/staffdeck/staffdeck-cli --restart-with-cli
+          fi
+
+      - name: Test the installed feature packages
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 28
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get install -y xvfb xauth python3-tk
+            python -m pip install -e 'backend[dev]' pillow
+            XDG_SESSION_TYPE=x11 xvfb-run -a python packaging/qa_install_and_test.py
+          elif [[ "$RUNNER_OS" == "Windows" ]]; then
+            python -m pip install -e 'backend[dev]' pillow
+            python packaging/qa_install_and_test.py
+          else
+            python packaging/qa_install_and_test.py
           fi
 
       - name: Windows general-skill smoke (python runtime)

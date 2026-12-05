@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--restart-with-cli', action='store_true',
                         help='Restart persisted data using the console serve command')
+    parser.add_argument('--qa-features', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='staffdeck-native-smoke-') as temporary:
         data = Path(temporary)
@@ -28,6 +29,11 @@ def main():
                    STAFFDECK_BASE_URL=f'http://127.0.0.1:{port}', STAFFDECK_TENANT_ID='tenant_demo')
         for key in ('APP_SECRET','DATABASE_URL','STAFFDECK_API_KEY','STAFFDECK_INITIAL_ADMIN_PASSWORD'):
             env.pop(key, None)
+        if args.qa_features:
+            for key in ('HARNESS_V3_ROOT', 'HARNESS_V3_HOME', 'STAFFDECK_COMPUTER_USE_ROOT'):
+                env.pop(key, None)
+            env.update(ULTRARAG_DOTENV=os.devnull, HARNESS_V3_ENABLED='true',
+                       HARNESS_V3_FALLBACK_TO_V2='false')
         with (data/'launcher.log').open('w') as log:
             def start_server(executable=None):
                 print('OSS smoke: starting server', flush=True)
@@ -75,6 +81,9 @@ def main():
                 print('OSS smoke: CLI logout', flush=True)
                 subprocess.run([cli,'logout'],env=env,check=True,timeout=90)
                 print('OSS login, defaults, restart persistence and CLI acceptance passed.',flush=True)
+                if args.qa_features:
+                    from qa_installed_features import exercise_features
+                    exercise_features(env['STAFFDECK_BASE_URL'])
             except Exception:
                 log.flush()
                 # Do not print settings, installation secrets or profile credentials.
