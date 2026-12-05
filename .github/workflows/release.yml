@@ -131,7 +131,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev build-essential libfuse2
+          sudo apt-get install -y ruby ruby-dev build-essential libfuse2 libx11-dev libxcomposite-dev libxtst-dev libxkbcommon-dev
           sudo gem install --no-document fpm
           wget -O appimagetool https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
@@ -139,6 +139,11 @@ jobs:
       - name: Windows tools
         if: runner.os == 'Windows'
         run: choco install innosetup -y
+
+      - uses: actions/setup-dotnet@v5
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Build
         env:

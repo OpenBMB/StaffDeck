@@ -16,6 +16,11 @@
 - 每个平台先执行 `prepare.py --without-backend` 构建前端和运行时，原生脚本再安装
   后端及本地 SDK，使用 `SKIP_FRONTEND=1` 复用已验证的前端产物。
 - 原生包同时携带桌面入口和 `staffdeck-cli`。发布检查会执行 CLI 帮助、员工列表及登录验收。
+- macOS 和 Windows x64 安装包默认附带 StaffDeck Computer Use，底层使用固定版本的 DeepSeek Harness。
+  在本机的个人聊天中选择「操作电脑」，然后授权目标应用。macOS 首次使用还要为 StaffDeck Computer Use
+  开启辅助功能和屏幕录制。
+- Linux x64 的 DEB 和 AppImage 自带 X11 窗口助手。授权窗口后可截图、点击以及输入当前键盘布局支持的文字。
+  使用 X11 桌面登录。Wayland 和无图形桌面环境下不显示「操作电脑」。
 - 重启验收从桌面入口切换到控制台的 `staffdeck serve`，使用同一数据库并验证原登录凭据。
 - 源码 ZIP 从当前公开 Git 工作树的已跟踪文件生成，附 SHA-256 校验；不包含
   `.env`、数据库、模型密钥、构建缓存、企业前端、内部模块或内部构建机协议。
@@ -36,4 +41,6 @@ python3 packaging/source_release.py --version 0.6.0 --output oss-source-output
 
 原生构建分别使用 `packaging/build_macos.sh`、`packaging/build_linux.sh` 或
 `packaging/build_windows.ps1`，设置 `VERSION` 和 `SKIP_FRONTEND=1`。
+Windows 自行打包需要 Git 和 .NET 10 SDK，安装包自带运行时。
+Linux 自行打包需要 `pkg-config`、C 编译器以及 X11、XComposite、XTest 和 xkbcommon 开发库。
 只能在对应系统和架构上验证原生产物。合并 PR 不会自动创建 tag 或发布 Release。

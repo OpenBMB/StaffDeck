@@ -315,6 +315,7 @@ class HarnessV3Engine(TurnCoordinator):
             module_registry=self.registry,
             attachments_text="",
             client_turn_id=request.client_turn_id,
+            computer_use=getattr(request, "_computer_use", None),
             run_id_provider=lambda: self.active_run_id or "",
             run_attempt_provider=lambda: self.active_frame_attempt_no or 1,
             live_stream=getattr(self, "_allow_frame_stream", True) and not self.supervision_required(active_skill),
