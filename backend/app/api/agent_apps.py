@@ -35,8 +35,8 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session
 
 from app.api.app_usage import bump_app_usage
@@ -74,6 +74,22 @@ from app.db.models import ModelConfig, User
 from app.llm import LLMClient, LLMError
 from app.llm.model_config_resolver import resolve_model_config_for_runtime
 from app.observability.spans import llm_operation
+from app.ota_review.import_schemas import (
+    OtaReviewImportColumnMap,
+    OtaReviewImportCreateResponse,
+    OtaReviewImportJobDetailResponse,
+    OtaReviewImportJobListResponse,
+    OtaReviewImportJobView,
+    OtaReviewImportProfilesResponse,
+    OtaReviewRetryRequest,
+)
+from app.ota_review.import_service import (
+    create_import_job,
+    get_job,
+    list_import_profiles,
+    list_jobs,
+    retry_job,
+)
 from app.ota_review.model_profile import OtaReviewError
 from app.ota_review.schemas import (
     OtaReviewApiAccessResponse,
@@ -733,3 +749,130 @@ def ota_review_run(
         return execute_ota_review(request, tenant_id=tenant_id)
     except OtaReviewError as exc:
         raise _ota_http_error(exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# OTA Excel 导入增量（T14）：端点 1/2/3/4/6
+# ---------------------------------------------------------------------------
+#
+# 仍是薄壳：解析、租户隔离、状态机、错误码全在 `app.ota_review.import_service`。
+# 这里只做四件事：登录态取 tenant_id、读请求、把 OtaReviewError 翻译出去、
+# 把结构不合法的 column_map_json 交给框架口径的 422。端点 5 / 7（同步）由
+# T16 / T18 追加，本段不碰。
+
+
+def _parse_column_map(column_map_json: str | None) -> OtaReviewImportColumnMap | None:
+    """手工列映射是 JSON 字符串；结构不合法按框架口径返回 422（无 X-Error-Code）。"""
+
+    if not column_map_json:
+        return None
+    try:
+        return OtaReviewImportColumnMap.model_validate_json(column_map_json)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/ota-review:import", response_model=OtaReviewImportCreateResponse)
+def ota_review_import(
+    file: UploadFile = File(...),
+    column_map_json: str | None = Form(default=None),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportCreateResponse:
+    """上传 .xlsx：同步完成表头识别与逐行落库，随后交给调度器。
+
+    `tenant_id` 取登录态；文件后缀/大小/租户并发/表头匹配等业务校验统一由
+    service 抛 `OtaReviewError`，经 `_ota_http_error()` 带出 `X-Error-Code`。
+    """
+
+    tenant_id = current_user.tenant_id
+    ensure_tenant(db, tenant_id)
+    override = _parse_column_map(column_map_json)
+    data = file.file.read()
+    try:
+        return create_import_job(
+            db,
+            tenant_id=tenant_id,
+            user_id=current_user.id,
+            filename=file.filename or "",
+            data=data,
+            override=override,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+@router.get("/ota-review:jobs", response_model=OtaReviewImportJobListResponse)
+def ota_review_import_jobs(
+    status: str | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportJobListResponse:
+    """当前租户的导入任务列表（前端每 5s 轮询）。"""
+
+    return list_jobs(
+        db,
+        tenant_id=current_user.tenant_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/ota-review:jobs:{job_id}", response_model=OtaReviewImportJobDetailResponse)
+def ota_review_import_job_detail(
+    job_id: str,
+    row_offset: int = Query(default=0, ge=0),
+    row_limit: int = Query(default=50, ge=1, le=200),
+    analysis_status: str | None = None,
+    sync_status: str | None = None,
+    include_source: bool = False,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportJobDetailResponse:
+    """任务详情与行明细；原表字段默认不下发，`include_source=true` 才带。"""
+
+    try:
+        return get_job(
+            db,
+            tenant_id=current_user.tenant_id,
+            job_id=job_id,
+            row_offset=row_offset,
+            row_limit=row_limit,
+            analysis_status=analysis_status,
+            sync_status=sync_status,
+            include_source=include_source,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+@router.post("/ota-review:jobs:{job_id}:retry", response_model=OtaReviewImportJobView)
+def ota_review_import_job_retry(
+    job_id: str,
+    request: OtaReviewRetryRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportJobView:
+    """重试失败行（默认）；正在执行的任务返回 409。"""
+
+    try:
+        return retry_job(
+            db,
+            tenant_id=current_user.tenant_id,
+            job_id=job_id,
+            only_failed=request.only_failed,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+@router.get("/ota-review:import-profiles", response_model=OtaReviewImportProfilesResponse)
+def ota_review_import_profiles(
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportProfilesResponse:
+    """profile 注册表（P1 手工映射下拉的数据源）；只读配置，无租户数据。"""
+
+    return list_import_profiles()
