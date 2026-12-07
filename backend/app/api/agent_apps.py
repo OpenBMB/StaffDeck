@@ -82,6 +82,8 @@ from app.ota_review.import_schemas import (
     OtaReviewImportJobView,
     OtaReviewImportProfilesResponse,
     OtaReviewRetryRequest,
+    OtaReviewSyncRequest,
+    OtaReviewSyncResponse,
 )
 from app.ota_review.import_service import (
     create_import_job,
@@ -90,6 +92,7 @@ from app.ota_review.import_service import (
     list_jobs,
     retry_job,
 )
+from app.ota_review.hearts import sync_job
 from app.ota_review.model_profile import OtaReviewError
 from app.ota_review.schemas import (
     OtaReviewApiAccessResponse,
@@ -876,3 +879,31 @@ def ota_review_import_profiles(
     """profile 注册表（P1 手工映射下拉的数据源）；只读配置，无租户数据。"""
 
     return list_import_profiles()
+
+
+# ---------------------------------------------------------------------------
+# T16：端点 5 —— HEARTS 同步（占位实现）
+# ---------------------------------------------------------------------------
+#
+# 薄壳：租户隔离、行筛选、payload 组装、状态回写全在 `app.ota_review.hearts`。
+# 这里只把 `OtaReviewError` 翻译成 `HTTPException`（含 X-Error-Code）。
+
+
+@router.post("/ota-review:sync", response_model=OtaReviewSyncResponse)
+def ota_review_sync(
+    request: OtaReviewSyncRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewSyncResponse:
+    """把已分析完成的行同步至 HEARTS 系统（当前为占位 stub）。"""
+
+    try:
+        return sync_job(
+            db,
+            tenant_id=current_user.tenant_id,
+            job_id=request.job_id,
+            url_override=request.url,
+            row_indices=request.row_indices,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
