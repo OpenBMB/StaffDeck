@@ -19,6 +19,13 @@ const user: EnterpriseAuthUser = {
   role: 'member',
 };
 
+const adminUser: EnterpriseAuthUser = {
+  ...user,
+  id: 'user-admin',
+  username: 'admin',
+  role: 'admin',
+};
+
 function modelConfig(overrides: Partial<ModelConfigRead> = {}): ModelConfigRead {
   return {
     id: 'model-1',
@@ -437,7 +444,7 @@ describe('AgentAppPage', () => {
         }
         return jsonResponse({});
       }));
-      renderPage('ota-review');
+      renderPage('ota-review', adminUser);
 
       expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
       expect(await screen.findByText('← 返回 Agent 广场')).toBeTruthy();
@@ -446,16 +453,16 @@ describe('AgentAppPage', () => {
       expect((screen.getByRole('button', { name: /开始分析/ }) as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('普通成员也能打开，不会被弹回广场', async () => {
-      vi.stubGlobal('fetch', vi.fn(async () => jsonCapable({
-        catalog_version: '1203',
-        content_sha1: 'sha1',
-        stats: { dimensions: 7, categories: 24, details: 54 },
-        tags: [],
-      })));
-      renderPage('ota-review');
+    it('未授权成员深链打开：显示无权限页，不渲染工作台', async () => {
+      const fetchMock = vi.fn(async () => jsonCapable({}));
+      vi.stubGlobal('fetch', fetchMock);
+      renderPage('ota-review'); // 默认 member，清单 access 未列他
 
-      expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
+      expect(await screen.findByTestId('agent-app-no-permission')).toBeTruthy();
+      expect(screen.getByText('无权限，请联系管理员')).toBeTruthy();
+      expect(screen.queryByText('Agent 广场 · OTA 渠道评价分析')).toBeNull();
+      // 无权限页不应该去拉标签库 / 模型配置
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

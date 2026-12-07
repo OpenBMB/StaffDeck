@@ -50,6 +50,8 @@ from app.ota_review.schemas import (
     OtaReviewBatchResponse,
     OtaReviewModelInfo,
 )
+from app.security import agent_app_access
+from app.security.agent_app_access import ACCESS_DENIED_DETAIL
 from app.security.auth import create_access_token
 
 AGENT_APPS_PATH = Path(__file__).resolve().parent.parent / "app" / "api" / "agent_apps.py"
@@ -136,6 +138,15 @@ def app() -> FastAPI:
                 password_hash="x",
             )
         )
+        db.add(
+            User(
+                id="user_admin",
+                tenant_id="tenant_ota",
+                username="ota_admin",
+                role="admin",
+                password_hash="x",
+            )
+        )
         db.commit()
 
     def session_override() -> Iterator[Session]:
@@ -154,6 +165,19 @@ def token() -> str:
             tenant_id="tenant_ota",
             username="ota_user",
             role="member",
+            password_hash="x",
+        )
+    )
+
+
+@pytest.fixture()
+def admin_token() -> str:
+    return create_access_token(
+        User(
+            id="user_admin",
+            tenant_id="tenant_ota",
+            username="ota_admin",
+            role="admin",
             password_hash="x",
         )
     )
@@ -705,3 +729,87 @@ def test_ota_constants_match_single_source() -> None:
     assert agent_apps.OTA_REVIEW_OPEN_API_DOCS_PATH == OTA_REVIEW_OPEN_API_DOCS_PATH
     # app key 必须等于 catalog id，否则热门榜反查不到工作台路由
     assert agent_apps.OTA_REVIEW_APP_KEY == FEATURE_KEY
+
+# ---------------------------------------------------------------- 使用权限（agent-catalog.json access）
+
+
+def _fake_ok_execute(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    seen: dict[str, Any] = {}
+
+    def fake_execute(request: Any, *, tenant_id: str, **_kwargs: Any) -> OtaReviewBatchResponse:
+        seen["tenant_id"] = tenant_id
+        return _ok_response()
+
+    monkeypatch.setattr(agent_apps, "execute_ota_review", fake_execute)
+    return seen
+
+
+def test_run_rejected_for_member_not_in_allowlist(
+    client: TestClient, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清单 access 没列这个成员 → 403，文案与前端「无权限，请联系管理员」一致。"""
+
+    monkeypatch.setattr(
+        agent_app_access, "load_agent_access_rules", lambda: {"ota-review": []}
+    )
+    called: dict[str, Any] = {}
+    monkeypatch.setattr(
+        agent_apps,
+        "execute_ota_review",
+        lambda *a, **k: called.update(k) or _ok_response(),
+    )
+
+    response = client.post(
+        RUN_PATH, headers=_auth(token), json={"reviews": [{"text": "还不错"}]}
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json() == {"detail": ACCESS_DENIED_DETAIL}
+    assert called == {}, "权限校验必须在调模型之前"
+
+
+def test_jobs_endpoint_rejected_for_member_not_in_allowlist(
+    client: TestClient, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        agent_app_access, "load_agent_access_rules", lambda: {"ota-review": ["someone-else"]}
+    )
+    response = client.get(f"{BASE}/ota-review:jobs", headers=_auth(token))
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == ACCESS_DENIED_DETAIL
+
+
+def test_configured_member_and_admin_can_run(
+    client: TestClient,
+    token: str,
+    admin_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_app_access,
+        "load_agent_access_rules",
+        lambda: {"ota-review": ["ota_user"]},
+    )
+    _fake_ok_execute(monkeypatch)
+
+    member = client.post(
+        RUN_PATH, headers=_auth(token), json={"reviews": [{"text": "还不错"}]}
+    )
+    assert member.status_code == 200, member.text
+
+    admin = client.post(
+        RUN_PATH, headers=_auth(admin_token), json={"reviews": [{"text": "还不错"}]}
+    )
+    assert admin.status_code == 200, admin.text
+
+
+def test_catalog_endpoint_stays_open_for_denied_member(
+    client: TestClient, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """标签库是只读参考资料，不挂使用权限；被拒成员仍可打开标签树。"""
+
+    monkeypatch.setattr(
+        agent_app_access, "load_agent_access_rules", lambda: {"ota-review": []}
+    )
+    response = client.get(CATALOG_PATH, headers=_auth(token))
+    assert response.status_code == 200, response.text

@@ -108,6 +108,7 @@ from app.ota_review.service import (
     catalog_response,
     execute_ota_review,
 )
+from app.security.agent_app_access import require_agent_app_access
 from app.security.auth import get_current_user
 from app.security.tenant import ensure_tenant
 
@@ -693,6 +694,11 @@ OTA_REVIEW_OPEN_API_DOCS_PATH = "/api/v1/docs"
 #: （前端 `openHotItem` 靠 `findAgentCatalogEntry(ref_id)` 反查工作台路由）。
 OTA_REVIEW_APP_KEY = "ota-review"
 
+#: OTA 企业端接口的统一使用权限依赖（清单里 `access.allowed_users`，
+#: 见 `app.security.agent_app_access`）。`catalog` / `api-access` / `import-profiles`
+#: 是只读配置信息，不挂这个依赖。
+_OTA_ACCESS = [Depends(require_agent_app_access(OTA_REVIEW_APP_KEY))]
+
 
 def _ota_http_error(exc: OtaReviewError) -> HTTPException:
     """把服务层的 `OtaReviewError` 翻译成 `HTTPException`。
@@ -737,7 +743,11 @@ def ota_review_api_access() -> OtaReviewApiAccessResponse:
     return access_response()
 
 
-@router.post("/ota-review:run", response_model=OtaReviewBatchResponse)
+@router.post(
+    "/ota-review:run",
+    response_model=OtaReviewBatchResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_run(
     request: OtaReviewBatchRequest,
     db: Session = Depends(get_session),
@@ -778,7 +788,11 @@ def _parse_column_map(column_map_json: str | None) -> OtaReviewImportColumnMap |
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/ota-review:import", response_model=OtaReviewImportCreateResponse)
+@router.post(
+    "/ota-review:import",
+    response_model=OtaReviewImportCreateResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_import(
     file: UploadFile = File(...),
     column_map_json: str | None = Form(default=None),
@@ -808,7 +822,11 @@ def ota_review_import(
         raise _ota_http_error(exc) from exc
 
 
-@router.post("/ota-review:import:preview", response_model=OtaReviewImportPreviewResponse)
+@router.post(
+    "/ota-review:import:preview",
+    response_model=OtaReviewImportPreviewResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_import_preview(
     file: UploadFile = File(...),
     column_map_json: str | None = Form(default=None),
@@ -838,7 +856,11 @@ def ota_review_import_preview(
         raise _ota_http_error(exc) from exc
 
 
-@router.get("/ota-review:jobs", response_model=OtaReviewImportJobListResponse)
+@router.get(
+    "/ota-review:jobs",
+    response_model=OtaReviewImportJobListResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_import_jobs(
     status: str | None = None,
     limit: int = Query(default=20, ge=1, le=100),
@@ -857,7 +879,11 @@ def ota_review_import_jobs(
     )
 
 
-@router.get("/ota-review:jobs:{job_id}", response_model=OtaReviewImportJobDetailResponse)
+@router.get(
+    "/ota-review:jobs:{job_id}",
+    response_model=OtaReviewImportJobDetailResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_import_job_detail(
     job_id: str,
     row_offset: int = Query(default=0, ge=0),
@@ -885,7 +911,11 @@ def ota_review_import_job_detail(
         raise _ota_http_error(exc) from exc
 
 
-@router.post("/ota-review:jobs:{job_id}:retry", response_model=OtaReviewImportJobView)
+@router.post(
+    "/ota-review:jobs:{job_id}:retry",
+    response_model=OtaReviewImportJobView,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_import_job_retry(
     job_id: str,
     request: OtaReviewRetryRequest,
@@ -922,7 +952,11 @@ def ota_review_import_profiles(
 # 这里只把 `OtaReviewError` 翻译成 `HTTPException`（含 X-Error-Code）。
 
 
-@router.post("/ota-review:sync", response_model=OtaReviewSyncResponse)
+@router.post(
+    "/ota-review:sync",
+    response_model=OtaReviewSyncResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_sync(
     request: OtaReviewSyncRequest,
     db: Session = Depends(get_session),
@@ -950,7 +984,11 @@ def ota_review_sync(
 # 结果区两条路径共用一个前端 handler，响应 schema 也完全一致。
 
 
-@router.post("/ota-review:sync-inline", response_model=OtaReviewSyncResponse)
+@router.post(
+    "/ota-review:sync-inline",
+    response_model=OtaReviewSyncResponse,
+    dependencies=_OTA_ACCESS,
+)
 def ota_review_sync_inline(
     request: OtaReviewSyncInlineRequest,
     db: Session = Depends(get_session),

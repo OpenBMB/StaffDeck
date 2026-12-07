@@ -33,6 +33,9 @@ if sys.platform == "win32" and ICO.exists():
 
 datas = [
     (str(DIST), "frontend-enterprise/dist"),
+    # Agent 广场清单：前端构建时已打进 bundle，后端也要读同一份做接口级使用权限
+    # （app.security.agent_app_access 的候选路径之一是 _MEIPASS/config/）。
+    (str(REPO / "frontend-enterprise" / "src" / "data" / "agent-catalog.json"), "config"),
     (str(VERSION_FILE), "."),
     (str(ASSETS / "staffdeck.png"), "packaging/assets"),
     (str(BACKEND / "app" / "llm" / "prompts"), "app/llm/prompts"),

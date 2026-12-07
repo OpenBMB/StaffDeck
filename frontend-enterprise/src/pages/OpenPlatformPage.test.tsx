@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { notify } from '@/components/ui';
 import { I18nProvider } from '@/i18n';
 import type { EnterpriseAuthUser } from '@/auth';
 import { findAgentCatalogEntry } from '@/lib/agentCatalog';
@@ -334,5 +335,63 @@ describe('广场员工「使用员工」落点', () => {
     expect(
       requestedPaths(fetchMock).some((path) => path.includes('/api/chat/agents/agent-1/use')),
     ).toBe(true);
+  });
+});
+
+
+describe('Agent 广场使用权限', () => {
+  const otaEntry = findAgentCatalogEntry('ota-review')!;
+  const member: EnterpriseAuthUser = {
+    id: 'user-member',
+    username: 'member',
+    tenant_id: 'tenant_demo',
+    role: 'member',
+  };
+
+  function renderWithWorkspaceRoute(currentUser: EnterpriseAuthUser) {
+    return render(
+      <I18nProvider>
+        <MemoryRouter initialEntries={['/enterprise/platform/agent-apps']}>
+          <Routes>
+            <Route
+              path="/enterprise/platform/:kind"
+              element={(
+                <OpenPlatformPage
+                  currentUser={currentUser}
+                  isAdmin={currentUser.role === 'admin'}
+                />
+              )}
+            />
+            <Route path="/enterprise/agent-apps/:entryId" element={<LocationEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nProvider>,
+    );
+  }
+
+  it('未授权成员点「立即使用」：提示无权限，不跳工作台', async () => {
+    const user = userEvent.setup();
+    stubPlatformFetch();
+    const errorSpy = vi.spyOn(notify, 'error');
+    renderWithWorkspaceRoute(member);
+
+    await user.click(await screen.findByRole('button', { name: new RegExp(otaEntry.name) }));
+    await user.click(await screen.findByRole('button', { name: '立即使用' }));
+
+    expect(errorSpy).toHaveBeenCalledWith('无权限，请联系管理员');
+    expect(screen.queryByTestId('nav-target')).toBeNull();
+  });
+
+  it('管理员点「立即使用」：进入 OTA 工作台', async () => {
+    const user = userEvent.setup();
+    stubPlatformFetch();
+    renderWithWorkspaceRoute(admin);
+
+    await user.click(await screen.findByRole('button', { name: new RegExp(otaEntry.name) }));
+    await user.click(await screen.findByRole('button', { name: '立即使用' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('nav-target').textContent).toBe('/enterprise/agent-apps/ota-review'),
+    );
   });
 });

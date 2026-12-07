@@ -227,6 +227,13 @@ class Settings(BaseSettings):
     # 并在正文末尾标注，避免一本几百页的标书把 worker 占满。
     knowledge_ocr_max_pages: int = 300
 
+    # ---- Agent 广场（定制 Agent 清单 / 使用权限）----
+    # 前端 `agent-catalog.json` 的路径：后端也读同一份文件做接口级权限校验
+    # （见 app.security.agent_app_access）。留空时按「backend/config →
+    # frontend-enterprise/src/data → 打包 _MEIPASS/config」顺序探测；
+    # 部署环境清单不在上述位置时用本项显式指定。
+    agent_catalog_path: str = ""
+
     # ---- OTA 渠道评价分析（Agent 广场「ota-review」）----
     # 功能键是一等公民：贯穿配置文件 features key、用量表、API 响应与日志。
     ota_review_feature_key: str = "ota-review"

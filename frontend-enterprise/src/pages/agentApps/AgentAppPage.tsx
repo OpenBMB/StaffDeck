@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import AppHeader from '@/components/AppHeader';
 import { Button as UIButton } from '@/components/ui/button';
 import { type EnterpriseAuthUser } from '@/auth';
-import { findAgentCatalogEntry } from '@/lib/agentCatalog';
+import { canUseAgentCatalogEntry, findAgentCatalogEntry } from '@/lib/agentCatalog';
 import DecisionAssistantPage from '@/pages/decision/DecisionAssistantPage';
 
 import DocReviewWorkspace from './DocReviewWorkspace';
@@ -31,6 +31,35 @@ export default function AgentAppPage({ currentUser, onLogout }: AgentAppPageProp
   const { entryId } = useParams<{ entryId: string }>();
   const navigate = useNavigate();
   const entry = findAgentCatalogEntry(entryId);
+
+  /**
+   * 清单里配了 `access` 的 Agent（当前是 OTA 渠道评价分析）只对管理员 / 授权成员开放。
+   *
+   * 深链与广场入口都绕不开这里：就算直接把 URL 发给别人，也只会落到无权限页。
+   * 后端接口同样有校验（见 `app.security.agent_app_access`），前端只负责即时提示。
+   */
+  if (entry && !canUseAgentCatalogEntry(entry, currentUser)) {
+    return (
+      <div className="min-h-full box-border px-[48px] pt-[20px] pb-[43px] max-[900px]:px-[16px]">
+        <AppHeader className="mb-[16px]" onLogout={onLogout} userName={currentUser?.username} title="Agent 广场" />
+        <div
+          data-testid="agent-app-no-permission"
+          className="grid min-h-[320px] place-items-center content-center gap-[12px] rounded-[20px] bg-white px-[20px] py-[48px] text-center shadow-[0_-4px_16px_0_rgba(0,0,0,0.05)]"
+        >
+          <span className="text-[15px] font-medium text-[#18181a]">无权限，请联系管理员</span>
+          <span className="text-[12px] leading-[1.7] text-[#6d6d72]">
+            {`Agent「${entry.name}」仅对管理员或已授权成员开放。如需使用，请联系管理员开通。`}
+          </span>
+          <UIButton
+            onClick={() => navigate(AGENT_APPS_PLAZA_PATH)}
+            className="h-8 rounded-[10px] bg-[#18181a] px-5 text-[12px] font-normal text-white hover:bg-[#303030]"
+          >
+            返回 Agent 广场
+          </UIButton>
+        </div>
+      </div>
+    );
+  }
 
   if (entry && entry.capability === 'slides') {
     return <SlidesMakerWorkspace entry={entry} currentUser={currentUser} onLogout={onLogout} />;

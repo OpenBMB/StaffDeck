@@ -87,7 +87,13 @@ import {
   useStaggerReveal,
 } from '@/lib/motion';
 import { animate, spring } from 'animejs';
-import { agentCatalogMeta, listAgentCatalog, type AgentCatalogEntry } from '@/lib/agentCatalog';
+import {
+  agentCatalogMeta,
+  canUseAgentCatalogEntry,
+  findAgentCatalogEntry,
+  listAgentCatalog,
+  type AgentCatalogEntry,
+} from '@/lib/agentCatalog';
 
 const ENTERPRISE_AGENT_STORAGE_KEY = 'ultrarag_enterprise_agent_scope';
 
@@ -888,6 +894,13 @@ export default function OpenPlatformPage({
       const entryId = itemId || platformItems['agent-apps'][0]?.id;
       if (!entryId) {
         notify.warning('Agent 广场暂无可用 Agent');
+        return;
+      }
+      // 清单里配了 access 的 Agent（当前是 OTA 渠道评价分析）：非管理员 / 未授权成员
+      // 点「使用」直接提示，不跳工作台；深链也由 AgentAppPage 兜住。
+      const entry = findAgentCatalogEntry(entryId);
+      if (entry && !canUseAgentCatalogEntry(entry, currentUser)) {
+        notify.error('无权限，请联系管理员');
         return;
       }
       navigate(`/enterprise/agent-apps/${encodeURIComponent(entryId)}`);

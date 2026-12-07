@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_note": "Agent 广场的定制 Agent 清单。prompt 是该 Agent 预留的固定口径（如「旅文汇报样式」），当前使用页面不展示勾选项、默认不随生成请求下发。",
+  "_note": "Agent 广场的定制 Agent 清单。prompt 是该 Agent 预留的固定口径（如「旅文汇报样式」），当前使用页面不展示勾选项、默认不随生成请求下发。access 是使用权限：不写 access = 所有人可用；写了 access 但 allowed_users 为空 = 仅管理员；allowed_users 里填用户名（username）或用户 id 即可放行（管理员始终可用）。后端读同一份文件做接口校验（按 mtime 自动重载）；前端入口权限随构建产物，改完需重新构建前端。",
   "agents": [
     {
       "id": "slides-maker",
@@ -79,7 +79,10 @@
       "tags": ["评价打标", "批量", "正负向", "开放API"],
       "entry": "ota-review",
       "capability": "ota-review",
-      "status": "active"
+      "status": "active",
+      "access": {
+        "allowed_users": []
+      }
     }
   ]
 }

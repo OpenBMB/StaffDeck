@@ -10,4 +10,23 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 os.environ["REDIS_HOST"] = ""
+
+
+@pytest.fixture(autouse=True)
+def _open_agent_app_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试默认不启用 Agent 广场的使用权限。
+
+    权限规则读的是真实 `agent-catalog.json`（默认 OTA 仅管理员可用），若不放开，
+    所有用 member 身份调 OTA 企业端接口的既有用例都会变成 403，测的不再是它们
+    本来要守的东西。权限本身的读取/判定/接口闸门在
+    `tests/test_agent_app_access.py` 与 `tests/test_ota_review_api.py` 里单独覆盖，
+    那些用例会自己再 monkeypatch 这份桩。
+    """
+
+    from app.security import agent_app_access
+
+    monkeypatch.setattr(agent_app_access, "load_agent_access_rules", dict)
+    agent_app_access.reset_agent_access_cache()
