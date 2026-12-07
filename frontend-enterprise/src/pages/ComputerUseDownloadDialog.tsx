@@ -32,7 +32,7 @@ export default function ComputerUseDownloadDialog({ primary }: { primary: boolea
           variant={primary ? 'default' : 'outline'}
           className={primary ? 'computer-use-launch-button' : 'computer-use-secondary-action'}
         >
-          <Download size={16} aria-hidden="true" />{t('下载桌面版')}
+          <Download size={16} aria-hidden="true" />{t('下载 StaffDeck 安装包')}
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -41,9 +41,9 @@ export default function ComputerUseDownloadDialog({ primary }: { primary: boolea
         className="flex max-h-[calc(100dvh-24px)] flex-col gap-0 overflow-hidden rounded-2xl bg-white p-0 sm:max-w-[480px]"
       >
         <header className="relative shrink-0 bg-[#142136] px-5 pt-5 pb-4 pr-12 text-white sm:px-6 sm:pr-12">
-          <DialogTitle className="text-lg font-semibold text-white">{t('下载 StaffDeck 桌面版')}</DialogTitle>
+          <DialogTitle className="text-lg font-semibold text-white">{t('下载 StaffDeck 安装包')}</DialogTitle>
           <DialogDescription className="mt-2 text-sm leading-relaxed text-[#b8c9df]">
-            {t('在要操作的电脑上安装支持 Computer Use 的 StaffDeck 版本。')}
+            {t('Computer Use 随支持该功能的 StaffDeck 版本一起安装。')}
           </DialogDescription>
           <DialogClose asChild>
             <Button type="button" variant="ghost" size="icon" aria-label={t('关闭')} className="absolute top-3 right-3 text-[#d5e0ef] hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-[#ffca91]">
@@ -80,7 +80,7 @@ export default function ComputerUseDownloadDialog({ primary }: { primary: boolea
             <p className="mb-2 text-xs text-[#526887]">{t('GitHub 预览包需要登录后才能下载。')}</p>
           )}
           <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-[#365277] hover:underline focus-visible:outline-2 focus-visible:outline-offset-4">
-            {t('查看桌面版发布')}<ExternalLink size={14} aria-hidden="true" />
+            {t('查看 StaffDeck 发布说明')}<ExternalLink size={14} aria-hidden="true" />
           </a>
         </footer>
       </DialogContent>

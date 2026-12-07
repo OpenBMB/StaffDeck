@@ -24,34 +24,30 @@ import './computer-use.css';
 
 const SETUP_ISSUES: Record<ComputerUseSetupIssue, { title: string; detail: string }> = {
   local_only: {
-    title: '请从本机桌面版打开',
-    detail: '当前页面连的是远程服务。在要操作的电脑上安装并打开 StaffDeck 桌面版，然后进入工具广场。',
+    title: '请在本机打开 StaffDeck',
+    detail: '当前页面连接的是远程服务。请在要操作的电脑上打开 StaffDeck，再进入工具广场。',
   },
   not_installed: {
-    title: '还没有安装桌面工具',
-    detail: '安装带有 StaffDeck Computer Use 的桌面版。启动应用后，从应用中打开工具广场。',
+    title: '当前未检测到电脑工具',
+    detail: '请安装包含 Computer Use 的 StaffDeck，再从应用内打开工具广场。',
   },
   installation_incomplete: {
     title: '桌面工具文件不完整',
-    detail: '请重新安装带有 StaffDeck Computer Use 的桌面版，然后重启应用。',
+    detail: '请用 StaffDeck 安装包重装应用，再重新检测。',
   },
   unsupported_platform: {
     title: '当前系统不支持电脑操作',
-    detail: '请在 macOS、Windows 或使用 X11 的 Linux 电脑上打开 StaffDeck 桌面版。',
+    detail: '请在 macOS、Windows 或使用 X11 的 Linux 电脑上打开 StaffDeck。',
   },
   macos_version: {
     title: '需要 macOS 14 或更新版本',
-    detail: '更新 macOS 后，再启动 StaffDeck 桌面版并检查配置。',
+    detail: '更新 macOS 后，重新打开 StaffDeck 并检查配置。',
   },
   x11_required: {
     title: '需要在 X11 桌面会话中启动',
     detail: '退出当前桌面会话，在登录界面选择 X11 或 Xorg，再打开 StaffDeck。',
   },
 };
-
-const INSTALL_ISSUES = new Set<ComputerUseSetupIssue>([
-  'local_only', 'not_installed', 'installation_incomplete', 'unsupported_platform',
-]);
 
 const CHECK_ERRORS = {
   desktop_unavailable: '无法访问桌面会话。请解锁 Mac，回到桌面后重新检查。',
@@ -115,7 +111,10 @@ export default function ComputerUsePage({
   const diagnostic = permissionCheck && !('permissions' in permissionCheck)
     ? t(CHECK_ERRORS[permissionCheck.state])
     : null;
-  const needsInstallation = issue !== undefined && INSTALL_ISSUES.has(issue);
+  const needsInstallation = issue === 'not_installed' || issue === 'installation_incomplete';
+  const showInstaller = needsInstallation || issue === 'local_only'
+    || issue === 'unsupported_platform' || statusFailed
+    || permissionCheck?.state === 'helper_unavailable';
 
   const statusLabel = statusFailed
     ? t('无法连接 StaffDeck 服务')
@@ -127,7 +126,7 @@ export default function ComputerUsePage({
           ? t('正在检查配置')
           : permissionCheck
             ? t(diagnostic ? '配置检查失败' : '需要配置系统权限')
-            : t(mac ? '已检测到桌面组件' : '正在检测桌面工具');
+            : t(mac ? '电脑工具已随 StaffDeck 安装' : '正在检测桌面工具');
 
   return (
     <div className="min-h-full px-8 py-8 max-[900px]:px-4">
@@ -166,7 +165,7 @@ export default function ComputerUsePage({
                     {t('重新检测')}<RefreshCw size={15} aria-hidden="true" />
                   </Button>
                 )}
-                {!ready && (setup || statusFailed) && (
+                {!ready && showInstaller && (
                   <ComputerUseDownloadDialog primary={needsInstallation} />
                 )}
                 <ComputerUseSetupGuide

@@ -197,7 +197,7 @@ export default function ComputerUseSetupGuide({
                   ) : (
                     <p>{t(canCheckPermissions
                       ? '先点下方的「检查配置」。当前助手启动后，这里会显示需要授权的目录。'
-                      : '在要操作的 Mac 上打开 StaffDeck 桌面版，进入本页检查配置，即可找到这台 Mac 的助手目录。')}</p>
+                      : '在要操作的 Mac 上打开 StaffDeck，进入本页检查配置，即可找到这台 Mac 的助手目录。')}</p>
                   )}
                   <p>{t('添加权限时，在文件选择窗口按 ⇧⌘G，粘贴助手目录并按回车。选中 StaffDeck Computer Use.app，再点「打开」。')}</p>
                 </GuideStep>
@@ -230,7 +230,7 @@ export default function ComputerUseSetupGuide({
                 <GuideStep number={4} title={t('回到 StaffDeck 复检')}>
                   <p>{t(canCheckPermissions
                     ? '点下面的「检查配置」。两项权限都开启后，回到工具页，点「在对话中使用」。'
-                    : '在要操作的 Mac 上打开 StaffDeck 桌面版。回到工具广场的 Computer Use 页面，点「检查配置」。')}</p>
+                    : '在要操作的 Mac 上打开 StaffDeck。回到工具广场的 Computer Use 页面，点「检查配置」。')}</p>
                 </GuideStep>
               </ol>
               <details className="rounded-[10px] border border-[#e1eaf5] bg-[#f7f9fd] px-3 py-2 text-sm">
@@ -240,7 +240,7 @@ export default function ComputerUseSetupGuide({
             </>
           ) : platform.id === 'win32' ? (
             <ol className="m-0 list-none divide-y divide-[#e5edf6] p-0 leading-relaxed">
-              <GuideStep number={1} title={t('安装并启动桌面版')}>
+              <GuideStep number={1} title={t('安装并启动 StaffDeck')}>
                 <p>{t('在要操作的电脑上运行 StaffDeck Windows 安装程序。安装后登录 Windows 桌面，再从开始菜单打开 StaffDeck。')}</p>
               </GuideStep>
               <GuideStep number={2} title={t('打开目标窗口')}>
@@ -254,7 +254,7 @@ export default function ComputerUseSetupGuide({
                 <code className="block select-all rounded-lg bg-[#f1f5fb] px-3 py-2 text-xs text-[#334d70]">echo "$XDG_SESSION_TYPE"</code>
               </GuideStep>
               <GuideStep number={2} title={t('从这个桌面启动 StaffDeck')}>
-                <p>{t('安装 Linux 桌面版，然后从同一个 X11 桌面打开 StaffDeck。在工具广场选择 Computer Use，进入个人对话后按提示授权窗口。')}</p>
+                <p>{t('安装 StaffDeck 的 Linux 安装包，然后从同一个 X11 桌面打开 StaffDeck。在工具广场选择 Computer Use，进入个人对话后按提示授权窗口。')}</p>
               </GuideStep>
             </ol>
           )}
