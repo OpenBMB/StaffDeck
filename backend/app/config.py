@@ -245,6 +245,15 @@ class Settings(BaseSettings):
     ota_review_max_labels: int = 6
     # 批量打标的线程数。默认 6：再多只是把网关打满，单条延迟反而更长。
     ota_review_concurrency: int = 6
+    # 一次 LLM 批量调用装多少条评价（条数）。默认 20（用户拍板）：
+    # 多条评价塞进一次 user message（items 数组），省 N-1 次往返与并发排队，
+    # 并让 provider 的 prefix cache 持续命中 system prompt。
+    # =1 仍保留为等价性护栏与回退分支：逐字等价于既有逐条路径（user message
+    # 仍是 {"text": ...}），配置不变时行为零变化。
+    ota_review_prompt_batch_size: int = 20
+    # 批内待送文本累计字符兜底（拼批时累计超限即提前切批），防止单批 payload
+    # 过大导致 provider 拒绝或超时。单条超长仍按 ota_review_max_chars 先截断。
+    ota_review_prompt_batch_chars: int = 6000
 
     # ---- OTA 评价 Excel 导入 / HEARTS 同步（v2 增量）----
     # 导入分析走与定时/知识入库同构的 rq 队列，Redis 不可用自动降级 app.async_jobs。

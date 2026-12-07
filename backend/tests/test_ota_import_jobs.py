@@ -66,6 +66,9 @@ class FakeSettings:
     ota_review_max_chars: int = 1500
     ota_review_max_labels: int = 6
     ota_review_concurrency: int = 4
+    # 与生产默认一致（ARCH-batch-prompt §5，用户拍板 20）
+    ota_review_prompt_batch_size: int = 20
+    ota_review_prompt_batch_chars: int = 6000
     public_base_url: str = "https://staffdeck.example.com/"
 
     def __init__(self, **overrides: Any) -> None:
@@ -94,6 +97,31 @@ class StubClient:
         self, system_prompt: str, user_payload: dict[str, Any], **kwargs: Any
     ) -> dict[str, Any]:
         del system_prompt, kwargs
+        # 两种应答模式（ARCH-batch-prompt §2）：单条 `{"text": ...}` 与
+        # 批量 `{"items": [...]}`。批量里只要有一条 fail 文本就整批失败，
+        # 由 tagger 的回退路径转成逐条重试（失败条目最终仍按条落库）。
+        items = user_payload.get("items") if isinstance(user_payload, dict) else None
+        if isinstance(items, list):
+            batch_texts = [str(entry.get("text") or "") for entry in items if isinstance(entry, dict)]
+            self.texts.append(",".join(batch_texts))
+            span = start_llm_call(model="stub-model")
+            if any(text in self.fail_texts for text in batch_texts):
+                error = LLMError("upstream 502 bad gateway")
+                span.fail(error)
+                raise error
+            span.finish(
+                status="success",
+                input_tokens=self.prompt_tokens,
+                output_tokens=self.completion_tokens,
+                total_tokens=self.prompt_tokens + self.completion_tokens,
+            )
+            return {
+                "results": [
+                    {"index": entry.get("index"), "polarity": "正向", "tags": []}
+                    for entry in items
+                    if isinstance(entry, dict)
+                ]
+            }
         text = str(user_payload.get("text") or "")
         self.texts.append(text)
         span = start_llm_call(model="stub-model")
@@ -554,8 +582,11 @@ def test_rq_is_only_imported_in_rq_dispatch() -> None:
 
 # ---------------------------------------------------------------- ⑥ 用量路径
 def test_usage_is_recorded_per_batch_via_existing_path(harness: Harness) -> None:
-    """真实 execute_ota_review 路径：3 批 → 每批写一次 feature_llm_usage。"""
+    """真实 execute_ota_review 路径：3 批 → 每批写一次 feature_llm_usage。
 
+    批量送评（ARCH-batch-prompt）打开后，一次 execute_ota_review 内的 2 条
+    只发 1 次批量调用（整额 100/20 记一次）；第 3 批只剩 1 条，走单条分支。
+    """
     bump_feature_usage(
         tenant_id="prod_baseline",
         feature_key=FEATURE_KEY,
@@ -580,7 +611,8 @@ def test_usage_is_recorded_per_batch_via_existing_path(harness: Harness) -> None
         patch.setattr(service_module, "_build_client", lambda _cfg: client)
         import_jobs.run_import_job(job_id)
 
-    assert client.call_count == 5
+    # 3 个 rq 分批（2+2+1）→ 前两批各 1 次批量调用 + 最后 1 条单条调用 = 3 次
+    assert client.call_count == 3
     row = read_feature_usage(
         tenant_id=TENANT,
         feature_key=FEATURE_KEY,
@@ -588,9 +620,9 @@ def test_usage_is_recorded_per_batch_via_existing_path(harness: Harness) -> None
         session_factory=harness.engine,
     )
     assert row is not None
-    assert row["calls"] == 5
-    assert row["prompt_tokens"] == 500
-    assert row["completion_tokens"] == 100
+    assert row["calls"] == 3
+    assert row["prompt_tokens"] == 300
+    assert row["completion_tokens"] == 60
 
     # 生产基线行一个字都没被测试改动（我们只写注入的内存 engine）
     baseline_after = read_feature_usage(

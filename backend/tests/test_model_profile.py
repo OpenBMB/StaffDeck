@@ -511,6 +511,9 @@ def test_settings_expose_ota_review_defaults() -> None:
     assert settings.ota_review_max_chars == 1500
     assert settings.ota_review_max_labels == 6
     assert settings.ota_review_concurrency == 6
+    # 批量送评（ARCH-batch-prompt §5）：默认 20 是用户拍板值，不是文档原稿的 1
+    assert settings.ota_review_prompt_batch_size == 20
+    assert settings.ota_review_prompt_batch_chars == 6000
     assert settings.ota_review_catalog_path == ""
     assert settings.ota_review_temperature is None
 

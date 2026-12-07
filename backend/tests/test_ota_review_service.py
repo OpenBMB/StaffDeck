@@ -102,6 +102,9 @@ class FakeSettings:
     ota_review_max_chars: int = 1500
     ota_review_max_labels: int = 6
     ota_review_concurrency: int = 6
+    # 与生产默认一致（ARCH-batch-prompt §5，用户拍板 20）
+    ota_review_prompt_batch_size: int = 20
+    ota_review_prompt_batch_chars: int = 6000
     public_base_url: str = "https://staffdeck.example.com/"
 
     def __init__(self, **overrides: Any) -> None:
@@ -295,13 +298,21 @@ def _patch_config(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 # ---------------------------------------------------------------- 测试工具
 
 
-def _tagger(catalog: TagCatalog, client: StubClient, *, max_labels: int = 6) -> Tagger:
-    """每次构造一个**新 cache**：否则上一条的结论会被下一条命中，测的就不是链路了。"""
+def _tagger(
+    catalog: TagCatalog, client: StubClient, *, max_labels: int = 6, batch_size: int = 1
+) -> Tagger:
+    """每次构造一个**新 cache**：否则上一条的结论会被下一条命中，测的就不是链路了。
+
+    本文件的用例全部断言**单条调用契约**（`fail_texts` 按条触发、token 按条相加、
+    sink 跨线程按条上报），所以默认 `batch_size=1` 走等价性护栏分支（§9）；
+    批量路径的 tagger 级行为在 `test_ota_review_tagger_batch.py` 单独覆盖。
+    """
     return build_tagger(
         catalog=catalog,
         client=client,
         max_chars=1500,
         max_labels=max_labels,
+        batch_size=batch_size,
         cache=ResponseCache(maxsize=64),
     )
 
@@ -488,6 +499,38 @@ def test_max_tags_absent_clamped_to_ceiling(
     )
 
     assert seen["max_labels"] == MAX_TAGS_CEIL
+
+
+def test_prompt_batch_settings_plumb_into_tagger(
+    catalog: TagCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """批量送评配置必须传进 `build_tagger`：漏传 = 批量永不生效且无人报错。"""
+
+    monkeypatch.setattr(
+        service_module,
+        "get_settings",
+        lambda: FakeSettings(
+            ota_review_prompt_batch_size=7, ota_review_prompt_batch_chars=999
+        ),
+    )
+    seen: dict[str, int] = {}
+
+    def fake_build(**kwargs: Any) -> Tagger:
+        seen["batch_size"] = kwargs["batch_size"]
+        seen["batch_chars"] = kwargs["batch_chars"]
+        return _tagger(catalog, StubClient(response={"polarity": "正向", "tags": []}))
+
+    monkeypatch.setattr(service_module, "build_tagger", fake_build)
+    request = OtaReviewBatchRequest.model_validate({"reviews": [{"text": "还不错"}]})
+
+    execute_ota_review(
+        request,
+        tenant_id="t",
+        catalog=catalog,
+        bump_counter=RecordingBump(),
+    )
+
+    assert seen == {"batch_size": 7, "batch_chars": 999}
 
 
 # ---------------------------------------------------------------- 失败隔离
@@ -1254,11 +1297,20 @@ def test_real_model_end_to_end_records_tokens(
 
     必须把 autouse fixture 里替换掉的那三个解析函数**改回真的**，否则这里调的是
     `object()` 假配置（更糟：假配置会让用例「通过」而实际没连网关）。
+
+    固定 `batch_size=1` 走等价性护栏分支（§9）：`prompts/tagger.md` 逐字不变、
+    只描述单条契约，真模型收到 `{"items": ...}` 会回成单条形状触发整批回退
+    （每次多烧调用次数）；这条用例守的是 token 采集链路，不是批量契约。
     """
 
     monkeypatch.setattr(service_module, "resolve_feature_profile", real_resolve_feature_profile)
     monkeypatch.setattr(service_module, "resolve_feature_model", real_resolve_feature_model)
     monkeypatch.setattr(service_module, "feature_model_warnings", real_feature_model_warnings)
+    monkeypatch.setattr(
+        service_module,
+        "get_settings",
+        lambda: FakeSettings(ota_review_prompt_batch_size=1),
+    )
 
     catalog = TagCatalog.get()
     response = execute_ota_review(

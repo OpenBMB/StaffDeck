@@ -159,6 +159,19 @@ class StubClient:
         emit_span_event("llm.stub", {"thread": threading.current_thread().name})
         if self.error is not None:
             raise self.error
+        # 两种应答模式（ARCH-batch-prompt §2）：
+        # - 单条契约：user payload 是 `{"text": ...}` → 原样返回单条响应；
+        # - 批量契约：user payload 是 `{"items": [...]}` → 按 items 逐条回
+        #   `{"results": [...]}`，每个条目 = 单条响应 + 显式 index。
+        items = user_payload.get("items") if isinstance(user_payload, dict) else None
+        if isinstance(items, list):
+            return {
+                "results": [
+                    {"index": entry.get("index"), **self.response}
+                    for entry in items
+                    if isinstance(entry, dict)
+                ]
+            }
         return self.response
 
     @property
@@ -731,7 +744,11 @@ def _outcome(text: str) -> Any:
 
 
 def test_tag_many_preserves_input_order(catalog: TagCatalog) -> None:
-    """前端按下标渲染结果，顺序必须与入参严格一致。"""
+    """前端按下标渲染结果，顺序必须与入参严格一致。
+
+    默认 `batch_size=20`：12 条独立文本进一次批量调用（一次 stub 应答），
+    顺序靠 `results[]` 里的显式 index 对齐恢复，而不是数组保序。
+    """
     client = StubClient({"polarity": "负向", "tags": [{"detail": "上菜慢"}]})
     tagger = _stub_tagger(catalog, client)
     texts = [f"上菜太慢第{index}次" for index in range(12)]
@@ -742,7 +759,13 @@ def test_tag_many_preserves_input_order(catalog: TagCatalog) -> None:
         f"r{index + 1}" for index in range(12)
     ]
     assert [outcome.result.text for outcome in outcomes] == texts
-    assert client.call_count == 12
+    # 12 条 → 1 次批量调用（省 N-1 次往返）
+    assert client.call_count == 1
+    _system_prompt, payload = client.calls[0]
+    assert set(payload.keys()) == {"items"}
+    # 批内 index 从 0 起连续编号，与全局行号解耦
+    assert [entry["index"] for entry in payload["items"]] == list(range(12))
+    assert [entry["text"] for entry in payload["items"]] == texts
 
 
 def test_tag_many_skips_placeholders_without_workers(catalog: TagCatalog) -> None:
@@ -751,7 +774,8 @@ def test_tag_many_skips_placeholders_without_workers(catalog: TagCatalog) -> Non
     outcomes = tagger.tag_many(
         ["-", "菜很新鲜", "——", "服务很好"], concurrency=4
     )
-    assert client.call_count == 2
+    # 2 条非占位符 → 1 次批量调用
+    assert client.call_count == 1
     assert [outcome.called_model for outcome in outcomes] == [False, True, False, True]
     assert outcomes[0].result.polarity == POLARITY_NEUTRAL
 
@@ -761,14 +785,18 @@ def test_tag_many_single_worker_path(catalog: TagCatalog) -> None:
     tagger = _stub_tagger(catalog, client)
     outcomes = tagger.tag_many(["菜很新鲜", "服务很好"], concurrency=1)
     assert len(outcomes) == 2
-    assert client.call_count == 2
+    # 2 条进 1 个批量单元 → 串行路径也是 1 次调用
+    assert client.call_count == 1
 
 
 def test_tag_many_calls_sink_factory_inside_worker_threads(catalog: TagCatalog) -> None:
     """`bind_span_sink` 用 ContextVar，**不传播进 ThreadPoolExecutor**。
 
-    所以 sink 必须在每个 worker 线程内创建并 bind。这条用例记录 sink 被调用时
+    所以 sink 必须在每个执行单元的线程内创建并 bind。这条用例记录 sink 被调用时
     的线程名，断言确实发生了跨线程（否则 T6 的 token 统计永远是 0）。
+    这里固定 `batch_size=1` 走逐条路径：8 条 = 8 个执行单元 = 8 次 stub 调用，
+    让「每个 worker 一条不少」的断言保持原语义（批量路径的 sink 绑定
+    在 `test_ota_review_tagger_batch.py` 里单独守）。
     """
     records: list[tuple[str, str]] = []
     lock = threading.Lock()
@@ -782,7 +810,7 @@ def test_tag_many_calls_sink_factory_inside_worker_threads(catalog: TagCatalog) 
         return sink
 
     client = StubClient({"polarity": "正向", "tags": []})
-    tagger = _stub_tagger(catalog, client)
+    tagger = _stub_tagger(catalog, client, batch_size=1)
     outcomes = tagger.tag_many(
         [f"菜很新鲜{index}" for index in range(8)],
         concurrency=4,
@@ -820,14 +848,17 @@ def test_tag_many_dedupes_identical_texts_within_batch(catalog: TagCatalog) -> N
 
     缓存挡不住这个场景：并发跑同一批时，A 的结果还没进缓存 B 就已经发出去了。
     所以按归一化文本分组，组内只跑第一条（替身），其余复制结论。
+    批量送评下替身仍只占批内一个 index（去重发生在拼批**之前**）。
     """
     client = StubClient({"polarity": "负向", "tags": [{"detail": "上菜慢"}]})
     tagger = _stub_tagger(catalog, client)
     texts = ["上菜太慢", "菜很新鲜", "上菜太慢", "上菜太慢", "服务很好"]
     outcomes = tagger.tag_many(texts, concurrency=4, review_id_prefix="q")
 
-    # 3 条不同文本 → 3 次模型调用（不是 5 次）
-    assert client.call_count == 3
+    # 3 条不同文本 → 1 次批量调用（不是 5 次）
+    assert client.call_count == 1
+    _system_prompt, payload = client.calls[0]
+    assert len(payload["items"]) == 3
     assert [o.called_model for o in outcomes] == [True, True, False, False, True]
     assert [o.deduped for o in outcomes] == [False, False, True, True, False]
     # 顺序与 id 必须按本次入参，不能沿用替身的
@@ -852,7 +883,7 @@ def test_tag_many_dedup_keys_ignore_whitespace_differences(catalog: TagCatalog) 
     # 但「有空格」与「无空格」是两条
     client2 = StubClient({"polarity": "正向", "tags": []})
     _stub_tagger(catalog, client2).tag_many(["菜 很新鲜", "菜很新鲜"], concurrency=2)
-    assert client2.call_count == 2
+    assert client2.call_count == 1
 
 
 def test_tag_many_dedup_does_not_swallow_placeholders(catalog: TagCatalog) -> None:

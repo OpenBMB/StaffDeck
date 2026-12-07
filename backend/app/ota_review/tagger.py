@@ -57,18 +57,30 @@ key = `tagger_version|catalog_content_sha1|model|sha1(text)|max_tags`。
 
 ## 线程与 ContextVar
 
-`tag_many()` 用 `ThreadPoolExecutor`。**`bind_span_sink` 用的是 ContextVar，
+`tag_many()` 用 `ThreadPoolExecutor`（执行单元是「一条」或「一整批」，见
+`_run_batch_unit`）。**`bind_span_sink` 用的是 ContextVar，
 不会传播进工作线程**——若只在主线程 bind，worker 里所有 span 都拿不到 sink，
 `prompt_tokens` 会永远为 0 而没人报错。所以 `tag_many()` 接受一个
-`sink_factory`，在**每个 worker 线程内**调用它并用 `bind_span_sink` 包住单条打标
-（见 `_tag_with_sink`）。T4 阶段还没有 `SpanUsageCollector`，参数先留好；
-T6 直接把 collector 的 sink 传进来即可，不需要再改这里。
+`sink_factory`，在**每个执行单元的线程内**调用它并用 `bind_span_sink` 包住
+单条/批量打标（见 `_run_batch_unit`）。T4 阶段还没有 `SpanUsageCollector`，
+参数先留好；T6 直接把 collector 的 sink 传进来即可，不需要再改这里。
+
+## 批量送评（ARCH-batch-prompt）
+
+`tag_many()` 把未命中缓存且去重后的替身按 `batch_size` 切批、`batch_chars`
+累计超限提前切批，每批一次调用：user message 为 `{"items": [...]}`，返回
+`{"results": [...]}`，按**显式 index** 对齐解析（缺项失败 / 重号保首次 /
+越界丢弃，均不整批作废）；整批解析失败才回退逐条各重试一次。
+`prompts/tagger.md` 逐字不变——这是 provider prefix cache 命中的前提，
+也是 batch_size=1 等价性护栏的同一根红线。批量成功后逐条按原文回写缓存，
+缓存键构成与单条路径完全一致。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 from collections import OrderedDict
@@ -145,6 +157,16 @@ DEFAULT_MAX_LABELS = 6
 DEFAULT_CONCURRENCY = 6
 DEFAULT_CACHE_SIZE = 2048
 
+#: 一次批量调用默认装多少条（与 `ota_review_prompt_batch_size` 的默认值一致）。
+DEFAULT_PROMPT_BATCH_SIZE = 20
+#: 批内待送文本累计字符兜底（与 `ota_review_prompt_batch_chars` 的默认值一致）。
+DEFAULT_PROMPT_BATCH_CHARS = 6000
+
+#: 批量解析缺项时该条的失败文案（§3，服务层与测试都按它识别「模型漏回」）。
+MISSING_RESULT_MESSAGE = "结果缺失：模型未返回该行"
+
+logger = logging.getLogger(__name__)
+
 #: 失败信息前缀：服务层据此判断「上游类错误」并决定是否升级 5xx。
 UPSTREAM_ERROR_MARK = "MODEL_UPSTREAM_ERROR"
 TIMEOUT_ERROR_MARK = "MODEL_TIMEOUT"
@@ -165,6 +187,26 @@ class TagOneOutcome:
     #: 同批内有完全相同的文本，本条复用了另一条的结论（没为此再调一次模型）。
     deduped: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _PendingItem:
+    """待送模型的一个条目（已截断的送评文本 + 截断标记 + 全局下标）。"""
+
+    index: int  # tag_many 入参里的全局下标（不是批内 index）
+    text: str  # 送评文本（归一化 + 按 max_chars 截断）
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class _BatchUnit:
+    """一次模型调用装下的条目。
+
+    长度 > 1 → 批量路径（`{"items": [...]}` user message + `results` 解析器）；
+    长度 == 1 → 既有单条分支（`{"text": ...}`，batch_size=1 等价性护栏）。
+    """
+
+    entries: tuple[_PendingItem, ...]
 
 
 # ---------------------------------------------------------------- LRU 缓存
@@ -226,6 +268,8 @@ class Tagger:
         client_factory: Callable[[], Any],
         max_chars: int = DEFAULT_MAX_CHARS,
         max_labels: int = DEFAULT_MAX_LABELS,
+        batch_size: int = DEFAULT_PROMPT_BATCH_SIZE,
+        batch_chars: int = DEFAULT_PROMPT_BATCH_CHARS,
         cache: ResponseCache | None = None,
         prompt_path: Path | None = None,
     ) -> None:
@@ -233,6 +277,9 @@ class Tagger:
         self.client_factory = client_factory
         self.max_chars = max(1, int(max_chars))
         self.max_labels = max(1, int(max_labels))
+        # 批量送评（§5）：batch_size=1 时逐字走既有单条分支（等价性护栏）。
+        self.batch_size = max(1, int(batch_size))
+        self.batch_chars = max(1, int(batch_chars))
         self.cache = cache if cache is not None else ResponseCache()
         self._prompt_path = prompt_path or PROMPT_PATH
         # 每个 Tagger 实例共享一个 client（构造开销大：SDK + 连接池）
@@ -388,6 +435,26 @@ class Tagger:
         with _bind_sink(sink), llm_operation(LLM_OPERATION):
             return client.generate_json(self.system_prompt, {"text": text})
 
+    def _call_model_batch(
+        self, client: Any, texts: Sequence[str], *, sink: SpanSink | None = None
+    ) -> Any:
+        """批量调用（§2）：user message 为 `{"items": [{"index": 0, "text": ...}, ...]}`。
+
+        system prompt 仍逐字用 `prompts/tagger.md` 原文——这是 provider prefix cache
+        命中的前提，**绝不为批量模式改写一个字**。批内 index 从 0 起连续编号
+        （与全局行号解耦，避免模型见到大数字出错）。
+        """
+        from app.observability.spans import llm_operation
+
+        payload = {
+            "items": [
+                {"index": position, "text": text}
+                for position, text in enumerate(texts)
+            ]
+        }
+        with _bind_sink(sink), llm_operation(LLM_OPERATION):
+            return client.generate_json(self.system_prompt, payload)
+
     # ------------------------------------------------------------ 批量
 
     def tag_many(
@@ -400,7 +467,7 @@ class Tagger:
     ) -> list[TagOneOutcome]:
         """批量打标，顺序与入参**严格一致**（前端按下标渲染结果）。
 
-        `sink_factory` 在**每个 worker 线程内**调用（`bind_span_sink` 是 ContextVar，
+        `sink_factory` 在**每个执行单元的线程内**调用（`bind_span_sink` 是 ContextVar，
         不会传播进 `ThreadPoolExecutor` 的子线程）。T6 传 `SpanUsageCollector`
         的 sink 进来即可；本阶段传 None 就不采集 span。
 
@@ -409,6 +476,13 @@ class Tagger:
         同一条差评复制粘贴很常见）。所以这里先按归一化文本分组，每组只跑第一条
         （替身），其余条目复用它的结论、只把 `id` / `text` / `channel` / `store_id`
         换成本条的。替身选组内**首次出现**的下标，保证「谁是替身」是确定的。
+
+        **批量送评（ARCH-batch-prompt）**：替身里缓存命中的条目直接取缓存结果、
+        不参与拼批（不占 index、不占 chars 配额，§6）；其余条目按 `batch_size`
+        切批、按 `batch_chars` 累计超限提前切批，每批一次调用返回 `results` 数组，
+        显式 index 对齐解析（缺项/重号/越界逐条降级，§3），整批解析失败才回退
+        逐条各重试一次（§4）。`batch_size=1` 时所有单元都是单条单元，
+        逐字走既有单条分支（§9 等价性护栏）。
         """
         identifiers = [_identifier_at(index, review_id_prefix) for index in range(len(items))]
         outcomes: list[TagOneOutcome | None] = [None] * len(items)
@@ -441,28 +515,67 @@ class Tagger:
         }
 
         if representatives:
-            workers = max(1, min(int(concurrency or 1), len(representatives)))
-            if workers == 1:
-                for index in representatives:
-                    outcomes[index] = self.tag_one_detail(
-                        items[index],
-                        review_id=identifiers[index],
-                        sink=sink_factory() if sink_factory is not None else None,
+            # 这里必须先拿到 client：缓存 key 与批量调用都要用实际模型名，
+            # 且配置类错误（503）要在主线程立刻抛，而不是让每个单元各失败一次。
+            client = self._client_or_raise()
+
+            # ① 缓存命中的替身直接取结果，不参与拼批（§6：不占 index / chars 配额）
+            to_run: list[_PendingItem] = []
+            for index in representatives:
+                _identifier, raw_text, channel, store_id = _unpack_item(
+                    items[index], identifiers[index]
+                )
+                text = normalize_text(raw_text)
+                truncated = len(text) > self.max_chars
+                batch_text = text[: self.max_chars]
+                cached = self.cache.get(self._cache_key(batch_text, client))
+                if cached is not None:
+                    outcomes[index] = TagOneOutcome(
+                        result=_clone_result(
+                            cached.result,
+                            identifier=identifiers[index],
+                            text=text,
+                            channel=channel,
+                            store_id=store_id,
+                        ),
+                        called_model=False,
+                        cached=True,
+                        raw=cached.raw,
                     )
-            else:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = {
-                        pool.submit(
-                            _tag_with_sink,
-                            self,
-                            items[index],
-                            identifiers[index],
-                            sink_factory,
-                        ): index
-                        for index in representatives
-                    }
-                    for future, index in futures.items():
-                        outcomes[index] = future.result()
+                else:
+                    to_run.append(
+                        _PendingItem(index=index, text=batch_text, truncated=truncated)
+                    )
+
+            # ② 切批：batch_size 条数上限 + batch_chars 累计字符兜底（§5）
+            units = _split_batch_units(
+                to_run, batch_size=self.batch_size, batch_chars=self.batch_chars
+            )
+            if units:
+                workers = max(1, min(int(concurrency or 1), len(units)))
+                if workers == 1:
+                    for unit in units:
+                        for index, outcome in _run_batch_unit(
+                            self, unit, items, identifiers, client, sink_factory
+                        ).items():
+                            outcomes[index] = outcome
+                else:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        futures = [
+                            pool.submit(
+                                _run_batch_unit,
+                                self,
+                                unit,
+                                items,
+                                identifiers,
+                                client,
+                                sink_factory,
+                            )
+                            for unit in units
+                        ]
+                        for future in futures:
+                            for index, outcome in future.result().items():
+                                outcomes[index] = outcome
 
         # 复制替身的结论（用本条自己的 id / 原文 / 透传字段）
         for index, representative in duplicates.items():
@@ -493,6 +606,132 @@ class Tagger:
 
         return [outcome for outcome in outcomes if outcome is not None]
 
+    # ------------------------------------------------------------ 批量单元
+
+    def _run_batch(
+        self,
+        unit: _BatchUnit,
+        items: Sequence[Any],
+        identifiers: Sequence[str],
+        client: Any,
+        *,
+        sink: SpanSink | None = None,
+    ) -> dict[int, TagOneOutcome]:
+        """跑一个批量单元：一次调用 + 显式 index 对齐解析 + 逐条缓存回写（§3/§6）。
+
+        返回 `{全局下标: outcome}`。单条失败（缺项）不触发回退；只有解析层面的
+        整批失败——模型调用异常 / 返回不是 JSON 对象 / 没有 `results` 数组——
+        才回退逐条路径各重试一次（§4）。
+        """
+        texts = [entry.text for entry in unit.entries]
+        try:
+            raw = self._call_model_batch(client, texts, sink=sink)
+        except OtaReviewError:
+            # 配置类错误（503）整批都调不了，往上抛（与单条路径同一口径）。
+            raise
+        except Exception as exc:  # noqa: BLE001 —— 整批调用失败 → 回退逐条
+            logger.warning(
+                "ota review batch call failed, falling back to per-item: %s",
+                _describe_exception(exc),
+            )
+            return self._fallback_single(unit, items, identifiers, sink=sink)
+
+        results = raw.get("results") if isinstance(raw, dict) else None
+        if not isinstance(results, list):
+            logger.warning(
+                "ota review batch output has no results array, falling back to "
+                "per-item (size=%d)",
+                len(texts),
+            )
+            return self._fallback_single(unit, items, identifiers, sink=sink)
+
+        # 显式 index 对齐（§3）：重号→保首次、越界/无效→丢弃，都只记 warning；
+        # 漏项不在解析阶段处理，落到下面逐条失败。
+        mapped: dict[int, dict[str, Any]] = {}
+        for entry in results:
+            if not isinstance(entry, dict):
+                logger.warning("ota review batch dropped a non-object result entry")
+                continue
+            position = entry.get("index")
+            if (
+                not isinstance(position, int)
+                or isinstance(position, bool)
+                or position < 0
+                or position >= len(texts)
+            ):
+                logger.warning(
+                    "ota review batch dropped out-of-range index %r (size=%d)",
+                    position,
+                    len(texts),
+                )
+                continue
+            if position in mapped:
+                logger.warning(
+                    "ota review batch duplicate index %d; keeping the first result",
+                    position,
+                )
+                continue
+            mapped[position] = entry
+
+        produced: dict[int, TagOneOutcome] = {}
+        for position, entry_item in enumerate(unit.entries):
+            identifier, _raw_text, channel, store_id = _unpack_item(
+                items[entry_item.index], identifiers[entry_item.index]
+            )
+            result = ReviewResult(
+                id=identifier,
+                text=entry_item.text,
+                channel=channel,
+                store_id=store_id,
+                truncated=entry_item.truncated,
+            )
+            payload = mapped.get(position)
+            if payload is None:
+                # 缺项：该条按现有失败口径落库，其余条目照常（§3，不整批作废）
+                result.polarity = None
+                result.tags = []
+                result.error = MISSING_RESULT_MESSAGE
+                produced[entry_item.index] = TagOneOutcome(result=result, called_model=True)
+                continue
+            polarity, tags, reason, low_confidence = postprocess(
+                payload,
+                catalog=self.catalog,
+                max_labels=self.max_labels,
+            )
+            result.polarity = polarity
+            result.tags = tags
+            result.reason = reason
+            result.low_confidence = low_confidence
+            outcome = TagOneOutcome(
+                result=result,
+                called_model=True,
+                raw=payload if isinstance(payload, dict) else {},
+            )
+            # 逐条按其原文回写进程缓存（键构成与单条路径完全一致，§6）
+            self.cache.put(self._cache_key(entry_item.text, client), outcome)
+            produced[entry_item.index] = outcome
+        return produced
+
+    def _fallback_single(
+        self,
+        unit: _BatchUnit,
+        items: Sequence[Any],
+        identifiers: Sequence[str],
+        *,
+        sink: SpanSink | None = None,
+    ) -> dict[int, TagOneOutcome]:
+        """整批解析失败 → 回退到逐条路径（batch_size=1 分支），每条各重试一次（§4）。
+
+        回退调用与批量调用共用同一 `system_prompt` 与缓存键生成逻辑
+        （`tag_one_detail` 内部就是那条路径）。
+        """
+        produced: dict[int, TagOneOutcome] = {}
+        for entry in unit.entries:
+            produced[entry.index] = self.tag_one_detail(
+                items[entry.index], review_id=identifiers[entry.index], sink=sink
+            )
+        return produced
+
     # ------------------------------------------------------------ 缓存 key
 
     def _cache_key(self, text: str, client: Any | None = None) -> str:
@@ -518,15 +757,56 @@ class Tagger:
 # ---------------------------------------------------------------- worker
 
 
-def _tag_with_sink(
+def _split_batch_units(
+    pending: list[_PendingItem],
+    *,
+    batch_size: int,
+    batch_chars: int,
+) -> list[_BatchUnit]:
+    """切批（§5）：条数上限 + 累计字符兜底，超限即提前切批。
+
+    单条文本超长不再切（一条就是一条，它的送评文本已按 `max_chars` 截断过），
+    只会独占一个单元；独占单元若只有它自己，走单条分支（与 batch_size=1 等价）。
+    """
+    limit = max(1, int(batch_size))
+    char_cap = max(1, int(batch_chars))
+    units: list[_BatchUnit] = []
+    current: list[_PendingItem] = []
+    used = 0
+    for item in pending:
+        would_exceed = used + len(item.text) > char_cap
+        if current and (len(current) >= limit or would_exceed):
+            units.append(_BatchUnit(entries=tuple(current)))
+            current = []
+            used = 0
+        current.append(item)
+        used += len(item.text)
+    if current:
+        units.append(_BatchUnit(entries=tuple(current)))
+    return units
+
+
+def _run_batch_unit(
     tagger: Tagger,
-    item: Any,
-    review_id: str,
+    unit: _BatchUnit,
+    items: Sequence[Any],
+    identifiers: Sequence[str],
+    client: Any,
     sink_factory: Callable[[], SpanSink] | None,
-) -> TagOneOutcome:
-    """worker 内的单条打标：**在这里** bind sink（ContextVar 不跨线程）。"""
+) -> dict[int, TagOneOutcome]:
+    """跑一个执行单元（单条或一整批），返回 `{全局下标: outcome}`。
+
+    **在这里** bind sink（ContextVar 不跨线程）：单条分支与批量分支的
+    token 采集都要靠它，漏绑会让 `prompt_tokens` 静默为 0。
+    """
     sink = sink_factory() if sink_factory is not None else None
-    return tagger.tag_one_detail(item, review_id=review_id, sink=sink)
+    if len(unit.entries) == 1:
+        entry = unit.entries[0]
+        outcome = tagger.tag_one_detail(
+            items[entry.index], review_id=identifiers[entry.index], sink=sink
+        )
+        return {entry.index: outcome}
+    return tagger._run_batch(unit, items, identifiers, client, sink=sink)
 
 
 @contextmanager
@@ -756,12 +1036,15 @@ def build_tagger(
     feature_key: str = FEATURE_KEY,
     max_chars: int = DEFAULT_MAX_CHARS,
     max_labels: int = DEFAULT_MAX_LABELS,
+    batch_size: int = DEFAULT_PROMPT_BATCH_SIZE,
+    batch_chars: int = DEFAULT_PROMPT_BATCH_CHARS,
     cache: ResponseCache | None = None,
 ) -> Tagger:
     """构造 Tagger：`client` 优先，其次 `client_factory`，都没有则按功能配置现场建。
 
     注意最后一种会**每次构造 Tagger 都解析一次配置**（不是每条评价），
-    由服务层决定是复用 Tagger 还是每请求新建。
+    由服务层决定是复用 Tagger 还是每请求新建。`batch_size` / `batch_chars`
+    由服务层从 `ota_review_prompt_batch_size` / `ota_review_prompt_batch_chars` 传入。
     """
     resolved_catalog = catalog or TagCatalog.get()
     if client is not None:
@@ -777,6 +1060,8 @@ def build_tagger(
         client_factory=factory,
         max_chars=max_chars,
         max_labels=max_labels,
+        batch_size=batch_size,
+        batch_chars=batch_chars,
         cache=cache,
     )
 

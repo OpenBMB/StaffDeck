@@ -19,8 +19,8 @@ with bind_span_sink(collector.sink):      # ❌ 只在主线程 bind
 
 看起来完全正常，`results` 也一条不少，但 `prompt_tokens` 永远是 0，且没有任何
 报错——这是这一类 bug 最难发现的地方。正确做法是把 sink **工厂**传给
-`tag_many`，由它在每个 worker 线程内调用并 bind（见 `tagger._tag_with_sink`）。
-本模块的 `_collector_sink_factory` 就是那个工厂。
+`tag_many`，由它在每个执行单元（单条或一整批）的线程内调用并 bind
+（见 `tagger._run_batch_unit`）。本模块的 `_collector_sink_factory` 就是那个工厂。
 
 ## 失败隔离
 
@@ -258,6 +258,9 @@ def execute_ota_review(
         client_factory=lambda: _build_client(model_config),
         max_chars=int(settings.ota_review_max_chars),
         max_labels=max_labels,
+        # 批量送评（ARCH-batch-prompt）：一次 LLM 调用装多少条 / 批内字符兜底。
+        batch_size=max(1, int(settings.ota_review_prompt_batch_size)),
+        batch_chars=max(1, int(settings.ota_review_prompt_batch_chars)),
         # 进程级共享：重复点「开始分析」不该再烧一遍 token。
         cache=_get_shared_cache(),
     )
