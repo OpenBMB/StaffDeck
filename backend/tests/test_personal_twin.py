@@ -10,10 +10,13 @@ from app.agents.branching import (
     ensure_agent_private_knowledge_branch, ensure_knowledge_base_version, knowledge_version_for_upload,
     visible_knowledge_base_versions,
 )
-from app.agents.schema import AgentProfileCreateRequest, AgentProfileUpdateRequest
+from app.agents.schema import (
+    AgentProfileCreateRequest, AgentProfileUpdateRequest, PersonalTwinRuleDraftRequest,
+)
 from app.api import agents, knowledge, scheduled_tasks
 from app.db.models import (
-    AgentProfile, KnowledgeBase, KnowledgeIngestJob, ScheduledTaskRun, Tenant, User, utc_now,
+    AgentProfile, KnowledgeBase, KnowledgeIngestJob, ModelConfig, ScheduledTaskRun,
+    Tenant, User, utc_now,
 )
 from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
 from app.lark_cli import documents
@@ -85,6 +88,65 @@ def test_personal_twin_reuses_staff_profile_and_is_owner_only(db: Session):
     assert updated.persona_prompt == "Lead with open risks"
     assert updated.metadata["personal_twin"] is True
     assert updated.metadata["published_to_gallery"] is False
+
+
+def test_twin_drafts_working_rules_for_owner_and_saves_only_after_review(db: Session, monkeypatch):
+    twin = create_twin(db)
+    owner = db.get(User, "owner")
+    db.add(ModelConfig(
+        tenant_id="tenant_demo", name="Default", model="test-model",
+        api_key_encrypted="test", is_default=True,
+    ))
+    db.commit()
+    sent = []
+
+    class TestModel:
+        def __init__(self, config):
+            assert config.model == "test-model"
+
+        def generate_json(self, _prompt, payload):
+            sent.append(payload)
+            return {"rules": ["Put unresolved decisions last", "  Ask for a named owner  "]}
+
+    monkeypatch.setattr(agents, "LLMClient", TestModel)
+    request = PersonalTwinRuleDraftRequest(
+        tenant_id="tenant_demo", samples="  Report sample  ", locale="en-US",
+    )
+    for user_id in ("reader", "admin"):
+        with pytest.raises(HTTPException) as denied:
+            agents.draft_personal_twin_rules(twin.id, request, db, db.get(User, user_id))
+        assert denied.value.status_code == 403
+    ordinary = agents.create_agent(
+        AgentProfileCreateRequest(tenant_id="tenant_demo", name="Ordinary"), db, owner,
+    )
+    with pytest.raises(HTTPException) as unsupported:
+        agents.draft_personal_twin_rules(ordinary.id, request, db, owner)
+    assert unsupported.value.status_code == 404
+    assert sent == []
+
+    draft = agents.draft_personal_twin_rules(twin.id, request, db, owner)
+    assert sent == [{"work_samples": "Report sample", "locale": "en-US"}]
+    assert draft.rules == ["Put unresolved decisions last", "Ask for a named owner"]
+    assert db.get(AgentProfile, twin.id).persona_prompt == "Lead with completed work"
+
+    save = AgentProfileUpdateRequest(
+        tenant_id="tenant_demo", persona_prompt="Reviewed rule",
+        expected_persona_prompt=twin.persona_prompt,
+    )
+    assert agents.update_agent(twin.id, save, db, owner).persona_prompt == "Reviewed rule"
+    with pytest.raises(HTTPException) as stale:
+        agents.update_agent(twin.id, save, db, owner)
+    assert stale.value.status_code == 409
+    assert db.get(AgentProfile, twin.id).persona_prompt == "Reviewed rule"
+
+
+def test_twin_rule_draft_requires_an_enabled_default_model(db: Session):
+    twin = create_twin(db)
+    request = PersonalTwinRuleDraftRequest(tenant_id="tenant_demo", samples="Report sample")
+    with pytest.raises(HTTPException) as missing:
+        agents.draft_personal_twin_rules(twin.id, request, db, db.get(User, "owner"))
+    assert missing.value.detail == "PERSONAL_TWIN_MODEL_UNAVAILABLE"
+    assert db.get(AgentProfile, twin.id).persona_prompt == twin.persona_prompt
 
 
 @pytest.mark.parametrize("kind", ["docx", "wiki"])

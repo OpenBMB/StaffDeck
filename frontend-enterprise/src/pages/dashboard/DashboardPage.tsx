@@ -23,6 +23,7 @@ import MemoriesTab from './MemoriesTab';
 import ConversationLogsTab from './ConversationLogsTab';
 import WorkRecordTab from './WorkRecordTab';
 import EvolutionPanel from './EvolutionPanel';
+import PersonalTwinRules from './PersonalTwinRules';
 import { employeeDashboardMetrics } from './employeeDashboardMetrics';
 import {
   agentResourceCount,
@@ -31,6 +32,7 @@ import {
   employeeCreatorName,
   employeeDisplayName,
   employeeProfile,
+  isMyEmployeeAgent,
   preferredEmployeeAgent,
   staffdeckDisplayText,
 } from '../../employee';
@@ -288,6 +290,8 @@ export default function DashboardPage({
   const employee = employeeProfile(selectedAgent);
   const employeeCreator = employeeCreatorName(selectedAgent);
   const canEditSelectedAgent = canManageEmployeeAgent(selectedAgent, currentUser);
+  const canTeachPersonalTwin = selectedAgent.metadata?.personal_twin === true
+    && canEditSelectedAgent && isMyEmployeeAgent(selectedAgent, currentUser);
   const activeSkills = skills.filter((item) => item.status === 'published' && item.branch_status !== 'inactive');
   const activeGeneralSkills = generalSkills.filter((item) => item.status === 'published');
   const activeKnowledge = visibleKnowledgeBases.filter((item) => item.status === 'active');
@@ -412,6 +416,13 @@ export default function DashboardPage({
           </div>
         )}
       />
+      {canTeachPersonalTwin && profileTab === 'work' && (
+        <PersonalTwinRules
+          key={`${currentUser?.id}:${selectedAgent.id}`}
+          agent={selectedAgent}
+          onSaved={(saved) => setAgents((current) => current.map((item) => (item.id === saved.id ? saved : item)))}
+        />
+      )}
       <EmployeeProfileTabs activeKey={profileTab} />
       {Object.keys(panelErrors).length > 0 && (
         <div role="alert" className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">

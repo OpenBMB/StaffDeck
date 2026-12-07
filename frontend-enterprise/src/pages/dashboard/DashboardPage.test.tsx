@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +46,55 @@ beforeEach(() => {
       dispatchEvent: () => false,
     })) as typeof window.matchMedia;
   }
+});
+
+it('lets the twin owner review sample-based rules before updating the profile', async () => {
+  const owner = { id: 'user-1', tenant_id: 'tenant_demo', username: 'demo', role: 'member' as const };
+  const twin = {
+    ...agent,
+    persona_prompt: '先列已完成事项。',
+    metadata: { owner_user_id: owner.id, personal_twin: true },
+  };
+  window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, twin.id);
+  const saves: unknown[] = [];
+  const samples: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/enterprise/agents?')) return jsonResponse([twin]);
+    if (url.endsWith('/personal-twin/rule-draft')) {
+      samples.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ rules: ['交接时写清接手人。'] });
+    }
+    if (url.endsWith(`/agents/${twin.id}`) && init?.method === 'PUT') {
+      const saved = JSON.parse(String(init.body));
+      saves.push(saved);
+      return jsonResponse({ ...twin, persona_prompt: saved.persona_prompt });
+    }
+    if (url.includes(`/agents/${twin.id}?`)) return jsonResponse(twin);
+    if (url.includes('/work-record')) return jsonResponse({ events: [] });
+    return jsonResponse([]);
+  }));
+  render(<I18nProvider><TooltipProvider><MemoryRouter>
+    <DashboardPage currentUser={owner} />
+  </MemoryRouter></TooltipProvider></I18nProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '从工作样例提炼' }));
+  fireEvent.change(screen.getByLabelText('工作样例'), { target: { value: '交接记录里，我写明了接手人。' } });
+  const generate = screen.getByRole<HTMLButtonElement>('button', { name: '生成规则草稿' });
+  await waitFor(() => expect(generate.disabled).toBe(false));
+  fireEvent.click(generate);
+  const draft = await screen.findByLabelText<HTMLTextAreaElement>('规则草稿');
+  expect(draft.value).toBe('先列已完成事项。\n\n- 交接时写清接手人。');
+  expect(samples).toEqual([{
+    tenant_id: twin.tenant_id, samples: '交接记录里，我写明了接手人。', locale: 'zh-CN',
+  }]);
+  expect(saves).toEqual([]);
+  fireEvent.change(draft, { target: { value: '先列已完成事项，再写接手人。' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存做事规则' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(saves).toEqual([{
+    tenant_id: twin.tenant_id, persona_prompt: '先列已完成事项，再写接手人。',
+    expected_persona_prompt: twin.persona_prompt,
+  }]);
 });
 
 afterEach(() => {

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 AgentResourceType = Literal["skill", "general_skill", "knowledge_base", "tool"]
 AgentWorkRecordEventKind = Literal["chat", "task", "sop", "tool", "knowledge", "skill"]
@@ -28,9 +28,22 @@ class AgentProfileUpdateRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     persona_prompt: Optional[str] = None
+    expected_persona_prompt: Optional[str] = None
     status: Optional[Literal["active", "archived"]] = None
     harness_max_actions: Optional[int] = Field(default=None, ge=1, le=100)
     metadata: Optional[dict[str, Any]] = None
+
+
+class PersonalTwinRuleDraftRequest(BaseModel):
+    tenant_id: str
+    samples: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12_000)]
+    locale: Literal["zh-CN", "en-US"] = "zh-CN"
+
+
+class PersonalTwinRuleDraft(BaseModel):
+    rules: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    ] = Field(max_length=6)
 
 
 class AgentResourceBindingRead(BaseModel):
