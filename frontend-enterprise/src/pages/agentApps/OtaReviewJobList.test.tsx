@@ -139,6 +139,61 @@ describe('OtaReviewJobList', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('建单成功后 refreshToken 变化：立即重拉，并把状态筛选复位到全部', async () => {
+    const EMPTY = { items: [], total: 0 };
+    const CREATED = {
+      items: [
+        {
+          id: 'job-new',
+          filename: '美团-大众点评导出.xlsx',
+          status: 'queued',
+          stage: 'queued',
+          progress: 0,
+          total_rows: 78,
+          succeeded_rows: 0,
+          failed_rows: 0,
+        },
+      ],
+      total: 1,
+    };
+    // 带 status 筛选的请求返回空（模拟「用户停在失败筛选上」），只有不带 status 的
+    // 请求才看得到新任务——这样「新任务出现」本身就证明筛选被复位了。
+    // `created` 之前一律返回空列表，模拟「建单前列表里什么都没有」。
+    let created = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (!created) return jsonResponse(EMPTY);
+      return jsonResponse(String(input).includes('status=') ? EMPTY : CREATED);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ui = (token: number) => (
+      <I18nProvider>
+        <OtaReviewJobList refreshToken={token} onOpenJob={vi.fn()} onSync={vi.fn()} />
+      </I18nProvider>
+    );
+
+    const { rerender } = render(ui(0));
+    await flush();
+    expect(screen.queryAllByTestId('ota-import-job-row')).toHaveLength(0);
+
+    // 用户停在「失败」筛选上：新建的 queued 任务本来就会被它挡住
+    fireEvent.click(screen.getByRole('button', { name: 'failed' }));
+    await flush();
+
+    // 导入建单成功 → 工作台把令牌 +1
+    created = true;
+    fetchMock.mockClear();
+    rerender(ui(1));
+    await flush();
+    await flush();
+
+    // 新任务出现，不需要手动刷新页面
+    expect(screen.getAllByTestId('ota-import-job-row')).toHaveLength(1);
+    expect(screen.getByText('美团-大众点评导出.xlsx')).toBeTruthy();
+    // 且确实发了一次不带筛选的请求（说明筛选已复位到全部）
+    expect(fetchMock.mock.calls.map((call) => String(call[0])).some((url) => !url.includes('status='))).toBe(true);
+  });
+
   it('页面隐藏暂停、恢复可见立即拉取；卸载后不再请求', async () => {
     const fetchMock = vi.fn(async () => jsonResponse(RUNNING));
     vi.stubGlobal('fetch', fetchMock);

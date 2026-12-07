@@ -270,6 +270,14 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   /** v2 增量：tab 编排 + 导入弹窗 + 两条路径共用的同步态。 */
   const [tab, setTab] = useState<'paste' | 'jobs' | 'detail'>('paste');
   const [importOpen, setImportOpen] = useState(false);
+  /**
+   * 任务列表的外部刷新令牌：建单成功时 +1。
+   *
+   * 不能只靠 `setTab('jobs')`：导入按钮在顶部栏、任何 tab 都点得到，用户本来就在
+   * 「导入任务」tab 时那是一次空操作；而列表的轮询只在「已看到 queued/running 任务」
+   * 时才转，刚建出来的任务还不在列表里，于是只能刷新页面才看得到。
+   */
+  const [jobsRefreshToken, setJobsRefreshToken] = useState(0);
   const [selectedJobId, setSelectedJobId] = useState('');
   /** 有值走 `:sync`（Excel 任务），空值走 `:sync-inline`（粘贴点评）。 */
   const [currentJobId, setCurrentJobId] = useState('');
@@ -505,6 +513,9 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
     setSelectedJobId(job.id);
     setImportOpen(false);
     setTab('jobs');
+    // 让已经挂载的任务列表立刻重拉一次：新任务此时只存在于后端，列表里没有它，
+    // 而轮询只在「列表已含活动任务」时才转，不推这一把就只能刷新页面。
+    setJobsRefreshToken((token) => token + 1);
     notify.success(IMPORT_CREATED_MESSAGE);
   }
 
@@ -866,6 +877,7 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
         {tab === 'jobs' && (
           <OtaReviewJobList
             active={tab === 'jobs'}
+            refreshToken={jobsRefreshToken}
             onOpenJob={(jobId) => { setSelectedJobId(jobId); setTab('detail'); }}
             onSync={(jobId) => { void handleSync(jobId); }}
           />

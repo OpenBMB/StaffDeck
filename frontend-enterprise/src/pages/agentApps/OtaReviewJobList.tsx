@@ -15,6 +15,15 @@ import { notify } from '@/components/ui';
 export type OtaReviewJobListProps = {
   /** 只有 tab 处于激活态才轮询；切走后组件卸载，请求一并停止。 */
   active?: boolean;
+  /**
+   * 外部强制刷新令牌：工作台建单成功时 +1。
+   *
+   * 少了它就会出现「导入成功后要手动刷新页面才看到任务」——因为建单是在弹窗里
+   * 完成的，列表这边既没有新任务可轮询（`activeRef` 为 false 就不转了），
+   * `setTab('jobs')` 在已经停在任务 tab 时又是个空操作，already-mounted 的列表
+   * 不会自己重拉。
+   */
+  refreshToken?: number;
   onOpenJob: (jobId: string) => void;
   /** 与结果区共用同一个 workspace handler。 */
   onSync: (jobId: string) => void;
@@ -42,18 +51,32 @@ export function useOtaJobPolling(options: {
   enabled: boolean;
   intervalMs: number;
   load: () => Promise<boolean>;
+  /** 外部强制刷新令牌：变化即立刻重拉一次（与内部 `refresh()` 等价）。 */
+  refreshToken?: number;
 }): () => void {
-  const { enabled, intervalMs, load } = options;
+  const { enabled, intervalMs, load, refreshToken } = options;
   const loadRef = useRef(load);
   loadRef.current = load;
   const inFlightRef = useRef(false);
   const activeRef = useRef(false);
   const finalPendingRef = useRef(false);
+  /**
+   * 请求在途期间又被要求刷新（切筛选 / `refreshToken` 变化 / 点刷新按钮）。
+   *
+   * 早先这里直接 `return`，这次刷新就被**静默吞掉**了：表现为「点筛选没反应」，
+   * 以及「导入建单成功后列表不更新，要手动刷新页面」。既然请求马上就要结束，
+   * 记一笔、结束后补跑一次即可，代价只是一次串行请求。
+   */
+  const rerunPendingRef = useRef(false);
   const aliveRef = useRef(true);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const run = useCallback(async () => {
-    if (!aliveRef.current || inFlightRef.current) return;
+    if (!aliveRef.current) return;
+    if (inFlightRef.current) {
+      rerunPendingRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
     let active = activeRef.current;
     try {
@@ -64,6 +87,13 @@ export function useOtaJobPolling(options: {
       inFlightRef.current = false;
     }
     if (!aliveRef.current) return;
+    if (rerunPendingRef.current) {
+      // 本轮结果可能已经是旧的（`load` 已换成新筛选/新令牌），以补跑的那次为准。
+      rerunPendingRef.current = false;
+      activeRef.current = active;
+      void run();
+      return;
+    }
     if (!active && activeRef.current && !finalPendingRef.current) {
       finalPendingRef.current = true;
       window.setTimeout(() => {
@@ -96,14 +126,20 @@ export function useOtaJobPolling(options: {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-    // `load` 变化（筛选/分页切换）要立刻重新拉一次，不等下一个轮询周期。
-  }, [enabled, intervalMs, run, refreshKey, load]);
+    // `load` 变化（筛选/分页切换）要立刻重新拉一次，不等下一个轮询周期；
+    // `refreshToken` 变化同理——它承载的是「外部刚建了一单，列表里还没有它」。
+  }, [enabled, intervalMs, run, refreshKey, refreshToken, load]);
 
   return useCallback(() => setRefreshKey((key) => key + 1), []);
 }
 
 /** 任务列表 tab：状态筛选 + 进度 + 详情/同步/重试入口。 */
-export default function OtaReviewJobList({ active = true, onOpenJob, onSync }: OtaReviewJobListProps) {
+export default function OtaReviewJobList({
+  active = true,
+  refreshToken,
+  onOpenJob,
+  onSync,
+}: OtaReviewJobListProps) {
   const [status, setStatus] = useState('');
   const [items, setItems] = useState<OtaReviewImportJobView[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -125,7 +161,24 @@ export default function OtaReviewJobList({ active = true, onOpenJob, onSync }: O
     }
   }, [status]);
 
-  const refresh = useOtaJobPolling({ enabled: active, intervalMs: OTA_JOB_LIST_POLL_MS, load });
+  const refresh = useOtaJobPolling({
+    enabled: active,
+    intervalMs: OTA_JOB_LIST_POLL_MS,
+    load,
+    refreshToken,
+  });
+
+  /**
+   * 建单成功后顺手把状态筛选复位。
+   *
+   * 新建的任务一定是 `queued`：用户若正停在「失败」或「成功」筛选上，哪怕列表重拉了
+   * 也依然看不到它，又是一次「怎么没有」。建单成功本身就意味着「我要看刚建的这个」，
+   * 所以只在令牌变化时复位一次，不干扰用户平时的筛选操作。
+   */
+  useEffect(() => {
+    if (refreshToken === undefined) return;
+    setStatus('');
+  }, [refreshToken]);
 
   async function retry(job: OtaReviewImportJobView) {
     setRetrying(job.id);

@@ -67,11 +67,13 @@ const SCORE_PARSERS: { id: ScoreParserId; label: string }[] = [
 /**
  * 会打开手工映射入口的错误码。
  *
- * 前两个是常规口径；`IMPORT_EMPTY_SHEET` 必须一起挂上——后端表头定位在手工映射
- * 校验**之前**，`_find_header_row` 只拿 `override.content` 当正文候选，用户把
- * 「正文列」选错一次就会得到 EMPTY_SHEET（detail 是「Excel 中没有有效数据行」）。
- * 只有两个码时用户看到的是「文件没数据」且没有任何自救入口，实际是死路。
- * 真正空表也会命中这个码，此时手工映射同样无效，但至少给了用户改列再试的机会。
+ * 前两个是常规口径；`IMPORT_EMPTY_SHEET` 必须一起挂上——它与「表头认出来了但零数据
+ * 行」共用同一个码。手工映射路径下把「正文列」选错一次，后端会扫完整表（override
+ * 存在时扫描窗不再是前 5 行）仍找不到那一列，返回的还是 EMPTY_SHEET，detail 为
+ * 「整表未找到表头行：手工指定的正文列「…」在任何一行都没有出现」。只挂两个码时
+ * 用户看到的是「文件没数据」且没有任何自救入口，实际是死路。
+ * 真正空表（零数据行）也会命中这个码，此时手工映射同样无效，但至少给了用户改列
+ * 再试的机会——所以引导语不能指认单一成因，见下面 `MANUAL_HINT_EMPTY_SHEET`。
  */
 const MANUAL_MAP_TRIGGER_CODES: readonly string[] = [
   OTA_IMPORT_ERROR_CODES.IMPORT_PROFILE_NOT_MATCHED,
