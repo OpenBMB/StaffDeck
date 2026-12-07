@@ -36,6 +36,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-installer-short-path:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 28
     env:

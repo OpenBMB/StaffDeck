@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix="sd-guard-", dir=os.environ["RUNNER_TEMP
     script.parent.mkdir(parents=True)
     (packaging / "assets").mkdir()
     shutil.copyfile(source / "assets/staffdeck.ico", packaging / "assets/staffdeck.ico")
-    script.write_text((source / "installer/ultrarag.iss").read_text().replace(
+    script.write_text((source / "installer/ultrarag.iss").read_text(encoding="utf-8").replace(
         "AppId=StaffDeck\n", "AppId=StaffDeckInstallerPathQAFixture\n"
     ), encoding="utf-8")
     relative = Path("computer-use", "fixture-" + "a" * 70, "window-" + "b" * 80 + ".md")
