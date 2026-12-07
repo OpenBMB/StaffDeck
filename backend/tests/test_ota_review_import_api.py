@@ -102,17 +102,22 @@ def _preview(
     )
 
 
-def _workbook_bytes(headers: list[str], *, with_data_row: bool = True) -> bytes:
-    """造一份 .xlsx：只有表头，或表头 + 一行。
+def _workbook_bytes(
+    headers: list[str], *, with_data_row: bool = True, blank_rows_before: int = 0
+) -> bytes:
+    """造一份 .xlsx：可选在前置空白行，再放表头，再可选一行数据。
 
     `with_data_row=False` 用来构造「表头正常、但没有任何数据行」的文件——它与
     「表头定位不到」共用 `IMPORT_EMPTY_SHEET` 这个码，两者的处置方式完全不同。
+    `blank_rows_before` 用来把表头行推到第 5 行之后，验证表头扫描窗的边界。
     """
 
     from openpyxl import Workbook
 
     workbook = Workbook()
     sheet = workbook.active
+    for _ in range(blank_rows_before):
+        sheet.append([])
     sheet.append(headers)
     if with_data_row:
         sheet.append([f"v{index}" for index in range(len(headers))])
@@ -427,6 +432,49 @@ def test_preview_header_only_file_surfaces_empty_sheet_with_rows_message(
     assert response.headers["X-Error-Code"] == "IMPORT_EMPTY_SHEET"
     # 与「未在前 5 行找到表头行」不是同一句：表头其实定位到了，只是没有数据行。
     assert "没有有效数据行" in response.json()["detail"]
+    assert _job_count(harness.engine) == 0
+
+
+def test_header_row_beyond_scan_window_is_not_rescued_by_manual_map(
+    harness: Harness,
+) -> None:
+    """**已知功能缺口**：表头行在第 5 行之后时，手工映射也救不了——请连读本 docstring。
+
+    `_find_header_row` 的扫描窗是硬上限（`min(MAX_HEADER_SCAN_ROWS=5, max_row)`），
+    而 `override` 只影响**正文候选列**（`_content_candidates`），**不影响扫描窗**。
+    所以「表头行在第 7 行」这类文件：不带映射 → `EMPTY_SHEET`；手工指定 content 后
+    重试 → **同一个 `EMPTY_SHEET`、同一句 detail**。前端引导语里的「可手工指定各列
+    后重试」在该场景下是**空承诺**，弹窗内没有任何自救路径。
+
+    本用例的作用是把缺口钉成可执行证据（而不是让它在 issue 里靠口头描述）：
+    * 现在两条路径必须给出**完全相同**的码，说明「改列」不改变结果；
+    * 将来若做了「override 存在时按需扩大扫描窗」，本用例会红——那是**预期内的红**，
+      届时把第 2 段断言改成正向成功，并把 detail 断言换成对新行为的描述即可；
+    * 修法方向（供 ticket 参考）：`override is not None` 时把窗口放到首个非空行之后
+      若干行、或整表扫到第一个含该表头的行。`override` 场景下扩大窗口是安全的，
+      因为用户已明确指定列名，不存在「误选一行当表头」的风险；无 override 时则应
+      保持 5 行窗口以免误判。
+    """
+
+    data = _workbook_bytes(_headers_of(MEITUAN_BYTES), blank_rows_before=6)  # 表头在第 7 行
+    token = _token("user_a", TENANT_A)
+
+    auto = _preview(harness.client, token, data=data, filename="preamble.xlsx")
+    assert auto.status_code == 400, auto.text
+    assert auto.headers["X-Error-Code"] == "IMPORT_EMPTY_SHEET"
+    assert "未在前" in auto.json()["detail"]
+
+    manual = _preview(
+        harness.client,
+        token,
+        data=data,
+        filename="preamble.xlsx",
+        column_map_json=json.dumps({"content": "评价", "score_parser": "float_0_5"}),
+    )
+    assert manual.status_code == 400, manual.text
+    assert manual.headers["X-Error-Code"] == auto.headers["X-Error-Code"]
+    # 关键断言：手工指定正文列后连 detail 都一模一样，证明「重试」是空转。
+    assert manual.json()["detail"] == auto.json()["detail"]
     assert _job_count(harness.engine) == 0
 
 
