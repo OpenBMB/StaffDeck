@@ -180,6 +180,8 @@ def test_compacted_payload_uses_short_ref_and_legend() -> None:
             "caption": "行李寄存位置",
             "url": asset_public_path("kasset_ab12"),
             "source": "行李服务/寄存",
+            # 兜底补图按「答案引用了哪一段」过滤：chunk 粒度比文档粒度更准
+            "chunk_id": "kchunk_1",
             "document_id": "kdoc_1",
         }
     ]
@@ -486,7 +488,7 @@ def test_appendix_is_restricted_to_the_documents_the_answer_cites() -> None:
     于是文末补了 8 张手机端配置截图 —— 与答案毫无关系的图。
     """
 
-    from app.core.engine.turn_knowledge import _answer_document_ids
+    from app.core.engine.turn_knowledge import _answer_grounding
     from app.knowledge.image_refs import build_image_appendix
 
     legend = [
@@ -515,41 +517,132 @@ def test_appendix_is_restricted_to_the_documents_the_answer_cites() -> None:
     ]
 
     # 正文只引了 [1]（M365 那篇）→ 只补 M365 的图
-    allowed = _answer_document_ids("按以下步骤修复[1]", citations)
-    assert allowed == {"kdoc_m365"}
-    appendix = build_image_appendix(legend, 8, document_ids=allowed)
+    chunks, documents, concepts = _answer_grounding("按以下步骤修复[1]", citations)
+    assert documents == {"kdoc_m365"}
+    assert not chunks and not concepts
+    appendix = build_image_appendix(legend, 8, document_ids=documents)
     assert "/api/m365.png" in appendix
     assert "/api/phone1.png" not in appendix
     assert "/api/phone2.png" not in appendix
 
-    # 正文没写编号 → 靠相关性分数判断依据文档
-    payload = {
-        "evidence_pack": [
-            {"document_id": "kdoc_m365", "relevance_score": 7.74},
-            {"document_id": "kdoc_phone", "relevance_score": 5.31},
-        ]
-    }
-    assert _answer_document_ids("按以下步骤修复", citations, payload) == {"kdoc_m365"}
-    # 连分数都没有 → 无从判断，退回不过滤（宁可多补也不误删）
-    assert _answer_document_ids("按以下步骤修复", citations, None) is None
+
+def test_answer_without_citations_is_not_grounded() -> None:
+    """正文一条引用都没有 → 不补图。
+
+    不能拿 ``relevance_score`` 顶替「答案用了哪段」：那是检索召回分，按词面
+    重合累计，长文档/重复词多的文档天然占优（2026-12-07 实测「电脑键盘没反应
+    怎么办」下 Outlook 手册 3.12 > 键盘排障文档 3.0）。没有引用就没有证据，
+    宁可少一张图，也不给一张错图。
+    """
+
+    from app.core.engine.turn_knowledge import _answer_grounding
+
+    citations = [
+        {"label": "[1]", "document_id": "kdoc_keyboard", "chunk_id": "kchunk_kb"},
+        {"label": "[2]", "document_id": "kdoc_outlook", "chunk_id": "kchunk_ol"},
+    ]
+
+    assert _answer_grounding("按以下步骤修复", citations) is None
+    assert _answer_grounding("按以下步骤修复[9]", citations) is None
+    assert _answer_grounding("按以下步骤修复[1]", None) is None
 
 
-def test_top_relevance_documents_keeps_ties() -> None:
-    """分数并列时都算依据，不能因为排序随机就漏掉一篇。"""
+def test_grounding_prefers_cited_chunk_over_the_whole_document() -> None:
+    """同一篇文档里，没被引用的章节的图也不补。
 
-    from app.core.engine.turn_knowledge import _top_relevance_documents
+    文档级白名单挡不住「同一本手册里别的章节」：键盘排障的答案引用了排障章节，
+    但手册里「文件」菜单那章的截图同样属于这篇文档，按文档放行就会补错。
+    """
 
-    payload = {
-        "evidence_pack": [
-            {"document_id": "kdoc_a", "relevance_score": 6.0},
-            {"document_id": "kdoc_b", "relevance_score": 6.0},
-            {"document_id": "kdoc_c", "relevance_score": 3.2},
-        ]
-    }
+    from app.core.engine.turn_knowledge import _answer_grounding
+    from app.knowledge.image_refs import build_image_appendix
 
-    assert _top_relevance_documents(payload) == {"kdoc_a", "kdoc_b"}
-    assert _top_relevance_documents({}) is None
-    assert _top_relevance_documents(None) is None
+    legend = [
+        {
+            "ref": "{{img:1}}",
+            "caption": "原文档配图",
+            "url": "/api/outlook-menu.png",
+            "document_id": "kdoc_same",
+            "chunk_id": "kchunk_other_section",
+        },
+        {
+            "ref": "{{img:2}}",
+            "caption": "设备管理器",
+            "url": "/api/devicemgr.png",
+            "document_id": "kdoc_same",
+            "chunk_id": "kchunk_cited",
+        },
+    ]
+    citations = [
+        {"label": "[1]", "document_id": "kdoc_same", "chunk_id": "kchunk_cited"}
+    ]
+
+    chunks, documents, _ = _answer_grounding("打开设备管理器[1]", citations)
+    appendix = build_image_appendix(
+        legend, 8, document_ids=documents, chunk_ids=chunks
+    )
+
+    assert "/api/devicemgr.png" in appendix
+    assert "/api/outlook-menu.png" not in appendix
+
+
+def test_grounding_includes_sibling_chunks_of_the_cited_section() -> None:
+    """引用把「连续章节」合并成一条时，兄弟块的图仍算相关。
+
+    检索层用 related_group_id 把同一节的多块合成一条引用（citations 只带首块
+    + related_chunk_ids），图可能落在兄弟块里；只看首块会把该补的图漏掉。
+    """
+
+    from app.core.engine.turn_knowledge import _answer_grounding
+    from app.knowledge.image_refs import build_image_appendix
+
+    legend = [
+        {
+            "ref": "{{img:1}}",
+            "caption": "第二步",
+            "url": "/api/step2.png",
+            "document_id": "kdoc_a",
+            "chunk_id": "kchunk_step2",
+        }
+    ]
+    citations = [
+        {
+            "label": "[1]",
+            "document_id": "kdoc_a",
+            "chunk_id": "kchunk_step1",
+            "related_chunk_ids": ["kchunk_step1", "kchunk_step2"],
+        }
+    ]
+
+    chunks, documents, _ = _answer_grounding("按步骤操作[1]", citations)
+    appendix = build_image_appendix(
+        legend, 8, document_ids=documents, chunk_ids=chunks
+    )
+    assert "/api/step2.png" in appendix
+
+
+def test_appendix_skips_legend_entries_without_any_identity() -> None:
+    """没有 chunk/概念/文档身份的图一律不补（旧实现遇到空 owner 会短路放行）。"""
+
+    from app.knowledge.image_refs import build_image_appendix
+
+    legend = [
+        {"ref": "{{img:1}}", "caption": "原文档配图", "url": "/api/orphan.png"},
+        {
+            "ref": "{{img:2}}",
+            "caption": "原文档配图",
+            "url": "/api/ok.png",
+            "document_id": "kdoc_a",
+            "chunk_id": "kchunk_a1",
+        },
+    ]
+
+    appendix = build_image_appendix(
+        legend, 8, document_ids={"kdoc_a"}, chunk_ids={"kchunk_a1"}
+    )
+
+    assert "/api/ok.png" in appendix
+    assert "/api/orphan.png" not in appendix
 
 
 def test_appendix_drops_every_image_when_cited_document_has_none() -> None:

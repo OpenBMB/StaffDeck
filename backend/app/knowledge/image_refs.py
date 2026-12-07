@@ -84,12 +84,12 @@ def build_image_refs(payload: dict[str, Any]) -> tuple[dict[str, int], list[dict
                 "url": asset_public_path(asset_id),
                 "source": _entry_source(entry),
             }
-            # 图属于哪篇文档。兜底补图时按「答案依据的文档」过滤，否则会把这轮
-            # 检索里顺带召回的其他文档的图一起倾泻出去（2026-11-18 实测：问 M365
-            # 验证框，答案正确，末尾却补了 8 张「手机端 Outlook 配置说明」的截图）。
-            document_id = str(entry.get("document_id") or "").strip()
-            if document_id:
-                item["document_id"] = document_id
+            # 图属于哪个 chunk / 概念 / 文档。兜底补图只补「答案真正引用的那几段」
+            # 的图，判据就是这里的身份（见 build_image_appendix）。只到文档粒度
+            # 不够：同一篇手册里几十张截图分属不同章节，按文档放行等于把整本
+            # 手册的图都当成候选（2026-12-07 线上：键盘排障答案配了 Outlook 手册
+            # 的「文件」菜单截图）。
+            item.update(_entry_identity(entry))
             legend.append(item)
     return index, legend
 
@@ -230,18 +230,29 @@ def build_image_appendix(
     limit: int = 2,
     *,
     document_ids: Iterable[str] | None = None,
+    chunk_ids: Iterable[str] | None = None,
+    concept_ids: Iterable[str] | None = None,
 ) -> str:
     """模型一张图都没引用时，补在文末的「原文档配图」区块。
 
     返回空串表示没有可补的图，调用方据此决定要不要加分隔线。
 
-    ``document_ids`` 是「这次答案真正依据的文档」。传了就只补这些文档的图：
-    检索为了召回率会顺带捞回同主题的其他文档（问 M365 验证框，证据里混进了
-    「手机端 Outlook 配置说明」），它们的截图与答案无关，补上去就是噪声 ——
-    用户看到的是「文字答得对，图却是别人文档的」。传 None 保持旧行为。
+    ``document_ids`` / ``chunk_ids`` / ``concept_ids`` 是「这次答案**真正引用了**
+    的来源」。三者的关系是「由细到粗」：能拿到 chunk 就用 chunk，拿不到再退到
+    概念，最后才是文档。传了任何一层就只补这些来源的图 —— 2026-11 的文档级过滤
+    只挡住了「别的文档」，挡不住「同一篇手册里别的章节」（2026-12-07 线上：键盘
+    排障答得对，末尾配了 Outlook 手册「文件」菜单的截图；两篇文档的词面分还会
+    打平，于是两篇一起放行）。传空（不传）保持旧行为，仅供测试与兼容调用方。
+
+    **图例条目没有命中层的身份就一律不补**：以前 ``if allowed and owner and ...``
+    的写法在 ``owner`` 为空时短路放行，OKF 概念等不带 document_id 的图全部绕过
+    白名单，等于没过滤。
     """
 
-    allowed = {value for value in document_ids or () if value}
+    allowed_documents = _id_set(document_ids)
+    allowed_chunks = _id_set(chunk_ids)
+    allowed_concepts = _id_set(concept_ids)
+    grounded = bool(allowed_documents or allowed_chunks or allowed_concepts)
     picked: list[str] = []
     for item in legend:
         if not isinstance(item, dict):
@@ -251,8 +262,9 @@ def build_image_appendix(
         url = str(item.get("url") or "").strip()
         if not url:
             continue
-        owner = str(item.get("document_id") or "").strip()
-        if allowed and owner and owner not in allowed:
+        if grounded and not _belongs_to_answer(
+            item, allowed_chunks, allowed_concepts, allowed_documents
+        ):
             continue
         caption = str(item.get("caption") or "").strip() or _DEFAULT_CAPTION
         # 兜底补的是多张同名「原文档配图」时没有编号会分不清，用图例编号
@@ -301,13 +313,85 @@ def _split_partial_tail(text: str) -> tuple[str, str]:
 
 
 def _iter_entries(payload: dict[str, Any]) -> Iterable[dict[str, Any]]:
-    for key in ("evidence_pack", "chunks", "selected_concepts"):
+    """图例的取证顺序：证据正文 → 概念；``chunks`` 只在没有证据时才算数。
+
+    ``evidence_pack`` 非空时，``chunks`` 在给模型的载荷里已经被降级成纯定位索引
+    （``search_payload._project`` 把正文裁成空串），正文里的图模型根本看不到。
+    旧实现照样扫描它们，于是每个未进证据包的 chunk 还能往图例里塞最多 3 张图：
+    既占掉 ``MAX_IMAGE_REFS`` 编号额度（真正的证据图反而被挤掉），又给了兜底
+    补图一批「没有上下文」的候选（2026-12-07 复盘）。
+    """
+
+    raw_evidence = payload.get("evidence_pack")
+    evidence = (
+        [item for item in raw_evidence if isinstance(item, dict)]
+        if isinstance(raw_evidence, list)
+        else []
+    )
+    yield from evidence
+    tiers: tuple[str, ...] = (
+        ("selected_concepts",) if evidence else ("chunks", "selected_concepts")
+    )
+    for key in tiers:
         items = payload.get(key)
         if not isinstance(items, list):
             continue
         for item in items:
             if isinstance(item, dict):
                 yield item
+
+
+def _entry_identity(entry: dict[str, Any]) -> dict[str, str]:
+    """图所属 chunk / 概念 / 文档的定位标识（能拿到哪层给哪层）。
+
+    payload 里三种条目的键不一样：证据包用 ``chunk_id``，``chunks`` 用 ``id``，
+    OKF 概念用 ``concept_id``/``id`` 且**不带** ``document_id``。``chunks`` 的
+    ``id`` 只有在条目带 ``document_id`` 时才是 chunk id —— 概念的 ``id`` 是概念
+    id，按 chunk 用会串号。
+    """
+
+    identity: dict[str, str] = {}
+    chunk_id = str(entry.get("chunk_id") or "").strip()
+    concept_id = str(entry.get("concept_id") or "").strip()
+    document_id = str(entry.get("document_id") or "").strip()
+    if not chunk_id and not concept_id and document_id:
+        chunk_id = str(entry.get("id") or "").strip()
+    if chunk_id:
+        identity["chunk_id"] = chunk_id
+    if concept_id:
+        identity["concept_id"] = concept_id
+    if document_id:
+        identity["document_id"] = document_id
+    return identity
+
+
+def _id_set(values: Iterable[str] | None) -> set[str]:
+    return {str(value).strip() for value in values or () if str(value).strip()}
+
+
+def _belongs_to_answer(
+    item: dict[str, Any],
+    allowed_chunks: set[str],
+    allowed_concepts: set[str],
+    allowed_documents: set[str],
+) -> bool:
+    """图例条目是否属于答案引用的来源（由细到粗匹配，命中即放行）。
+
+    某一层没有候选（例如引用里只有文档、没有 chunk）时才退到下一层；只要那层
+    有候选，就必须精确命中 —— 引用了 A 章，不代表 B 章的截图也和答案相关。
+    条目连任何身份都没有时返回 False：没法证明相关，就不补。
+    """
+
+    chunk_id = str(item.get("chunk_id") or "").strip()
+    if allowed_chunks and chunk_id:
+        return chunk_id in allowed_chunks
+    concept_id = str(item.get("concept_id") or "").strip()
+    if allowed_concepts and concept_id:
+        return concept_id in allowed_concepts
+    document_id = str(item.get("document_id") or "").strip()
+    if allowed_documents and document_id:
+        return document_id in allowed_documents
+    return False
 
 
 def _entry_source(entry: dict[str, Any]) -> str:

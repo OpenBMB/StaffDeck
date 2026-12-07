@@ -293,73 +293,61 @@ def _append_images_allowed(text: str) -> bool:
     return not _is_refusal(text) and not _is_clarification(text)
 
 
-def _answer_document_ids(
+def _answer_grounding(
     text: str,
     citations: list[dict[str, Any]] | None,
-    payload: dict[str, Any] | None = None,
-) -> set[str] | None:
-    """答案正文引用了哪几篇文档。
+) -> tuple[set[str], set[str], set[str]] | None:
+    """答案正文**真正引用了**哪些 chunk / 文档 / 概念。
 
-    兜底补图必须只补「答案真正依据的文档」。检索按召回率取 chunk，同主题的
-    其他文档会一起进证据包（问 M365 验证框，混进「手机端 Outlook 配置说明」
-    和「电脑端 Outlook 配置手册」），它们的截图与答案毫无关系 —— 全补上去就是
-    用户看到的「文字答得对，图却是别人文档的」。
+    兜底补图只能补「答案依据的那几段」的图。检索按召回率取 chunk，同一轮里
+    混进多少无关文档是常态（问键盘排障，同一知识库里只要有一本 Outlook 手册
+    就会被召回），所以「这轮检索到了什么」不能当「答案用了什么」。
 
-    判定顺序：
-    1. 正文里有 ``[n]``：只认这些编号对应的文档。模型引了哪条证据，就说明
-       哪篇文档是它的依据；没被引用的文档不该出图。
-    2. 正文没写编号：取证据里 ``relevance_score`` 最高的那篇（并列都算）。
-       这条路径很常见——知识直答的正文往往直接叙述，不带 ``[n]``。
-    3. 都拿不到：返回 None，不过滤（保持旧行为，宁可多补也不误删）。
+    判据只有一条硬信号：正文里的 ``[n]`` 编号。模型引了哪条证据，就说明那段
+    内容参与了作答；没被引用的来源一律不出图。
 
-    返回 None 表示不做过滤。
+    为什么不再用 ``relevance_score`` 兜底（2026-12-07 移除）：那是**检索的召回
+    分**，不是「答案用了谁」。它按词面重合累计，长文档、重复词多的文档天然
+    占优——实测「电脑键盘没反应怎么办」这种问法下，Outlook 手册（含「键盘
+    快捷键」小节）的词面分可以反超真正的键盘排障文档（3.12 vs 3.0），于是
+    allow-list 指向 Outlook，文末就补上「文件」功能区截图；两篇同分时还会
+    一起放行。词面分高低与模型实际用了哪段没有任何对应关系。
+
+    返回 ``None`` 表示「答案没有引用任何来源」——这时**不补图**：没有引用就
+    没有证据说这些图和答案有关，宁可少一张图，也不要给用户一张错图。
     """
 
     cited_labels = {int(match) for match in re.findall(r"\[(\d{1,3})\]", text or "")}
-    if cited_labels and citations:
-        documents: set[str] = set()
-        for index, item in enumerate(citations, start=1):
-            if not isinstance(item, dict):
-                continue
-            match = re.fullmatch(r"\[(\d+)\]", str(item.get("label") or "").strip())
-            label = int(match.group(1)) if match else index
-            if label not in cited_labels:
-                continue
-            document_id = str(item.get("document_id") or "").strip()
-            if document_id:
-                documents.add(document_id)
-        if documents:
-            return documents
-    return _top_relevance_documents(payload)
-
-
-def _top_relevance_documents(payload: dict[str, Any] | None) -> set[str] | None:
-    """证据里相关性最高的文档（并列取全部）。
-
-    模型没写引用时，这是唯一能判断「这段答案是在讲哪篇文档」的信号。用它过滤
-    兜底补图，才不会把同轮召回的旁支文档截图补上去。
-    """
-
-    if not isinstance(payload, dict):
+    if not cited_labels or not citations:
         return None
-    entries: list[dict[str, Any]] = []
-    for key in ("evidence_pack", "chunks", "selected_concepts"):
-        items = payload.get(key)
-        if isinstance(items, list):
-            entries.extend(item for item in items if isinstance(item, dict))
-    best: float | None = None
+    chunks: set[str] = set()
     documents: set[str] = set()
-    for entry in entries:
-        document_id = str(entry.get("document_id") or "").strip()
-        score = entry.get("relevance_score")
-        if not document_id or not isinstance(score, (int, float)) or isinstance(score, bool):
+    concepts: set[str] = set()
+    for index, item in enumerate(citations, start=1):
+        if not isinstance(item, dict):
             continue
-        if best is None or score > best:
-            best = float(score)
-            documents = {document_id}
-        elif score == best:
+        match = re.fullmatch(r"\[(\d+)\]", str(item.get("label") or "").strip())
+        label = int(match.group(1)) if match else index
+        if label not in cited_labels:
+            continue
+        chunk_id = str(item.get("chunk_id") or "").strip()
+        if chunk_id:
+            chunks.add(chunk_id)
+        # 同一「连续章节」的兄弟块也算引用：检索层把 related group 合成一条引用，
+        # 图可能落在兄弟块里，按单块过滤会把本该补的图漏掉。
+        for related in item.get("related_chunk_ids") or []:
+            value = str(related or "").strip()
+            if value:
+                chunks.add(value)
+        document_id = str(item.get("document_id") or "").strip()
+        if document_id:
             documents.add(document_id)
-    return documents or None
+        concept_id = str(item.get("concept_id") or "").strip()
+        if concept_id:
+            concepts.add(concept_id)
+    if not (chunks or documents or concepts):
+        return None
+    return chunks, documents, concepts
 
 
 def _image_appendix_enabled() -> bool:
@@ -604,10 +592,9 @@ class _KnowledgeWorkflowMixin:
                 # 证据包里的图例：ref → 图题 → URL。模型只复述 ref，
                 # URL 由这里落地时拼，避免它抄 66 字符的签名 URL 抄出静默 404。
                 image_refs=data.get("image_refs"),
-                # 兜底补图要知道「答案引用了哪几篇文档」：证据里混进同主题
-                # 其他文档时，只补被引用的那几篇的图。
+                # 兜底补图要知道「答案真正引用了哪几段」：同轮召回的其他
+                # 文档/章节的图不能补，见 _answer_grounding。
                 citations=citations,
-                knowledge_payload=data,
             )
             trace(
                 "knowledge_workflow_completed",
@@ -653,7 +640,6 @@ class _KnowledgeWorkflowMixin:
         conversation_context: dict[str, Any] | None,
         image_refs: list[dict[str, Any]] | None = None,
         citations: list[dict[str, Any]] | None = None,
-        knowledge_payload: dict[str, Any] | None = None,
     ) -> str:
         """知识工作流的唯一一次作答调用。
 
@@ -688,7 +674,7 @@ class _KnowledgeWorkflowMixin:
             )
             self._record_unanswered_if_refusal(message, session, reply)
             return self._finalize_image_reply(
-                reply, legend, citations=citations, payload=knowledge_payload
+                reply, legend, citations=citations
             )
         # 真流式：逐 token 下发；中途失败会把已下发内容作废并抛给调用方降级
         # （见 _run_knowledge_workflow 的 except）。
@@ -717,7 +703,6 @@ class _KnowledgeWorkflowMixin:
             legend,
             "".join(emitted).strip(),
             citations=citations,
-            payload=knowledge_payload,
         )
 
     def _record_unanswered_if_refusal(
@@ -765,17 +750,18 @@ class _KnowledgeWorkflowMixin:
         streamed: str | None = None,
         *,
         citations: list[dict[str, Any]] | None = None,
-        payload: dict[str, Any] | None = None,
     ) -> str:
         """把正文里的 ``{{img:N}}`` 落地成 markdown 图片。
 
         流式路径已经边下发边替换（``streamed`` 即下发过的内容），这里只剩两件事：
         非流式路径整段替换、以及「模型一张图都没引用」时的兜底追加。
 
-        兜底的必要性：图在证据包里、模型却没用，用户就只能看到一段没有配图的
-        说明文字，而他问的恰恰是「这张流程图怎么走」。放弃条件见
-        ``_append_images_allowed``：拒答（没找到依据）与反问澄清都不补图——
-        这两种情况都没有"图可以对应哪段正文"，补上去纯是噪声。
+        兜底补图**只补答案引用过的来源**（见 ``_answer_grounding``）：
+        - 正文一条引用都没有 → 不补。没有引用就没有证据说明这些图与答案有关，
+          这一轮检索到的内容只是候选，不是依据。
+        - 有引用 → 只补被引用的 chunk（同章节兄弟块算），图例里没有命中层身份
+          的条目一律不补。
+        拒答（没找到依据）与反问澄清同样不补，见 ``_append_images_allowed``。
         """
 
         text = streamed if streamed is not None else expand_image_refs(raw, legend)
@@ -783,12 +769,30 @@ class _KnowledgeWorkflowMixin:
             return text
         if not _image_appendix_enabled() or not _append_images_allowed(text):
             return text
+        grounding = _answer_grounding(text, citations)
+        if grounding is None:
+            # 有图可补但正文一条引用都没有：说明这轮证据没被用上。
+            # 打一条日志，线上排查「图没了 / 图错了」时先看这里。
+            logger.info(
+                "知识工作流：兜底补图跳过（正文无引用） legend=%d", len(legend)
+            )
+            return text
+        chunk_ids, document_ids, concept_ids = grounding
         appendix = build_image_appendix(
             legend,
             KNOWLEDGE_IMAGE_APPENDIX_LIMIT,
-            document_ids=_answer_document_ids(text, citations, payload),
+            document_ids=document_ids,
+            chunk_ids=chunk_ids,
+            concept_ids=concept_ids,
         )
         if not appendix:
+            logger.info(
+                "知识工作流：兜底补图跳过（引用的来源里没有图） chunks=%d docs=%d concepts=%d legend=%d",
+                len(chunk_ids),
+                len(document_ids),
+                len(concept_ids),
+                len(legend),
+            )
             return text
         return f"{text}\n\n---\n\n{appendix}"
 

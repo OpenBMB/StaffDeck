@@ -344,9 +344,16 @@ def _chunk_entry(
             key: metadata[key] for key in _CHUNK_METADATA_KEYS if metadata.get(key) not in (None, "", [], {})
         },
     }
-    content = rewrite_image_refs(
-        _clip_keeping_images(item.get("content"), content_limit), image_index or {}
-    )
+    # evidence_pack 非空时 chunk 只是定位索引（content_limit=0）：正文都不给，
+    # 也不要把正文里的图补回 content。旧实现经 _clip_keeping_images 每块补 3 张，
+    # 结果每个「没进证据包」的 chunk 都往模型上下文和图例里塞了没有上下文的
+    # 图片引用——模型可能照着引用，兜底补图也可能把它当相关图（2026-12-07 复盘）。
+    if content_limit <= 0:
+        content = ""
+    else:
+        content = rewrite_image_refs(
+            _clip_keeping_images(item.get("content"), content_limit), image_index or {}
+        )
     if content:
         entry["content"] = content
     return _drop_empty(entry)
