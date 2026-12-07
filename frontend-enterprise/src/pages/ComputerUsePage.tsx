@@ -18,7 +18,6 @@ import {
 } from '@/lib/computer-use';
 import { cn } from '@/lib/utils';
 
-import ComputerUseDownloadDialog from './ComputerUseDownloadDialog';
 import ComputerUseSetupGuide, { computerUsePermissionLabel } from './ComputerUseSetupGuide';
 import './computer-use.css';
 
@@ -111,10 +110,6 @@ export default function ComputerUsePage({
   const diagnostic = permissionCheck && !('permissions' in permissionCheck)
     ? t(CHECK_ERRORS[permissionCheck.state])
     : null;
-  const needsInstallation = issue === 'not_installed' || issue === 'installation_incomplete';
-  const showInstaller = needsInstallation || issue === 'local_only'
-    || issue === 'unsupported_platform' || statusFailed
-    || permissionCheck?.state === 'helper_unavailable';
 
   const statusLabel = statusFailed
     ? t('无法连接 StaffDeck 服务')
@@ -160,13 +155,10 @@ export default function ComputerUsePage({
                     <RefreshCw size={15} className={checkingPermissions ? 'animate-spin' : undefined} aria-hidden="true" />
                   </Button>
                 )}
-                {(statusFailed || (issue && !needsInstallation)) && (
+                {(statusFailed || issue) && (
                   <Button type="button" className="computer-use-launch-button" onClick={refreshStatus}>
                     {t('重新检测')}<RefreshCw size={15} aria-hidden="true" />
                   </Button>
-                )}
-                {!ready && showInstaller && (
-                  <ComputerUseDownloadDialog primary={needsInstallation} />
                 )}
                 <ComputerUseSetupGuide
                   setup={setup}
@@ -208,16 +200,7 @@ export default function ComputerUsePage({
           {(statusFailed || issue || (mac && !ready)) && (
             <div className="computer-use-setup">
               {statusFailed && <p role="alert">{t('确认 StaffDeck 正在运行，然后重新检测。')}</p>}
-              {issue && (
-                <>
-                  <p className="max-w-[72ch] leading-relaxed">{t(SETUP_ISSUES[issue].detail)}</p>
-                  {needsInstallation && (
-                    <div className="computer-use-setup-actions">
-                      <Button type="button" variant="outline" onClick={refreshStatus}>{t('重新检测')}</Button>
-                    </div>
-                  )}
-                </>
-              )}
+              {issue && <p className="max-w-[72ch] leading-relaxed">{t(SETUP_ISSUES[issue].detail)}</p>}
               {mac && !ready && (
                 <>
                   <div className="computer-use-permissions">

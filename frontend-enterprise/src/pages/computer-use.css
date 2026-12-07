@@ -337,24 +337,6 @@
   color: var(--cua-peach);
 }
 
-.computer-use-setup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.computer-use-setup-actions button {
-  border-color: #526985;
-  background: #ffffff0d;
-  color: #e5edf9;
-}
-
-.computer-use-setup-actions button:hover {
-  background: #ffffff1c;
-  color: #fff;
-}
-
 @container computer-use (max-width: 600px) {
   .computer-use-surface {
     --cua-inset: clamp(17px, 8.5cqi, 24px);
