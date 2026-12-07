@@ -4,6 +4,7 @@ import {
   Ban,
   Copy,
   Download,
+  FileSpreadsheet,
   FileText,
   LoaderCircle,
   RotateCcw,
@@ -19,6 +20,8 @@ import type { AgentCatalogEntry } from '@/lib/agentCatalog';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import {
+  HEARTS_BUTTON_LABEL,
+  IMPORT_CREATED_MESSAGE,
   OTA_REVIEW_MAX_BATCH,
   OTA_REVIEW_MAX_CHARS,
   OTA_REVIEW_MAX_TAGS,
@@ -28,12 +31,20 @@ import {
   isOtaReviewCatalogNotReady,
   otaReviewErrorMessage,
   runOtaReview,
+  runOtaReviewSync,
+  syncOtaReviewInline,
+  syncOtaReviewJob,
+  type OtaReviewImportJobView,
+  type OtaReviewInlineAnalysisMeta,
   type ReviewPolarity,
   type ReviewResult,
   type ReviewTag,
 } from '@/api/otaReview';
 import AgentAppBackButton from './AgentAppBackButton';
 import OtaReviewApiDialog from './OtaReviewApiDialog';
+import OtaReviewImportDialog from './OtaReviewImportDialog';
+import OtaReviewJobDetail from './OtaReviewJobDetail';
+import OtaReviewJobList from './OtaReviewJobList';
 import {
   splitAndSummarize,
   toRequestItems,
@@ -256,6 +267,15 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   const [warnings, setWarnings] = useState<string[]>([]);
   const [apiOpen, setApiOpen] = useState(false);
 
+  /** v2 增量：tab 编排 + 导入弹窗 + 两条路径共用的同步态。 */
+  const [tab, setTab] = useState<'paste' | 'jobs' | 'detail'>('paste');
+  const [importOpen, setImportOpen] = useState(false);
+  const [selectedJobId, setSelectedJobId] = useState('');
+  /** 有值走 `:sync`（Excel 任务），空值走 `:sync-inline`（粘贴点评）。 */
+  const [currentJobId, setCurrentJobId] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [analysisMeta, setAnalysisMeta] = useState<OtaReviewInlineAnalysisMeta>({});
+
   const abortRef = useRef<AbortController | null>(null);
   const aliveRef = useRef(true);
 
@@ -334,6 +354,8 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
       setProgressDone(0);
       setProgressTotal(targets.length);
       setSnapshot(allItems);
+      // 重新分析粘贴内容后，结果区回到粘贴路径（内联建单），不再指向导入任务。
+      setCurrentJobId('');
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -352,6 +374,11 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
         setProgressDone(targets.length);
         setWarnings(Array.isArray(response.warnings) ? response.warnings : []);
         if (response.catalog_version) setCatalogVersion(response.catalog_version);
+        setAnalysisMeta({
+          catalog_version: response.catalog_version || null,
+          model_id: response.model?.model_id ?? null,
+          model: response.model?.model ?? null,
+        });
 
         const fresh = buildOutcomes(allItems, response.results);
         setOutcomes((previous) => {
@@ -421,6 +448,65 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   const csvText = useMemo(() => (outcomes ? buildCsvText(outcomes) : ''), [outcomes]);
   const jsonText = useMemo(() => (outcomes ? buildJsonText(outcomes) : ''), [outcomes]);
   const hasResults = Boolean(outcomes && outcomes.length > 0);
+  const syncableCount = useMemo(
+    () => (outcomes ?? []).filter((outcome) => !outcome.error && outcome.polarity !== null).length,
+    [outcomes],
+  );
+
+  /**
+   * 结果区两条路径共用的同步 handler。
+   *
+   * @param jobId      任务详情/列表里点同步时传入；不传则用当前结果区关联的 jobId。
+   * @param rowIndices 详情里按行补同步时传入。
+   *
+   * 有 jobId 走 Excel 任务的 `:sync`，无 jobId 走粘贴点评的 `:sync-inline`；
+   * 请求不同，但 toast 三态文案全部由 `runOtaReviewSync` 一份写完。
+   */
+  const handleSync = useCallback(
+    async (jobId?: string, rowIndices?: number[]) => {
+      if (syncing) return;
+      const targetJobId = jobId || currentJobId;
+      if (!targetJobId && syncableCount === 0) return;
+      setSyncing(true);
+      try {
+        await runOtaReviewSync(
+          () => {
+            if (targetJobId) {
+              return syncOtaReviewJob({ job_id: targetJobId, row_indices: rowIndices ?? null });
+            }
+            const results: ReviewResult[] = (outcomes ?? [])
+              .filter((outcome) => !outcome.error && outcome.polarity !== null)
+              .slice(0, maxBatch)
+              .map((outcome) => ({
+                id: outcome.id,
+                text: outcome.text,
+                polarity: outcome.polarity,
+                tags: outcome.tags,
+                reason: outcome.reason,
+                truncated: outcome.truncated,
+                low_confidence: outcome.lowConfidence,
+              }));
+            return syncOtaReviewInline({ results, analysis_meta: analysisMeta });
+          },
+          {
+            success: (message: string) => notify.success(message),
+            error: (message: string) => notify.error(message),
+          },
+        );
+      } finally {
+        if (aliveRef.current) setSyncing(false);
+      }
+    },
+    [aliveRef, syncing, currentJobId, syncableCount, outcomes, maxBatch, analysisMeta],
+  );
+
+  function handleImported(job: OtaReviewImportJobView) {
+    setCurrentJobId(job.id);
+    setSelectedJobId(job.id);
+    setImportOpen(false);
+    setTab('jobs');
+    notify.success(IMPORT_CREATED_MESSAGE);
+  }
 
   async function copyJson() {
     try {
@@ -453,16 +539,50 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
       />
 
       <div className="flex h-[calc(100vh-190px)] min-h-[560px] flex-col gap-[14px] rounded-[20px] bg-white p-[16px] shadow-[0_-4px_16px_0_rgba(0,0,0,0.05)]">
-        <div className="flex flex-wrap items-center justify-end gap-[12px]">
-          <button
-            type="button"
-            onClick={() => setApiOpen(true)}
-            className="flex h-[26px] items-center gap-[5px] rounded-[8px] border-[0.5px] border-[#e6e4df] px-[10px] text-[12px] text-[#4a4a4c] transition-colors hover:border-[#ddd9d2] hover:bg-[#f6f7f9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18181a]"
-          >
-            <Tag className="size-[12px]" />
-            API 接入
-          </button>
-          <AgentAppBackButton />
+        <div className="flex flex-wrap items-center justify-between gap-[12px]">
+          <div className="flex items-center gap-[6px]">
+            <button
+              type="button"
+              onClick={() => setTab('paste')}
+              className={`h-[26px] rounded-[8px] px-[10px] text-[12px] transition-colors ${
+                tab === 'paste'
+                  ? 'bg-[#18181a] text-white'
+                  : 'border-[0.5px] border-[#e6e4df] text-[#4a4a4c] hover:bg-[#f6f7f9]'
+              }`}
+            >
+              粘贴点评
+            </button>
+            <button
+              type="button"
+              onClick={() => { setSelectedJobId(''); setTab('jobs'); }}
+              className={`h-[26px] rounded-[8px] px-[10px] text-[12px] transition-colors ${
+                tab === 'jobs' || tab === 'detail'
+                  ? 'bg-[#18181a] text-white'
+                  : 'border-[0.5px] border-[#e6e4df] text-[#4a4a4c] hover:bg-[#f6f7f9]'
+              }`}
+            >
+              导入任务
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-[12px]">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="flex h-[26px] items-center gap-[5px] rounded-[8px] border-[0.5px] border-[#e6e4df] px-[10px] text-[12px] text-[#4a4a4c] transition-colors hover:border-[#ddd9d2] hover:bg-[#f6f7f9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18181a]"
+            >
+              <FileSpreadsheet className="size-[12px]" />
+              导入 Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => setApiOpen(true)}
+              className="flex h-[26px] items-center gap-[5px] rounded-[8px] border-[0.5px] border-[#e6e4df] px-[10px] text-[12px] text-[#4a4a4c] transition-colors hover:border-[#ddd9d2] hover:bg-[#f6f7f9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18181a]"
+            >
+              <Tag className="size-[12px]" />
+              API 接入
+            </button>
+            <AgentAppBackButton />
+          </div>
         </div>
 
         {catalogState === 'unavailable' && (
@@ -479,6 +599,7 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
           </div>
         )}
 
+        {tab === 'paste' && (
         <div className="flex min-h-0 flex-1 gap-[18px] max-[900px]:flex-col">
           {/* ---------------- 左栏：输入 ---------------- */}
           <div className="flex w-[42%] min-w-0 shrink-0 flex-col border-r-[0.5px] border-[#eef0f5] pr-[16px] max-[900px]:w-full max-[900px]:border-r-0 max-[900px]:border-b-[0.5px] max-[900px]:pb-[16px]">
@@ -678,6 +799,18 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
                     )}
                   </div>
                   <div className="ml-auto flex flex-wrap items-center gap-[6px]">
+                    {syncableCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSync()}
+                        disabled={syncing}
+                        data-testid="ota-hearts-sync"
+                        className={CARD_BUTTON_CLASS}
+                      >
+                        {syncing ? <LoaderCircle className="size-[12px] animate-spin" /> : null}
+                        {syncing ? '同步中…' : HEARTS_BUTTON_LABEL}
+                      </button>
+                    )}
                     {failedItems.length > 0 && (
                       <button type="button" onClick={retryFailed} className={CARD_BUTTON_CLASS}>
                         <RotateCcw className="size-[12px]" />
@@ -728,8 +861,30 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
             )}
           </div>
         </div>
+        )}
+
+        {tab === 'jobs' && (
+          <OtaReviewJobList
+            active={tab === 'jobs'}
+            onOpenJob={(jobId) => { setSelectedJobId(jobId); setTab('detail'); }}
+            onSync={(jobId) => { void handleSync(jobId); }}
+          />
+        )}
+        {tab === 'detail' && selectedJobId && (
+          <OtaReviewJobDetail
+            jobId={selectedJobId}
+            active={tab === 'detail'}
+            onBack={() => setTab('jobs')}
+            onSync={(jobId, rowIndices) => { void handleSync(jobId, rowIndices); }}
+          />
+        )}
       </div>
 
+      <OtaReviewImportDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={handleImported}
+      />
       <OtaReviewApiDialog open={apiOpen} onClose={() => setApiOpen(false)} />
     </div>
   );

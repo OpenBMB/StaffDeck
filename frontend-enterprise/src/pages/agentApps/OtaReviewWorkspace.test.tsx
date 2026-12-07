@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import type { EnterpriseAuthUser } from '@/auth';
 import { AGENT_CATALOG } from '@/lib/agentCatalog';
-import { OTA_REVIEW_MAX_CHARS, fetchOtaReviewCatalog } from '@/api/otaReview';
+import { notify } from '@/components/ui';
+import {
+  HEARTS_BUTTON_LABEL,
+  HEARTS_NOT_CONFIGURED_MESSAGE,
+  HEARTS_SUCCESS_MESSAGE,
+  OTA_IMPORT_ERROR_CODES,
+  OTA_REVIEW_MAX_CHARS,
+  fetchOtaReviewCatalog,
+  heartsFailureMessage,
+  type OtaReviewSyncInlineRequest,
+} from '@/api/otaReview';
 
 import OtaReviewWorkspace, { CSV_COLUMNS, buildCsvText } from './OtaReviewWorkspace';
 
@@ -92,13 +102,16 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
-type RunCall = { body: Record<string, unknown> };
+type RunCall = { body: Record<string, unknown>; url: string };
 
-/** 统一的 fetch 桩：按路径分发，记录 `:run` 的请求体。 */
+/** 统一的 fetch 桩：按路径分发，记录 `:run` / 两条同步路径的请求体。 */
 function installFetch(options: {
   run?: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Response> | Response;
   catalog?: () => Response;
   access?: () => Response;
+  jobs?: () => Response;
+  syncInline?: (body: Record<string, unknown>) => Response | Promise<Response>;
+  syncJob?: (body: Record<string, unknown>) => Response | Promise<Response>;
 } = {}) {
   const calls: RunCall[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -109,9 +122,27 @@ function installFetch(options: {
     if (url.includes('ota-review:api-access')) {
       return options.access ? options.access() : jsonResponse(ACCESS);
     }
+    if (url.includes('ota-review:jobs')) {
+      return options.jobs ? options.jobs() : jsonResponse({ items: [], total: 0 });
+    }
+    // `sync-inline` 必须先于 `sync` 判断，否则会被前缀分支截走
+    if (url.includes('ota-review:sync-inline')) {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      calls.push({ body, url });
+      return options.syncInline
+        ? options.syncInline(body)
+        : jsonResponse({ job_id: 'inline-1', total: 1, synced: 1, failed: 0, skipped: 0 });
+    }
+    if (url.includes('ota-review:sync')) {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      calls.push({ body, url });
+      return options.syncJob
+        ? options.syncJob(body)
+        : jsonResponse({ job_id: 'job-1', total: 1, synced: 1, failed: 0, skipped: 0 });
+    }
     if (url.includes('ota-review:run')) {
       const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-      calls.push({ body });
+      calls.push({ body, url });
       if (options.run) return options.run(body, init?.signal ?? undefined);
       return jsonResponse({ ok: true, catalog_version: '1203', results: [], warnings: [] });
     }
@@ -157,6 +188,7 @@ function readBlobBytes(blob: Blob): Promise<Uint8Array> {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 beforeEach(() => {
@@ -725,5 +757,184 @@ describe('OtaReviewWorkspace 导出', () => {
     // `dimensions` 原样保留，供需要树形结构的调用方使用
     expect(catalog.dimensions).toHaveLength(1);
     expect(catalog.stats.details).toBe(54);
+  });
+});
+
+const RUN_RESULT = {
+  ok: true,
+  catalog_version: '1203',
+  warnings: [],
+  model: { model_id: 'qwen-plus-ota', model: 'qwen-plus-ota' },
+  results: [
+    {
+      id: 'r1',
+      text: '菜品很新鲜',
+      polarity: '正向',
+      tags: [{ dimension: '菜品与口味', category: '食材新鲜度', detail: '食材新鲜', polarity: '正向' }],
+      reason: '明确夸赞',
+      truncated: false,
+    },
+  ],
+};
+
+async function runOneReview() {
+  installFetch({ run: () => jsonResponse(RUN_RESULT) });
+  renderWorkspace();
+  typeReviews('菜品很新鲜');
+  await userEvent.setup().click(screen.getByRole('button', { name: /开始分析/ }));
+  await screen.findByTestId('ota-result-card');
+}
+
+describe('OtaReviewWorkspace Excel 导入编排与 HEARTS 同步', () => {
+  it('顶部两个入口 + tab 编排：切到导入任务再回来，v1 左输入/右结果不变', async () => {
+    await runOneReview();
+    const textarea = screen.getByLabelText('粘贴评价内容') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('菜品很新鲜');
+
+    expect(screen.getByRole('button', { name: '导入 Excel' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
+    expect(await screen.findByText('暂无导入任务')).toBeTruthy();
+    // 任务 tab 不展示粘贴输入，也不展示原表列
+    expect(screen.queryByLabelText('粘贴评价内容')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '粘贴点评' }));
+    expect((screen.getByLabelText('粘贴评价内容') as HTMLTextAreaElement).value).toBe('菜品很新鲜');
+    expect(screen.getAllByTestId('ota-result-card')).toHaveLength(1);
+    expect(screen.getByText('菜品与口味-食材新鲜度-食材新鲜')).toBeTruthy();
+  });
+
+  it('结果区同步：粘贴路径走 sync-inline，与 Excel 路径共用 handler 和逐字文案', async () => {
+    const ok = vi.spyOn(notify, 'success');
+    const inlineBody: Record<string, unknown>[] = [];
+    installFetch({
+      run: () => jsonResponse(RUN_RESULT),
+      syncInline: (body) => {
+        inlineBody.push(body);
+        return jsonResponse({ job_id: 'inline-1', total: 1, synced: 1, failed: 0, skipped: 0 });
+      },
+    });
+    renderWorkspace();
+    typeReviews('菜品很新鲜');
+    await userEvent.setup().click(screen.getByRole('button', { name: /开始分析/ }));
+    await screen.findByTestId('ota-result-card');
+
+    const syncButton = screen.getByTestId('ota-hearts-sync');
+    expect(syncButton.textContent).toBe(HEARTS_BUTTON_LABEL);
+    await userEvent.setup().click(syncButton);
+
+    await waitFor(() => expect(ok).toHaveBeenCalledWith(HEARTS_SUCCESS_MESSAGE));
+    expect(inlineBody).toHaveLength(1);
+    const request = inlineBody[0] as unknown as OtaReviewSyncInlineRequest;
+    expect(request.results).toHaveLength(1);
+    expect(request.results[0]).toMatchObject({ polarity: '正向', text: '菜品很新鲜' });
+    expect(request.analysis_meta).toMatchObject({
+      catalog_version: '1203',
+      model_id: 'qwen-plus-ota',
+      model: 'qwen-plus-ota',
+    });
+  });
+
+  it('Excel 路径的任务列表同步按钮走 :sync，成功文案与粘贴路径一致', async () => {
+    const ok = vi.spyOn(notify, 'success');
+    const syncBody: Record<string, unknown>[] = [];
+    installFetch({
+      jobs: () =>
+        jsonResponse({
+          items: [
+            {
+              id: 'job-1',
+              filename: '美团.xlsx',
+              status: 'succeeded',
+              stage: 'done',
+              progress: 1,
+              total_rows: 1,
+              succeeded_rows: 1,
+              failed_rows: 0,
+            },
+          ],
+          total: 1,
+        }),
+      syncJob: (body) => {
+        syncBody.push(body);
+        return jsonResponse({ job_id: 'job-1', total: 1, synced: 1, failed: 0, skipped: 0 });
+      },
+    });
+    renderWorkspace();
+    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
+    expect(await screen.findByText('美团.xlsx')).toBeTruthy();
+
+    await userEvent.setup().click(screen.getByRole('button', { name: HEARTS_BUTTON_LABEL }));
+    await waitFor(() => expect(ok).toHaveBeenCalledWith(HEARTS_SUCCESS_MESSAGE));
+    expect(syncBody).toEqual([{ job_id: 'job-1', row_indices: null }]);
+  });
+
+  it('未配置（X-Error-Code）与部分失败分别显示定死的两条文案', async () => {
+    const error = vi.spyOn(notify, 'error');
+    const headerResponse = (detail: string, status: number, code: string): Response =>
+      ({
+        ok: false,
+        status,
+        statusText: 'Error',
+        headers: { get: (name: string) => (name.toLowerCase() === 'x-error-code' ? code : null) },
+        json: async () => ({ detail }),
+        text: async () => JSON.stringify({ detail }),
+      }) as unknown as Response;
+
+    installFetch({
+      run: () => jsonResponse(RUN_RESULT),
+      syncInline: () =>
+        headerResponse('未配置', 503, OTA_IMPORT_ERROR_CODES.HEARTS_NOT_CONFIGURED),
+    });
+    renderWorkspace();
+    typeReviews('菜品很新鲜');
+    await userEvent.setup().click(screen.getByRole('button', { name: /开始分析/ }));
+    await screen.findByTestId('ota-result-card');
+    await userEvent.setup().click(screen.getByTestId('ota-hearts-sync'));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(HEARTS_NOT_CONFIGURED_MESSAGE));
+
+    error.mockClear();
+    cleanup();
+    installFetch({
+      run: () => jsonResponse(RUN_RESULT),
+      syncInline: () => jsonResponse({ job_id: 'inline-1', total: 3, synced: 1, failed: 2 }),
+    });
+    renderWorkspace();
+    typeReviews('菜品很新鲜');
+    await userEvent.setup().click(screen.getByRole('button', { name: /开始分析/ }));
+    await screen.findByTestId('ota-result-card');
+    await userEvent.setup().click(screen.getByTestId('ota-hearts-sync'));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(heartsFailureMessage('有 2 行同步失败')));
+  });
+
+  it('切 tab 离开任务列表后不再发轮询请求', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    let jobsCalls = 0;
+    installFetch({
+      jobs: () => {
+        jobsCalls += 1;
+        return jsonResponse({
+          items: [{ id: 'job-run', filename: '抖音.xlsx', status: 'running', stage: 'analyzing', progress: 0.5 }],
+          total: 1,
+        });
+      },
+    });
+    renderWorkspace();
+    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(jobsCalls).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(jobsCalls).toBe(2);
+
+    fireEvent.click(screen.getByRole('button', { name: '粘贴点评' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(jobsCalls).toBe(2);
   });
 });

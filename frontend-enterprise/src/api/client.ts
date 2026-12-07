@@ -76,6 +76,15 @@ function readErrorCodeHeader(response: Response): string | undefined {
   }
 }
 
+/** XHR 版本的 `readErrorCodeHeader`：上传/下载/流式失败也要能拿到业务 code。 */
+function readXhrErrorCodeHeader(xhr: XMLHttpRequest): string | undefined {
+  try {
+    return xhr.getResponseHeader('X-Error-Code') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function keepalivePost<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
@@ -88,7 +97,7 @@ async function keepalivePost<T>(path: string, body?: unknown): Promise<T> {
   });
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   const text = await response.text();
   return (text ? JSON.parse(text) : {}) as T;
@@ -125,7 +134,14 @@ function postXml<T>(
         resolve((xhr.response || {}) as T);
         return;
       }
-      reject(new ApiError(xhr.status, typeof xhr.response === 'string' ? xhr.response : (xhr.responseText || ''), xhr.statusText || ''));
+      reject(
+        new ApiError(
+          xhr.status,
+          typeof xhr.response === 'string' ? xhr.response : xhr.responseText || '',
+          xhr.statusText || '',
+          readXhrErrorCodeHeader(xhr),
+        ),
+      );
     };
     xhr.onerror = () => reject(new ApiError(0, '网络错误', ''));
     signal?.addEventListener('abort', () => {
@@ -151,6 +167,7 @@ function uploadFileXml<T>(
   queryParams: string,
   onProgress?: (percent: number, stage: UploadProgressStage) => void,
   signal?: AbortSignal,
+  extraFields?: Record<string, string>,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -174,7 +191,14 @@ function uploadFileXml<T>(
         resolve((xhr.response || {}) as T);
         return;
       }
-      reject(new ApiError(xhr.status, typeof xhr.response === 'string' ? xhr.response : (xhr.responseText || ''), xhr.statusText || ''));
+      reject(
+        new ApiError(
+          xhr.status,
+          typeof xhr.response === 'string' ? xhr.response : xhr.responseText || '',
+          xhr.statusText || '',
+          readXhrErrorCodeHeader(xhr),
+        ),
+      );
     };
     xhr.onerror = () => reject(new ApiError(0, '网络错误', ''));
     signal?.addEventListener('abort', () => {
@@ -183,6 +207,8 @@ function uploadFileXml<T>(
     });
     const form = new FormData();
     form.append('file', file);
+    // 额外表单字段（如 OTA 导入的 column_map_json）不进 query，跟文件一起 multipart 提交。
+    for (const [key, value] of Object.entries(extraFields || {})) form.append(key, value);
     xhr.send(form);
   });
 }
@@ -254,7 +280,8 @@ export const api = {
     queryParams: string,
     onProgress?: (percent: number, stage: UploadProgressStage) => void,
     signal?: AbortSignal,
-  ) => uploadFileXml<T>(path, file, queryParams, onProgress, signal),
+    extraFields?: Record<string, string>,
+  ) => uploadFileXml<T>(path, file, queryParams, onProgress, signal, extraFields),
   postKeepalive: <T>(path: string, body?: unknown) => keepalivePost<T>(path, body),
   put: <T>(path: string, body: unknown) => request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
@@ -266,7 +293,7 @@ export const api = {
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new ApiError(response.status, text, response.statusText);
+      throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
     }
     return response.blob();
   },
@@ -283,7 +310,7 @@ export const api = {
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new ApiError(response.status, text, response.statusText);
+      throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
     }
     return response.blob();
   },
@@ -304,7 +331,7 @@ export async function uploadChatAttachments<T>(
   });
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   return response.json() as Promise<T>;
 }
@@ -333,7 +360,7 @@ export async function fetchChatAttachmentParseJob(
   );
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   return response.json() as Promise<ChatAttachmentParseJob>;
 }
@@ -365,7 +392,7 @@ export async function streamPost(
   });
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   if (!response.body) {
     throw new Error('当前浏览器不支持流式响应');
@@ -400,7 +427,7 @@ export async function streamGet(
   const response = await fetch(`${API_BASE}${path}`, { headers: { ...authHeader() }, signal });
   if (!response.ok) {
     const text = await response.text();
-    throw new ApiError(response.status, text, response.statusText);
+    throw new ApiError(response.status, text, response.statusText, readErrorCodeHeader(response));
   }
   if (!response.body) {
     throw new Error('当前浏览器不支持流式响应');

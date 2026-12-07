@@ -1,4 +1,4 @@
-import { ApiError, api } from './client';
+import { ApiError, api, type UploadProgressStage } from './client';
 
 /**
  * OTA 渠道评价分析（Agent 广场 `ota-review` 能力）的前端 API。
@@ -362,4 +362,307 @@ export function fetchOtaReviewCatalog(): Promise<OtaReviewCatalog> {
       dimensions: Array.isArray(payload.dimensions) ? payload.dimensions : [],
       tags: Array.isArray(payload.tags) ? payload.tags : flattenOtaReviewCatalog(payload.dimensions),
     }));
+}
+
+/* ==========================================================================
+ * Excel 导入增量（ARCH-v2 §3.4 / §3.8）
+ *
+ * 与 v1 的边界：这里只追加端点与类型，v1 的请求/响应形状一行不改。
+ * 企业端 `OtaReviewError` 把稳定 code 放在 `X-Error-Code` 响应头，body
+ * 只有 `{detail}`；`ApiError` 已经把它读进 `error.code`，上层只按 code 分支。
+ * ========================================================================== */
+
+export const OTA_REVIEW_IMPORT_PATH = '/api/enterprise/agent-apps/ota-review:import';
+export const OTA_REVIEW_JOBS_PATH = '/api/enterprise/agent-apps/ota-review:jobs';
+export const OTA_REVIEW_IMPORT_PROFILES_PATH =
+  '/api/enterprise/agent-apps/ota-review:import-profiles';
+export const OTA_REVIEW_SYNC_PATH = '/api/enterprise/agent-apps/ota-review:sync';
+export const OTA_REVIEW_SYNC_INLINE_PATH = '/api/enterprise/agent-apps/ota-review:sync-inline';
+
+/** 与后端 `ota_review_import_max_bytes` 默认值一致（20MB）。 */
+export const OTA_IMPORT_MAX_BYTES = 20 * 1024 * 1024;
+/** 轮询间隔：列表 5s / 详情 2s（ARCH-v2 §3.9）。 */
+export const OTA_JOB_LIST_POLL_MS = 5000;
+export const OTA_JOB_DETAIL_POLL_MS = 2000;
+
+/**
+ * 4 条 HEARTS 文案的**唯一定义处**（共享知识第 10 条）。
+ *
+ * 后端占位实现期间文案逐字不改；组件一律引用这些常量，不得复制字面量。
+ */
+export const HEARTS_BUTTON_LABEL = '同步至 HEARTS 系统';
+export const HEARTS_SUCCESS_MESSAGE = '已同步至 HEARTS 系统';
+export const HEARTS_NOT_CONFIGURED_MESSAGE = 'HEARTS 系统地址尚未配置，请联系管理员';
+export const IMPORT_CREATED_MESSAGE = '任务已创建，可在「导入任务」查看进度';
+
+/** 失败文案的模板函数：仍然只有一处定义，占位符由调用方给。 */
+export function heartsFailureMessage(reason: string): string {
+  return `同步至 HEARTS 系统失败：${reason}，可重试`;
+}
+
+/** 同步结果里没有更具体原因时的兜底（仍由本文件统一出文案）。 */
+const HEARTS_FAILURE_FALLBACK_REASON = '请稍后重试';
+
+/** 新增业务错误码：同样走 `X-Error-Code`，前端按 code 而不是中文 detail 分支。 */
+export const OTA_IMPORT_ERROR_CODES = {
+  IMPORT_FILE_INVALID: 'IMPORT_FILE_INVALID',
+  IMPORT_TOO_LARGE: 'IMPORT_TOO_LARGE',
+  IMPORT_TOO_MANY_RUNNING_JOBS: 'IMPORT_TOO_MANY_RUNNING_JOBS',
+  IMPORT_PROFILE_NOT_MATCHED: 'IMPORT_PROFILE_NOT_MATCHED',
+  IMPORT_COLUMN_MAP_INVALID: 'IMPORT_COLUMN_MAP_INVALID',
+  IMPORT_EMPTY_SHEET: 'IMPORT_EMPTY_SHEET',
+  IMPORT_JOB_NOT_FOUND: 'IMPORT_JOB_NOT_FOUND',
+  IMPORT_JOB_RUNNING: 'IMPORT_JOB_RUNNING',
+  IMPORT_NO_RETRYABLE_ROWS: 'IMPORT_NO_RETRYABLE_ROWS',
+  IMPORT_ANALYSIS_NOT_FINISHED: 'IMPORT_ANALYSIS_NOT_FINISHED',
+  IMPORT_SYNC_NO_RESULT: 'IMPORT_SYNC_NO_RESULT',
+  IMPORT_INLINE_TOO_MANY_RESULTS: 'IMPORT_INLINE_TOO_MANY_RESULTS',
+  HEARTS_NOT_CONFIGURED: 'HEARTS_NOT_CONFIGURED',
+  HEARTS_URL_OVERRIDE_DISABLED: 'HEARTS_URL_OVERRIDE_DISABLED',
+} as const;
+
+/** 任务/行的活动状态：只有这些状态需要继续轮询。 */
+export const OTA_JOB_ACTIVE_STATUSES = ['queued', 'running'] as const;
+
+export function isOtaJobActive(status: string | undefined): boolean {
+  return status === 'queued' || status === 'running';
+}
+
+/** 评分解析器：`float_0_5` 数值 / `star_cn_1_5` 星标 / `none` 不解析。 */
+export type ScoreParserId = 'float_0_5' | 'star_cn_1_5' | 'none';
+
+/** P1 手工列映射：值是**原表头字符串**，不是列序号。 */
+export type OtaReviewImportColumnMap = {
+  score_parser: ScoreParserId;
+  content: string;
+  rating?: string | null;
+  store?: string | null;
+  city?: string | null;
+  review_time?: string | null;
+  reply?: string[];
+};
+
+export type OtaReviewProfileView = {
+  id: string;
+  name: string;
+  channel: string;
+  sheet_name_hint?: string;
+  score_parser: ScoreParserId;
+  required_headers?: string[];
+  optional_headers?: string[];
+  semantic_fields?: Record<string, { headers?: string[]; aliases?: string[]; multi?: boolean }>;
+};
+
+export type OtaReviewImportJobView = {
+  id: string;
+  filename: string;
+  status: string;
+  stage: string;
+  progress?: number;
+  total_rows?: number;
+  succeeded_rows?: number;
+  failed_rows?: number;
+  synced_rows?: number;
+  sync_status?: string;
+  error?: string | null;
+  metadata_json?: Record<string, unknown>;
+};
+
+export type OtaReviewImportRowView = {
+  row_index: number;
+  excel_row: number;
+  content: string;
+  rating_normalized?: number | null;
+  analysis_status?: string;
+  analysis_json?: Record<string, unknown>;
+  sync_status?: string;
+  source_fields_json?: Record<string, unknown> | null;
+};
+
+export type OtaReviewImportJobListResponse = {
+  items?: OtaReviewImportJobView[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type OtaReviewImportJobDetailResponse = {
+  job?: OtaReviewImportJobView;
+  rows?: OtaReviewImportRowView[];
+  total?: number;
+  row_offset?: number;
+  row_limit?: number;
+};
+
+export type OtaReviewImportCreateResponse = {
+  job?: OtaReviewImportJobView;
+  profile?: OtaReviewProfileView | null;
+  preview?: Record<string, unknown>[];
+  warnings?: string[];
+};
+
+export type OtaReviewImportProfilesResponse = {
+  version?: string;
+  normalization?: string;
+  profiles?: OtaReviewProfileView[];
+};
+
+export type OtaReviewSyncRequest = {
+  job_id: string;
+  url?: string | null;
+  row_indices?: number[] | null;
+};
+
+/** 粘贴路径的溯源字段：全部可选，缺省由后端用 tagger 常量补齐。 */
+export type OtaReviewInlineAnalysisMeta = {
+  tagger_version?: string | null;
+  catalog_version?: string | null;
+  model_id?: string | null;
+  model?: string | null;
+};
+
+export type OtaReviewSyncInlineRequest = {
+  results: ReviewResult[];
+  url?: string | null;
+  analysis_meta?: OtaReviewInlineAnalysisMeta | null;
+};
+
+export type OtaReviewSyncRowView = {
+  row_index: number;
+  sync_status: string;
+  sync_error?: string | null;
+  idempotency_key?: string | null;
+};
+
+export type OtaReviewSyncResponse = {
+  job_id: string;
+  total?: number;
+  synced?: number;
+  failed?: number;
+  skipped?: number;
+  rows?: OtaReviewSyncRowView[];
+};
+
+/**
+ * 上传 Excel 并同步建单。
+ *
+ * 解析在后端同步完成，响应当场带 `profile` / `preview`；`column_map_json`
+ * 只在手工映射兜底时发送（请求级覆盖，不落租户配置）。
+ */
+export function importOtaReviewExcel(
+  file: File,
+  columnMap?: OtaReviewImportColumnMap,
+  onProgress?: (percent: number, stage: UploadProgressStage) => void,
+  signal?: AbortSignal,
+): Promise<OtaReviewImportCreateResponse> {
+  const fields = columnMap ? { column_map_json: JSON.stringify(columnMap) } : undefined;
+  return api.uploadWithProgress<OtaReviewImportCreateResponse>(
+    OTA_REVIEW_IMPORT_PATH,
+    file,
+    '',
+    onProgress,
+    signal,
+    fields,
+  );
+}
+
+/** 任务列表：`status` 可选；`limit/offset` 默认 20/0。 */
+export function fetchOtaReviewJobs(params: {
+  status?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<OtaReviewImportJobListResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  query.set('limit', String(params.limit ?? 20));
+  query.set('offset', String(params.offset ?? 0));
+  return api.get<OtaReviewImportJobListResponse>(`${OTA_REVIEW_JOBS_PATH}?${query.toString()}`);
+}
+
+/** 任务详情：默认取当前页 50 行；明细默认不下发 `source_fields_json`。 */
+export function fetchOtaReviewJob(
+  jobId: string,
+  params: {
+    row_offset?: number;
+    row_limit?: number;
+    analysis_status?: string;
+    sync_status?: string;
+    include_source?: boolean;
+  } = {},
+): Promise<OtaReviewImportJobDetailResponse> {
+  const query = new URLSearchParams();
+  query.set('row_offset', String(params.row_offset ?? 0));
+  query.set('row_limit', String(params.row_limit ?? 50));
+  if (params.analysis_status) query.set('analysis_status', params.analysis_status);
+  if (params.sync_status) query.set('sync_status', params.sync_status);
+  query.set('include_source', String(params.include_source === true));
+  return api.get<OtaReviewImportJobDetailResponse>(
+    `${OTA_REVIEW_JOBS_PATH}:${encodeURIComponent(jobId)}?${query.toString()}`,
+  );
+}
+
+/** 重试失败行：成功行的 `analysis_json` 由后端保证字节不变。 */
+export function retryOtaReviewJob(
+  jobId: string,
+  onlyFailed = true,
+): Promise<OtaReviewImportJobView> {
+  return api.post<OtaReviewImportJobView>(
+    `${OTA_REVIEW_JOBS_PATH}:${encodeURIComponent(jobId)}:retry`,
+    { only_failed: onlyFailed },
+  );
+}
+
+/** 导入任务的 HEARTS 同步。 */
+export function syncOtaReviewJob(body: OtaReviewSyncRequest): Promise<OtaReviewSyncResponse> {
+  return api.post<OtaReviewSyncResponse>(OTA_REVIEW_SYNC_PATH, body);
+}
+
+/** 粘贴点评路径：无需 Excel/job_id，后端就地建内联任务后复用同一同步链路。 */
+export function syncOtaReviewInline(
+  body: OtaReviewSyncInlineRequest,
+): Promise<OtaReviewSyncResponse> {
+  return api.post<OtaReviewSyncResponse>(OTA_REVIEW_SYNC_INLINE_PATH, body);
+}
+
+/** 手工映射下拉的数据源（P1，识别失败才拉）。 */
+export function fetchOtaReviewImportProfiles(): Promise<OtaReviewImportProfilesResponse> {
+  return api.get<OtaReviewImportProfilesResponse>(OTA_REVIEW_IMPORT_PROFILES_PATH);
+}
+
+/** 通知接口：组件把 `notify` 适配成这个形状，文案仍由本文件给出。 */
+export type OtaReviewSyncNotifier = {
+  success: (message: string) => void;
+  error: (message: string) => void;
+};
+
+/**
+ * 两条同步路径共用的请求 + toast 逻辑。
+ *
+ * 调用方只负责「选哪个请求函数、body 里带什么」，toast 的三种结果文案在这里
+ * 一份写完：未配置 / 成功 / 失败都取本文件的常量，杜绝组件各写一份走样。
+ */
+export async function runOtaReviewSync(
+  call: () => Promise<OtaReviewSyncResponse>,
+  notifier: OtaReviewSyncNotifier,
+): Promise<OtaReviewSyncResponse | null> {
+  try {
+    const response = await call();
+    if ((response.failed ?? 0) > 0) {
+      notifier.error(heartsFailureMessage(`有 ${response.failed} 行同步失败`));
+      return response;
+    }
+    notifier.success(HEARTS_SUCCESS_MESSAGE);
+    return response;
+  } catch (error: unknown) {
+    const code = otaReviewErrorCode(error);
+    if (code === OTA_IMPORT_ERROR_CODES.HEARTS_NOT_CONFIGURED) {
+      notifier.error(HEARTS_NOT_CONFIGURED_MESSAGE);
+      return null;
+    }
+    const reason =
+      (error instanceof ApiError ? error.message : errorText(error)) ||
+      HEARTS_FAILURE_FALLBACK_REASON;
+    notifier.error(heartsFailureMessage(reason));
+    return null;
+  }
 }
