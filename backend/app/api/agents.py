@@ -74,6 +74,7 @@ from app.db.models import (
     Message,
     ModelConfig,
     PersonalTwinCloudSync,
+    PersonalTwinOwner,
     ScheduledTask,
     Skill,
     TeamMember,
@@ -186,6 +187,8 @@ def create_agent(
     _ensure_request_tenant(request.tenant_id, user)
     if request.personal_twin and request.is_overall:
         raise HTTPException(400, "个人分身不能作为开放广场")
+    if request.personal_twin:
+        _ensure_personal_twin_available(db, request.tenant_id, user.id)
     if request.personal_twin_learning and (
         not request.personal_twin or request.personal_twin_learning.based_on is not None
     ):
@@ -223,6 +226,8 @@ def create_agent(
         harness_max_actions=request.harness_max_actions,
         metadata_json=metadata,
     )
+    if request.personal_twin:
+        _claim_personal_twin(db, row, user.id)
     db.add(row)
     db.flush()
     if not row.is_overall:
@@ -258,6 +263,8 @@ def prepare_personal_twin(
     current_user: User = Depends(get_current_user),
 ) -> TwinLearningDraft:
     _ensure_request_tenant(request.tenant_id, current_user)
+    if not agent_id:
+        _ensure_personal_twin_available(db, request.tenant_id, current_user.id)
     row = _manageable_personal_twin(db, request.tenant_id, agent_id, current_user) if agent_id else None
     return learn_personal_twin(db, request, current_user.id, row)
 
@@ -670,6 +677,35 @@ def _manageable_personal_twin(
     return row
 
 
+def _ensure_personal_twin_available(db: Session, tenant_id: str, user_id: str) -> None:
+    # The directory may still contain twins created before the one-per-owner rule.
+    existing = db.exec(
+        select(AgentProfile)
+        .where(
+            AgentProfile.tenant_id == tenant_id,
+            AgentProfile.metadata_json["personal_twin"].as_boolean().is_(True),
+            AgentProfile.metadata_json["owner_user_id"].as_string() == user_id,
+        )
+        .order_by((AgentProfile.status == "active").desc(), AgentProfile.created_at, AgentProfile.id)
+    ).first()
+    if existing:
+        raise HTTPException(409, detail={
+            "code": "PERSONAL_TWIN_ALREADY_EXISTS",
+            "message": "每个账号只能创建一个个人分身。",
+            "agent_id": existing.id,
+        })
+
+
+def _claim_personal_twin(db: Session, row: AgentProfile, user_id: str) -> None:
+    db.add(PersonalTwinOwner(tenant_id=row.tenant_id, user_id=user_id, agent_id=row.id))
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        _ensure_personal_twin_available(db, row.tenant_id, user_id)
+        raise
+
+
 def _apply_reviewed_twin_learning(db: Session, row: AgentProfile, draft: TwinLearningDraft) -> None:
     for sop_id in apply_twin_learning(db, row, draft):
         validate_published_sop(db, row.tenant_id, row.id, sop_id)
@@ -720,6 +756,10 @@ def delete_agent(
     cloud_sync = db.get(PersonalTwinCloudSync, row.id) if row.is_personal_twin else None
     if cloud_sync:
         db.delete(cloud_sync)
+    if row.is_personal_twin:
+        ownership = db.get(PersonalTwinOwner, (tenant_id, current_user.id))
+        if ownership is not None and ownership.agent_id == row.id:
+            db.delete(ownership)
     bindings = db.exec(
         select(AgentResourceBinding).where(AgentResourceBinding.agent_id == row.id)
     ).all()

@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, UserRoundPen } from 'lucide-react';
 import { useState } from 'react';
 
 import { api } from '@/api/client';
@@ -19,7 +19,7 @@ export default function PersonalTwinSync({
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const { syncedAt } = twinLearningState(agent);
+  const { syncedAt, autoSyncCloud } = twinLearningState(agent);
 
   async function synchronize(draft: TwinLearningDraft) {
     if (saving) return;
@@ -41,30 +41,36 @@ export default function PersonalTwinSync({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!saving) setOpen(next); }}>
-      <section className="my-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#d7e8e3] bg-[#edf7f3] px-5 py-4">
+      <section className="personal-twin-dashboard my-5" aria-label={t('个人分身')}>
         <div className="flex min-w-0 items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-[#164a43] text-[#e5f8f0]">
-            <RefreshCw size={18} aria-hidden="true" />
+          <span className="personal-twin-dashboard-mark">
+            <UserRoundPen size={20} aria-hidden="true" />
           </span>
-          <div>
-            <h3 className="m-0 text-[15px] font-semibold text-[#173b34]">{t('个人分身')}</h3>
+          <div className="min-w-0">
+            <h3 className="m-0 text-base font-semibold text-[#173b34]">{t('个人分身')}</h3>
             <p className="m-0 mt-1 text-sm text-[#46665e]">
               {syncedAt ? (
                 <>{t('上次同步')} <time dateTime={syncedAt}>{new Date(syncedAt).toLocaleString(locale)}</time></>
               ) : t('同步你的工作资料，更新分身的工作方式。')}
             </p>
+            {autoSyncCloud && (
+              <p className="m-0 mt-1 text-xs text-[#285e48]">{t('云文档自动同步已开启')}</p>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <PersonalTwinSharing agent={agent} onSaved={onSaved} />
           <DialogTrigger asChild>
-            <Button className="bg-[#164a43] text-white hover:bg-[#226055]">{t('同步自己')}</Button>
+            <Button className="personal-twin-primary">
+              <RefreshCw size={15} aria-hidden="true" />
+              {t('同步自己')}
+            </Button>
           </DialogTrigger>
         </div>
       </section>
       {open && (
         <DialogContent
-          className="max-h-[calc(100dvh-2rem)] gap-4 overflow-y-auto p-6 sm:max-w-[640px]"
+          className="personal-twin-creation max-h-[calc(100dvh-2rem)] gap-4 overflow-y-auto p-5 sm:max-w-[712px] sm:p-6"
           showCloseButton={!saving}
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={() => { if (!saving) setOpen(false); }}

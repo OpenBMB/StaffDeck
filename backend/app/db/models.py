@@ -793,6 +793,14 @@ class AgentResourceBinding(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class PersonalTwinOwner(SQLModel, table=True):
+    __tablename__ = "personal_twin_owners"
+
+    tenant_id: str = Field(primary_key=True)
+    user_id: str = Field(primary_key=True)
+    agent_id: str = Field(unique=True)
+
+
 class PersonalTwinCloudSync(SQLModel, table=True):
     __tablename__ = "personal_twin_cloud_sync"
 

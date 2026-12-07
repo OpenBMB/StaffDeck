@@ -68,7 +68,7 @@ export default function TwinFeishuConnection({
   }
 
   return (
-    <div className="grid gap-2 rounded-lg bg-[#f2f7f5] p-3 text-sm">
+    <div className="personal-twin-account grid gap-2 p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Link2 size={16} className="shrink-0 text-[#246055]" aria-hidden="true" />

@@ -82,28 +82,38 @@ export default function PersonalTwinSharing({
           {t('使用权限')}
         </Button>
       </DialogTrigger>
-      <DialogContent className="gap-4 p-6 sm:max-w-[480px]" showCloseButton={!saving}>
-        <DialogTitle>{t('谁可以与分身对话')}</DialogTitle>
-        <DialogDescription>
-          {t('为分身选择可对话的同事。资料、飞书连接和分身设置由创建者管理。')}
-        </DialogDescription>
+      <DialogContent className="personal-twin-sharing gap-4 p-5 sm:max-w-[512px] sm:p-6" showCloseButton={!saving}>
+        <div className="personal-twin-intro">
+          <span className="personal-twin-intro-mark"><UsersRound size={19} aria-hidden="true" /></span>
+          <div className="min-w-0">
+            <DialogTitle>{t('谁可以与分身对话')}</DialogTitle>
+            <DialogDescription>
+              {t('为分身选择可对话的同事。资料、飞书连接和分身设置由创建者管理。')}
+            </DialogDescription>
+          </div>
+        </div>
         <Input
           value={search} onChange={(event) => setSearch(event.target.value)}
           aria-label={t('搜索成员')} placeholder={t('搜索成员')} disabled={!members || saving}
         />
         {matching && (
-          <div className="max-h-60 overflow-auto rounded-lg border" role="group" aria-label={t('可对话成员')}>
+          <div className="personal-twin-member-list max-h-60 overflow-auto" role="group" aria-label={t('可对话成员')}>
             {matching.map((member) => (
-              <label key={member.id} className="flex cursor-pointer items-center gap-3 border-b px-3 py-2 last:border-b-0">
+              <label key={member.id} className="personal-twin-member flex cursor-pointer items-center gap-3 px-3 py-2">
+                <span className="personal-twin-member-initial" aria-hidden="true">
+                  {(member.display_name || member.username).slice(0, 1).toUpperCase()}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{member.display_name || member.username}</span>
+                  {member.display_name && <span className="block truncate text-xs text-muted-foreground">@{member.username}</span>}
+                </span>
                 <input
                   type="checkbox"
-                  className="accent-[#164a43]"
+                  className="size-4 shrink-0 accent-[#205b4b]"
                   checked={selected.includes(member.id)} disabled={saving}
                   onChange={(event) => setSelected((current) => event.target.checked
                     ? [...current, member.id] : current.filter((id) => id !== member.id))}
                 />
-                <span className="min-w-0 truncate text-sm">{member.display_name || member.username}</span>
-                {member.display_name && <span className="text-xs text-muted-foreground">@{member.username}</span>}
               </label>
             ))}
             {matching.length === 0 && <p className="m-0 p-3 text-sm text-muted-foreground">{t('没有匹配的成员')}</p>}
@@ -111,9 +121,9 @@ export default function PersonalTwinSharing({
         )}
         {!members && !error && <p className="m-0 text-sm text-muted-foreground">{t('正在读取成员名单…')}</p>}
         {error && <p className="m-0 text-sm text-destructive" role="alert">{t(error)}</p>}
-        <div className="flex justify-end gap-2">
+        <div className="personal-twin-actions">
           <Button variant="outline" disabled={saving} onClick={() => openSharing(false)}>{t('取消')}</Button>
-          <Button disabled={saving || !members} onClick={() => void save()}>{t('保存')}</Button>
+          <Button className="personal-twin-primary" disabled={saving || !members} onClick={() => void save()}>{t('保存')}</Button>
         </div>
       </DialogContent>
     </Dialog>

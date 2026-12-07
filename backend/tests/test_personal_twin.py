@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import HTTPException
@@ -18,7 +20,7 @@ from app.agents.twin_schema import (
 from app.api import agents, knowledge, scheduled_tasks
 from app.db.models import (
     AgentProfile, AgentResourceBinding, GeneralSkill, KnowledgeBase, KnowledgeIngestJob,
-    ModelConfig, PersonalTwinCloudSync, ScheduledTaskRun, Tenant, User, utc_now,
+    ModelConfig, PersonalTwinCloudSync, PersonalTwinOwner, ScheduledTaskRun, Tenant, User, utc_now,
 )
 from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
 from app.lark_cli import documents, personal
@@ -92,6 +94,90 @@ def test_personal_twin_reuses_staff_profile_and_is_owner_only(db: Session):
     assert updated.persona_prompt == "Lead with open risks"
     assert updated.metadata["personal_twin"] is True
     assert updated.metadata["published_to_gallery"] is False
+
+
+def test_one_twin_per_owner_including_archived_twins(db: Session):
+    owner = db.get(User, "owner")
+    reader = db.get(User, "reader")
+    twin = create_twin(db)
+    agents.update_agent(
+        twin.id, AgentProfileUpdateRequest(tenant_id=twin.tenant_id, status="archived"), db, owner,
+    )
+    next_twin = AgentProfileCreateRequest(
+        tenant_id=twin.tenant_id, name="Another twin", personal_twin=True,
+    )
+    with pytest.raises(HTTPException) as denied:
+        agents.create_agent(next_twin, db, owner)
+    assert denied.value.status_code == 409
+    assert denied.value.detail["code"] == "PERSONAL_TWIN_ALREADY_EXISTS"
+    assert denied.value.detail["agent_id"] == twin.id
+    with pytest.raises(HTTPException) as unavailable:
+        agents.prepare_personal_twin(TwinLearningRequest(tenant_id=twin.tenant_id), None, db, owner)
+    assert unavailable.value.detail["code"] == "PERSONAL_TWIN_ALREADY_EXISTS"
+    assert agents.create_agent(next_twin, db, reader).metadata["owner_user_id"] == reader.id
+
+    agents.delete_agent(twin.id, twin.tenant_id, db, owner)
+    assert db.get(PersonalTwinOwner, (twin.tenant_id, owner.id)) is None
+    recreated = agents.create_agent(next_twin.model_copy(update={"name": "Replacement"}), db, owner)
+    assert recreated.metadata["owner_user_id"] == owner.id
+
+
+def test_existing_twins_are_kept_and_block_further_creation(db: Session):
+    owner = db.get(User, "owner")
+    db.add_all([
+        AgentProfile(
+            id="older-archived-twin", tenant_id=owner.tenant_id, name="Archived twin", status="archived",
+            metadata_json={"personal_twin": True, "owner_user_id": owner.id},
+        ),
+        AgentProfile(
+            id="existing-active-twin", tenant_id=owner.tenant_id, name="Active twin",
+            metadata_json={"personal_twin": True, "owner_user_id": owner.id},
+        ),
+    ])
+    db.commit()
+    with pytest.raises(HTTPException) as denied:
+        agents.create_agent(AgentProfileCreateRequest(
+            tenant_id=owner.tenant_id, name="New twin", personal_twin=True,
+        ), db, owner)
+    assert denied.value.detail["agent_id"] == "existing-active-twin"
+    assert len(db.exec(select(AgentProfile)).all()) == 2
+
+
+def test_concurrent_twin_creations_only_commit_once(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'twins.db'}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Tenant(id="tenant_demo", name="Demo"))
+        db.add(User(id="owner", tenant_id="tenant_demo", username="twin-owner", password_hash="test"))
+        db.commit()
+
+    both_validated = Barrier(2)
+    check_availability = agents._ensure_personal_twin_available
+
+    def check_before_claim(db, tenant_id, user_id):
+        check_availability(db, tenant_id, user_id)
+        both_validated.wait(timeout=5)
+
+    monkeypatch.setattr(agents, "_ensure_personal_twin_available", check_before_claim)
+
+    def create(name):
+        with Session(engine) as db:
+            owner = db.get(User, "owner")
+            try:
+                return agents.create_agent(AgentProfileCreateRequest(
+                    tenant_id="tenant_demo", name=name, personal_twin=True,
+                ), db, owner)
+            except HTTPException as exc:
+                return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = list(pool.map(create, ["Twin A", "Twin B"]))
+    conflicts = [attempt for attempt in attempts if isinstance(attempt, HTTPException)]
+    assert len(conflicts) == 1 and conflicts[0].status_code == 409
+    with Session(engine) as db:
+        assert len(db.exec(select(AgentProfile)).all()) == 1
+        assert len(db.exec(select(PersonalTwinOwner)).all()) == 1
+    engine.dispose()
 
 
 def test_twin_sharing_grants_only_chat_and_can_be_revoked(db: Session):

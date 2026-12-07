@@ -7,7 +7,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { api, isAuthError, TENANT_ID } from "./api/client";
+import { api, ApiError, isAuthError, TENANT_ID } from "./api/client";
 import {
   clearEnterpriseAuthSession,
   getEnterpriseAuthSession,
@@ -18,6 +18,7 @@ import {
   type EnterpriseAuthUser,
 } from "./auth";
 import AppSidebar from "./components/AppSidebar";
+import ExistingPersonalTwin from "./components/ExistingPersonalTwin";
 import PersonalTwinLearning, { twinLearningError, type TwinLearningDraft } from "./components/PersonalTwinLearning";
 import OnboardingGuide, { ONBOARDING_SEEN_KEY } from "./components/OnboardingGuide";
 import QuickStartGuide, {
@@ -36,6 +37,7 @@ import {
   employeeDisplayName,
   employeeDisplayNameWithCreator,
   employeeProfile,
+  isMyEmployeeAgent,
   preferredEmployeeAgent,
 } from "./employee";
 import AccountsPage from "./pages/AccountsPage";
@@ -408,6 +410,12 @@ function Shell({
       includeOverall: isAdmin,
     }),
   );
+  const ownPersonalTwins = agents.filter((item) =>
+    item.metadata?.personal_twin === true && isMyEmployeeAgent(item, auth.user),
+  );
+  const existingPersonalTwin = ownPersonalTwins.find((item) =>
+    item.id === selectedAgentId && item.status === "active",
+  ) ?? ownPersonalTwins.find((item) => item.status === "active") ?? ownPersonalTwins[0];
   const selectedAgentName = selectedAgent
     ? employeeDisplayName(selectedAgent)
     : "未选择";
@@ -422,6 +430,17 @@ function Shell({
       copyFromAgentId: (isTeamScope(selectedAgentId) ? "" : selectedAgentId) || sourceAgents[0]?.id || "",
     });
     setAgentCreateOpen(true);
+  }
+
+  function openExistingPersonalTwin() {
+    if (!existingPersonalTwin) return;
+    setAgentCreateOpen(false);
+    if (existingPersonalTwin.status === "active") {
+      changeAgentScope(existingPersonalTwin.id);
+      navigate(EnterpriseRoute.Dashboard);
+    } else {
+      navigate(EnterpriseRoute.Agents);
+    }
   }
 
   async function saveAgentCreateModal(twin?: { name: string; draft: TwinLearningDraft }) {
@@ -506,6 +525,9 @@ function Shell({
       window.dispatchEvent(new Event("ultrarag-enterprise-agent-scope-refresh"));
       notify.success(t(isPersonalTwin ? "个人分身已创建" : "数字员工创建成功"));
     } catch (error) {
+      if (twin && error instanceof ApiError && error.code === "PERSONAL_TWIN_ALREADY_EXISTS") {
+        await loadAgents();
+      }
       notify.error(t(isPersonalTwin
         ? twinLearningError(error, "创建个人分身失败")
         : error instanceof Error ? error.message : "创建数字员工失败"));
@@ -863,10 +885,12 @@ function Shell({
       <Dialog open={agentCreateOpen} onOpenChange={(open) => { if (!savingAgent) setAgentCreateOpen(open); }}>
         <DialogContent className={cn(
           "flex max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] flex-col gap-0 overflow-hidden rounded-[16px] p-0",
-          creatingPersonalTwin ? "sm:max-w-[640px]" : "sm:max-w-[520px]",
+          creatingPersonalTwin ? "personal-twin-creation sm:max-w-[712px]" : "sm:max-w-[520px]",
         )}>
           <DialogTitle className="shrink-0 px-[24px] py-[16px] text-[16px] font-semibold text-foreground">
-            {t(creatingPersonalTwin ? "创建个人分身" : "新建数字员工")}
+            {t(creatingPersonalTwin
+              ? existingPersonalTwin ? "个人分身" : "创建个人分身"
+              : "新建数字员工")}
           </DialogTitle>
           <div className="agent-editor-form min-h-0 flex-1 overflow-y-auto px-[24px] pb-[16px]">
             <div className="grid gap-[6px] text-[13px] font-medium">
@@ -900,11 +924,20 @@ function Shell({
                 ))}
               </div>
             </div>
-            {creatingPersonalTwin ? (
+            {creatingPersonalTwin && existingPersonalTwin ? (
+              <ExistingPersonalTwin
+                agent={existingPersonalTwin}
+                onOpen={openExistingPersonalTwin}
+                onCancel={() => setAgentCreateOpen(false)}
+              />
+            ) : creatingPersonalTwin && !agentsLoaded ? (
+              <p role="status" className="m-0 py-6 text-sm text-muted-foreground">{t("正在检查个人分身…")}</p>
+            ) : creatingPersonalTwin ? (
               <PersonalTwinLearning
                 saving={savingAgent}
                 onCancel={() => setAgentCreateOpen(false)}
                 onConfirm={(name, draft) => void saveAgentCreateModal({ name, draft })}
+                onExistingTwin={() => void loadAgents()}
               />
             ) : (
               <>

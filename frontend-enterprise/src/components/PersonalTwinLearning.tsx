@@ -1,4 +1,4 @@
-import { FileText, FileUp, Link2, UserRoundPen, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, FileText, FileUp, Link2, LoaderCircle, UserRoundPen, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 
@@ -7,6 +7,7 @@ import { Button, Input, Switch, Textarea } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import type { AgentProfileRead } from '@/types';
 import TwinFeishuConnection, { type TwinFeishuStatus } from './TwinFeishuConnection';
+import './personal-twin.css';
 
 type LocalMaterial = { name: string; text: string };
 type TwinSource = { kind: 'local' | 'feishu'; title: string; url?: string | null; revision?: string | null };
@@ -30,6 +31,7 @@ const LEARNING_ERRORS: Record<string, string> = {
   TWIN_MATERIALS_INSUFFICIENT: '资料里还看不出你是怎么做事的。请再加一份你实际完成的工作。',
   TWIN_LEARNING_FAILED: '整理工作资料失败。请检查默认模型后重试。',
   PERSONAL_TWIN_CHANGED: '分身已在别处更新。请重新读取资料，再确认同步。',
+  PERSONAL_TWIN_ALREADY_EXISTS: '每个账号只能创建一个个人分身。',
 };
 
 export function twinLearningError(error: unknown, fallback: string): string {
@@ -51,12 +53,13 @@ export function twinLearningState(agent?: AgentProfileRead) {
 }
 
 export default function PersonalTwinLearning({
-  agent, saving, onCancel, onConfirm,
+  agent, saving, onCancel, onConfirm, onExistingTwin,
 }: {
   agent?: AgentProfileRead;
   saving: boolean;
   onCancel: () => void;
   onConfirm: (name: string, draft: TwinLearningDraft) => void;
+  onExistingTwin?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [name, setName] = useState(agent?.name ?? '');
@@ -187,7 +190,12 @@ export default function PersonalTwinLearning({
       );
       if (!controller.signal.aborted) setDraft(result);
     } catch (cause) {
-      if (!controller.signal.aborted) setError(twinLearningError(cause, '读取工作资料失败，请重试。'));
+      if (!controller.signal.aborted) {
+        setError(twinLearningError(cause, '读取工作资料失败，请重试。'));
+        if (cause instanceof ApiError && cause.code === 'PERSONAL_TWIN_ALREADY_EXISTS') {
+          onExistingTwin?.();
+        }
+      }
     } finally {
       if (!controller.signal.aborted) setBusy(null);
     }
@@ -230,27 +238,37 @@ export default function PersonalTwinLearning({
     }),
   ];
   return (
-    <div className="grid min-w-0 gap-5">
-      <div className="flex flex-wrap items-start gap-3 rounded-2xl border border-[#d7e8e3] bg-[#edf7f3] p-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-[#164a43] text-[#e5f8f0]">
+    <div className="grid min-w-0 gap-4">
+      <div className="personal-twin-intro">
+        <span className="personal-twin-intro-mark">
           <UserRoundPen size={20} aria-hidden="true" />
         </span>
-        <div className="min-w-[180px] flex-1">
-          <h3 className="m-0 text-[15px] font-semibold leading-snug text-[#173b34]">
+        <div className="min-w-0">
+          <h3>
             {t(draft ? '核对分身学到的内容' : agent ? '更新你的工作方式' : '先选择你的工作资料')}
           </h3>
-          <p className="m-0 mt-1 text-sm leading-5 text-[#46665e]">
+          <p>
             {t(draft
               ? '确认分身需要接手的工作、做事习惯和流程。'
               : '选择你做过的项目文档、交付记录或工作手册，整理出工作画像、SOP 和技能。')}
           </p>
         </div>
       </div>
+      <ol className="personal-twin-steps" aria-label={t('分身设置进度')}>
+        <li aria-current={draft ? undefined : 'step'}>
+          <span className="personal-twin-step-dot" aria-hidden="true">{draft ? <Check size={12} /> : '1'}</span>
+          {t('选择资料')}
+        </li>
+        <li aria-current={draft ? 'step' : undefined}>
+          <span className="personal-twin-step-dot" aria-hidden="true">2</span>
+          {t('核对学习内容')}
+        </li>
+      </ol>
 
       {draft ? (
         <>
           {!agent && (
-            <label className="grid gap-2 text-sm font-medium">
+            <label className="personal-twin-sources grid gap-2 px-4 py-3 text-sm font-medium">
               {t('分身名称')}
               <Input value={name} onChange={(event) => setName(event.target.value)} maxLength={120} />
             </label>
@@ -259,16 +277,12 @@ export default function PersonalTwinLearning({
         </>
       ) : (
         <>
-          <section aria-label={t('工作资料')} className="grid gap-3 rounded-xl border bg-background p-4">
-            <TwinFeishuConnection
-              tenantId={agent?.tenant_id ?? TENANT_ID}
-              agentId={agent?.id}
-              status={feishu}
-              onStatus={setFeishu}
-              disabled={!!busy}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="m-0 text-sm font-semibold">{t('工作资料')}</h4>
+          <section aria-label={t('工作资料')} className="personal-twin-sources">
+            <div className="personal-twin-sources-header">
+              <h4>
+                {t('工作资料')}
+                {rows.length > 0 && <span className="personal-twin-source-count">{rows.length}</span>}
+              </h4>
               <input
                 ref={fileInput}
                 type="file"
@@ -291,60 +305,72 @@ export default function PersonalTwinLearning({
                 </Button>
               </div>
             </div>
-            {addingLinks && (
-              <div className="grid gap-2 rounded-lg bg-muted/60 p-3">
-                <Textarea
-                  rows={2} aria-label={t('飞书文档链接')} value={linkInput}
-                  placeholder={t('粘贴飞书链接，一行一个')}
-                  onChange={(event) => setLinkInput(event.target.value)} autoFocus
-                />
-                <Button size="sm" variant="outline" className="justify-self-end" onClick={addLinks}>{t('添加资料')}</Button>
-              </div>
-            )}
-            {rows.length > 0 ? (
-              <ul className="m-0 list-none divide-y rounded-lg border p-0">
-                {rows.map((row) => (
-                  <li key={row.key} className="flex min-w-0 items-center gap-2 px-3 py-1.5">
-                    {row.cloud ? <Link2 size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                      : <FileText size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
-                    <span className="min-w-0 flex-1 truncate text-sm" title={row.title}>{row.title}</span>
-                    {row.hint && <span className="text-xs text-muted-foreground">{t(row.hint)}</span>}
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={!!busy}
-                      aria-label={`${t('移除')} ${row.title}`}
-                      onClick={row.remove}
-                    >
-                      <X size={15} aria-hidden="true" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="m-0 py-2 text-xs text-muted-foreground">{t('添加 TXT、Markdown 或飞书文档链接。')}</p>
-            )}
-            {(links.length > 0 || autoSyncCloud) && (
-              <div className="flex items-center justify-between gap-3 border-t pt-3">
-                <div className="min-w-0">
-                  <p className="m-0 text-sm font-medium">{t('自动同步云文档信息')}</p>
-                  <p className="m-0 mt-1 text-xs leading-5 text-muted-foreground">
-                    {t('每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
-                  </p>
+            <div className="personal-twin-sources-body">
+              <TwinFeishuConnection
+                tenantId={agent?.tenant_id ?? TENANT_ID}
+                agentId={agent?.id}
+                status={feishu}
+                onStatus={setFeishu}
+                disabled={!!busy}
+              />
+              {addingLinks && (
+                <div className="grid gap-2 rounded-lg bg-muted/60 p-3">
+                  <Textarea
+                    rows={2} aria-label={t('飞书文档链接')} value={linkInput}
+                    placeholder={t('粘贴飞书链接，一行一个')}
+                    onChange={(event) => setLinkInput(event.target.value)} autoFocus
+                  />
+                  <Button size="sm" variant="outline" className="justify-self-end" onClick={addLinks}>{t('添加资料')}</Button>
                 </div>
-                <Switch
-                  checked={autoSyncCloud} onCheckedChange={(next) => void toggleCloudSync(next)}
-                  disabled={!!busy || (!autoSyncCloud && !feishu?.connected)}
-                  aria-label={t('自动同步云文档信息')}
-                />
-              </div>
-            )}
-            <p className="m-0 text-xs text-muted-foreground">{t('读取时会用当前默认模型处理选中的资料。')}</p>
+              )}
+              {rows.length > 0 ? (
+                <ul className="personal-twin-source-list">
+                  {rows.map((row) => (
+                    <li key={row.key} className="flex min-w-0 items-center gap-2 px-3 py-1.5">
+                      {row.cloud ? <Link2 size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        : <FileText size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+                      <span className="min-w-0 flex-1 truncate text-sm" title={row.title}>{row.title}</span>
+                      {row.hint && <span className="text-xs text-muted-foreground">{t(row.hint)}</span>}
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={!!busy}
+                        aria-label={`${t('移除')} ${row.title}`}
+                        onClick={row.remove}
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="personal-twin-sources-empty">
+                  <FileText size={15} aria-hidden="true" />
+                  {t('添加 TXT、Markdown 或飞书文档链接。')}
+                </p>
+              )}
+              {(links.length > 0 || autoSyncCloud) && (
+                <div className="flex items-center justify-between gap-3 border-t pt-3">
+                  <div className="min-w-0">
+                    <p className="m-0 text-sm font-medium">{t('自动同步云文档信息')}</p>
+                    <p className="m-0 mt-1 text-xs leading-5 text-muted-foreground">
+                      {t('每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={autoSyncCloud} onCheckedChange={(next) => void toggleCloudSync(next)}
+                    disabled={!!busy || (!autoSyncCloud && !feishu?.connected)}
+                    aria-label={t('自动同步云文档信息')}
+                  />
+                </div>
+              )}
+              <p className="m-0 text-xs text-muted-foreground">{t('读取时会用当前默认模型处理选中的资料。')}</p>
+            </div>
           </section>
         </>
       )}
       {error && <p role="alert" className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">{t(error)}</p>}
-      <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
+      <div className="personal-twin-actions">
         <Button variant="outline" disabled={saving} onClick={onCancel}>{t('取消')}</Button>
         {draft ? (
           <>
@@ -352,16 +378,20 @@ export default function PersonalTwinLearning({
               {t('返回资料')}
             </Button>
             <Button
-              className="bg-[#164a43] text-white hover:bg-[#226055]"
+              className="personal-twin-primary"
               disabled={saving || !validDraft || !name.trim()}
               onClick={confirm}
             >
               {t(saving ? '保存中…' : agent ? '确认同步' : '创建个人分身')}
+              {saving ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                : <ArrowRight aria-hidden="true" />}
             </Button>
           </>
         ) : (
-          <Button className="bg-[#164a43] text-white hover:bg-[#226055]" disabled={!canRead || !!busy} onClick={() => void readMaterials()}>
+          <Button className="personal-twin-primary" disabled={!canRead || !!busy} onClick={() => void readMaterials()}>
             {t(busy === 'reading' ? '正在读取资料并整理…' : '读取工作资料')}
+            {busy === 'reading' ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              : <ArrowRight aria-hidden="true" />}
           </Button>
         )}
       </div>
@@ -383,8 +413,8 @@ function LearningReview({
   ] as const;
   return (
     <div className="grid min-w-0 gap-4">
-      <fieldset className="grid gap-3 rounded-xl border px-4 pb-4 pt-2">
-        <legend className="px-1 text-sm font-semibold text-[#164a43]">{t('工作画像')}</legend>
+      <fieldset className="personal-twin-profile">
+        <legend>{t('工作画像')}</legend>
         {profileFields.map(([field, label]) => (
           <label key={field} className="grid gap-1.5 text-sm font-medium">
             {t(label)}
@@ -397,42 +427,44 @@ function LearningReview({
           </label>
         ))}
       </fieldset>
-      <section aria-label="SOP" className="grid gap-2">
-        <h4 className="m-0 text-sm font-semibold">{t('可复用的 SOP')}</h4>
-        {draft.workflows.length === 0 && <p className="m-0 text-xs text-muted-foreground">{t('资料里暂未发现可复用的工作流程。')}</p>}
-        {draft.workflows.map((workflow, index) => (
-          <LearnedArtifact
-            key={index}
-            name={workflow.name}
-            purpose={workflow.purpose}
-            instructions={workflow.steps.join('\n')}
-            instructionsLabel="流程步骤（每行一步，2–8 步）"
-            onChange={(name, purpose, instructions) => onChange({
-              ...draft,
-              workflows: draft.workflows.map((item, i) => (
-                i === index ? { name, purpose, steps: instructions.split('\n') } : item
-              )),
-            })}
-            onRemove={() => onChange({ ...draft, workflows: draft.workflows.filter((_, i) => i !== index) })}
-          />
-        ))}
-      </section>
-      <section aria-label={t('技能')} className="grid gap-2">
-        <h4 className="m-0 text-sm font-semibold">{t('可复用的技能')}</h4>
-        {draft.skills.length === 0 && <p className="m-0 text-xs text-muted-foreground">{t('资料里暂未发现可复用的模板或方法。')}</p>}
-        {draft.skills.map((skill, index) => (
-          <LearnedArtifact
-            key={index}
-            {...skill}
-            instructionsLabel="技能说明"
-            onChange={(name, purpose, instructions) => onChange({
-              ...draft,
-              skills: draft.skills.map((item, i) => i === index ? { name, purpose, instructions } : item),
-            })}
-            onRemove={() => onChange({ ...draft, skills: draft.skills.filter((_, i) => i !== index) })}
-          />
-        ))}
-      </section>
+      <div className="grid min-w-0 items-start gap-4 min-[600px]:grid-cols-2">
+        <section aria-label="SOP" className="grid min-w-0 gap-2">
+          <h4 className="m-0 text-sm font-semibold">{t('可复用的 SOP')}</h4>
+          {draft.workflows.length === 0 && <p className="m-0 text-xs text-muted-foreground">{t('资料里暂未发现可复用的工作流程。')}</p>}
+          {draft.workflows.map((workflow, index) => (
+            <LearnedArtifact
+              key={index}
+              name={workflow.name}
+              purpose={workflow.purpose}
+              instructions={workflow.steps.join('\n')}
+              instructionsLabel="流程步骤（每行一步，2–8 步）"
+              onChange={(name, purpose, instructions) => onChange({
+                ...draft,
+                workflows: draft.workflows.map((item, i) => (
+                  i === index ? { name, purpose, steps: instructions.split('\n') } : item
+                )),
+              })}
+              onRemove={() => onChange({ ...draft, workflows: draft.workflows.filter((_, i) => i !== index) })}
+            />
+          ))}
+        </section>
+        <section aria-label={t('技能')} className="grid min-w-0 gap-2">
+          <h4 className="m-0 text-sm font-semibold">{t('可复用的技能')}</h4>
+          {draft.skills.length === 0 && <p className="m-0 text-xs text-muted-foreground">{t('资料里暂未发现可复用的模板或方法。')}</p>}
+          {draft.skills.map((skill, index) => (
+            <LearnedArtifact
+              key={index}
+              {...skill}
+              instructionsLabel="技能说明"
+              onChange={(name, purpose, instructions) => onChange({
+                ...draft,
+                skills: draft.skills.map((item, i) => i === index ? { name, purpose, instructions } : item),
+              })}
+              onRemove={() => onChange({ ...draft, skills: draft.skills.filter((_, i) => i !== index) })}
+            />
+          ))}
+        </section>
+      </div>
     </div>
   );
 }
@@ -449,8 +481,11 @@ function LearnedArtifact({
 }) {
   const { t } = useI18n();
   return (
-    <details className="min-w-0 rounded-xl border bg-background px-4 py-3">
-      <summary className="cursor-pointer text-sm font-medium">{name || t('未命名')}</summary>
+    <details className="personal-twin-artifact">
+      <summary className="text-sm font-medium">
+        <span className="min-w-0 break-words">{name || t('未命名')}</span>
+        <ChevronDown className="personal-twin-artifact-chevron shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none" size={15} aria-hidden="true" />
+      </summary>
       <div className="mt-3 grid gap-2">
         <label className="grid gap-1 text-xs">{t('名称')}
           <Input maxLength={160} value={name} onChange={(event) => onChange(event.target.value, purpose, instructions)} />

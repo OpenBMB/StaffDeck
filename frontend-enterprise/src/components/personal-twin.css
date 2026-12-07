@@ -1,0 +1,353 @@
+.personal-twin-creation {
+  background: #f8faf8;
+}
+
+.personal-twin-intro {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 25px 28px;
+  gap: 18px;
+  border-radius: 17px;
+  background:
+    radial-gradient(ellipse at 100% 0%, #2e6357 0%, transparent 66%),
+    #14352f;
+  color: #f6fbf5;
+}
+
+.personal-twin-intro::after {
+  position: absolute;
+  z-index: -1;
+  inset: -112px -56px auto auto;
+  width: 284px;
+  aspect-ratio: 1;
+  border: 1px solid #a6d7b65c;
+  border-radius: 50%;
+  box-shadow: 0 0 0 22px #a6d7b619, 0 0 0 44px #a6d7b611, 0 0 0 66px #a6d7b60c;
+  content: "";
+}
+
+.personal-twin-intro-mark {
+  display: grid;
+  flex: none;
+  width: 45px;
+  height: 45px;
+  place-items: center;
+  border: 1px solid #a5cfb451;
+  border-radius: 13px;
+  background: #f1f9ed14;
+  color: #d9efca;
+}
+
+.personal-twin-intro h2,
+.personal-twin-intro h3 {
+  margin: 0;
+  color: inherit;
+  font-family: "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  font-size: clamp(19px, 2.6vw, 25px);
+  font-weight: 700;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+.personal-twin-intro p {
+  margin: 7px 0 0;
+  max-width: 49ch;
+  color: #d0e1d6;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.personal-twin-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 0 4px;
+  color: #60746a;
+  font-size: 12px;
+  font-weight: 550;
+  list-style: none;
+}
+
+.personal-twin-steps li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.personal-twin-steps [aria-current="step"] {
+  color: #174d40;
+  font-weight: 700;
+}
+
+.personal-twin-step-dot {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  flex: none;
+  border: 1px solid #c5d4cb;
+  border-radius: 50%;
+  color: #435f52;
+  background: #fff;
+  font-size: 10px;
+}
+
+.personal-twin-steps [aria-current="step"] .personal-twin-step-dot {
+  border-color: #226557;
+  background: #226557;
+  color: white;
+}
+
+.personal-twin-steps li + li::before {
+  width: 26px;
+  height: 1px;
+  margin-right: 3px;
+  background: #cbd6ce;
+  content: "";
+}
+
+.personal-twin-sources {
+  border: 1px solid #dce7df;
+  border-radius: 15px;
+  background: white;
+}
+
+.personal-twin-sources-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 16px 17px 12px;
+}
+
+.personal-twin-sources-header h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #1d3a31;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.personal-twin-source-count {
+  min-width: 21px;
+  border-radius: 6px;
+  padding: 1px 5px;
+  background: #eef5ef;
+  color: #305b49;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.personal-twin-sources-body {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 0 17px 16px;
+}
+
+.personal-twin-source-list {
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid #e4ece6;
+  border-radius: 10px;
+}
+
+.personal-twin-source-list li + li {
+  border-top: 1px solid #e9eee9;
+}
+
+.personal-twin-source-list li:hover {
+  background: #f7faf8;
+}
+
+.personal-twin-sources-empty {
+  margin: 0;
+  min-height: 43px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px dashed #d6e3da;
+  border-radius: 9px;
+  background: #fbfcfa;
+  color: #546f60;
+  font-size: 12px;
+}
+
+.personal-twin-account {
+  border: 1px solid #e4ece5;
+  border-radius: 10px;
+  background: #f5f9f5;
+}
+
+.personal-twin-profile {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  border: 1px solid #dce7df;
+  border-radius: 14px;
+  padding: 13px 16px 16px;
+  background: #fff;
+}
+
+.personal-twin-profile legend {
+  padding: 0 6px;
+  color: #1a5647;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.personal-twin-profile textarea {
+  background: #f8faf8;
+}
+
+.personal-twin-artifact {
+  min-width: 0;
+  border: 1px solid #dce7df;
+  border-radius: 11px;
+  padding: 11px 12px;
+  background: #fff;
+}
+
+.personal-twin-artifact summary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.personal-twin-artifact summary::-webkit-details-marker {
+  display: none;
+}
+
+.personal-twin-artifact[open] .personal-twin-artifact-chevron {
+  transform: rotate(180deg);
+}
+
+.personal-twin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid #dde6df;
+  padding-top: 14px;
+}
+
+.personal-twin-primary {
+  background: #205b4b;
+  color: #fff;
+}
+
+.personal-twin-primary:hover {
+  background: #194b3d;
+  color: #fff;
+}
+
+.personal-twin-dashboard {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px 22px;
+  border: 1px solid #d6e4db;
+  border-radius: 16px;
+  padding: 16px 20px;
+  background: linear-gradient(106deg, #dbece1, #eff7ef 48%, #f7faf5);
+}
+
+.personal-twin-dashboard-mark {
+  display: grid;
+  width: 45px;
+  height: 45px;
+  flex: none;
+  place-items: center;
+  border: 1px solid #326355;
+  border-radius: 13px;
+  background: #215447;
+  color: #def2d2;
+}
+
+.personal-twin-existing-avatar {
+  flex: none;
+  overflow: hidden;
+  border: 1px solid #d5ebd56b;
+  background: #e1efdf;
+}
+
+.personal-twin-sharing {
+  background: #f8faf8;
+}
+
+.personal-twin-member-list {
+  border: 1px solid #dce7df;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.personal-twin-member {
+  min-width: 0;
+  border-bottom: 1px solid #e5ece7;
+}
+
+.personal-twin-member:last-child {
+  border-bottom: 0;
+}
+
+.personal-twin-member:has(input:checked) {
+  background: #eaf4ea;
+}
+
+.personal-twin-member-initial {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  place-items: center;
+  border-radius: 9px;
+  background: #e6f1e8;
+  color: #225a48;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+@media (min-width: 600px) {
+  .personal-twin-profile {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .personal-twin-profile label:first-of-type {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 540px) {
+  .personal-twin-intro {
+    padding: 19px 17px;
+    gap: 12px;
+  }
+
+  .personal-twin-intro-mark {
+    width: 37px;
+    height: 37px;
+  }
+
+  .personal-twin-dashboard {
+    padding: 14px;
+  }
+}
