@@ -404,7 +404,7 @@ class EngineHost:
             authorize_staff(registry, db, source_context(request, staff_id=agent_id), get_profile(self.settings))
         selected = registry.provider(SlotName.RUNTIME_ENGINE) if registry else None
         if selected and selected.manifest.module_id == "engine.harness_v2":
-            raise EngineUnavailable("HARNESS_V2_RETIRED: select the Harness v3 runtime")
+            raise EngineUnavailable("HARNESS_V2_RETIRED: select the StaffDeck execution service")
         if selected and selected.manifest.module_id != "engine.harness_v3":
             return selected.provider.open(loop, request, agent_id)
         from staffdeck_harness.modules.registry import get_registry
@@ -413,7 +413,7 @@ class EngineHost:
         installed = get_registry(self.settings).get("engine.harness_v3")
         if installed is not None and callable(getattr(installed.provider, "open", None)):
             return installed.provider.open(loop, request, agent_id)
-        raise EngineUnavailable("Harness v3 engine module is not installed")
+        raise EngineUnavailable("The StaffDeck execution service module is not installed")
 
 
 # --------------------------------------------------------------------------- fallback visibility

@@ -23,6 +23,8 @@ from app.channels.service_outbox import stage_channel_delivery
 from app.computer_use import (
     ComputerUseTurn,
     answer_approval,
+    check_mac_computer_use,
+    computer_use_setup,
     is_local_request,
     pending_approval,
     revoke_computer_use,
@@ -101,6 +103,7 @@ from app.session.session_schema import (
 from app.skills.nesting import discoverable_sops
 from app.teams.service import get_team_leader
 from app.teams.wakeup import build_tl_chat_context, process_tl_reply
+from staffdeck_harness.public_output import assistant_output, event_output
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -213,7 +216,7 @@ def session_read(
         active_skill_id=row.active_skill_id,
         active_step_id=row.active_step_id,
         status=row.status,
-        summary=row.summary,
+        summary=assistant_output(row.summary) if row.summary else None,
         last_agent_question=row.last_agent_question,
         is_scheduled=is_scheduled,
         team_id=row.team_id,
@@ -901,11 +904,22 @@ class ComputerUseApprovalAnswer(BaseModel):
 
 @router.get("/computer-use")
 def computer_use_status(
-    request: Request, client_turn_id: str = "", current_user: User = Depends(get_current_user),
+    request: Request,
+    client_turn_id: str = "",
+    include_helper_directory: bool = False,
+    current_user: User = Depends(get_current_user),
 ):
-    available = is_local_request(request)
+    setup = computer_use_setup(request, include_helper_directory=include_helper_directory)
     turn = ComputerUseTurn(current_user.tenant_id, current_user.id, client_turn_id)
-    return {"available": available, "approval": pending_approval(turn) if available else None}
+    return {**setup, "approval": pending_approval(turn) if setup["available"] else None}
+
+
+@router.post("/computer-use/check")
+async def computer_use_check(request: Request, current_user: User = Depends(get_current_user)):
+    setup = computer_use_setup(request)
+    if not setup["available"] or setup.get("platform") != "darwin":
+        return {"state": "helper_unavailable"}
+    return await check_mac_computer_use(current_user.tenant_id, current_user.id)
 
 
 @router.post("/computer-use/approval")
@@ -1731,7 +1745,7 @@ def _persist_chat_turn_interrupted(
             tenant_id=tenant_id,
             session_id=chat_session.id,
             event_type="stream_interrupted",
-            payload_json=payload,
+            payload_json=event_output("stream_interrupted", payload),
             created_at=now,
         )
     )
@@ -1899,7 +1913,7 @@ def _persist_relay_only_event(
 
 
 def _relay_event_payload(row: AgentEvent) -> tuple[str, dict[str, object]]:
-    payload = dict(row.payload_json or {})
+    payload = event_output(row.event_type, row.payload_json or {})
     event_name = STREAM_RELAY_EVENT_ALIASES.get(row.event_type, row.event_type)
     data: dict[str, object] = {
         "kind": event_name,
@@ -2567,7 +2581,7 @@ def list_chat_session_spans(
             "event_id": row.id,
             "event_type": row.event_type,
             "created_at": row.created_at.isoformat(),
-            **dict(row.payload_json or {}),
+            **event_output(row.event_type, row.payload_json or {}),
         }
         for row in rows
     ]
@@ -3693,7 +3707,7 @@ def _event_trace_line(
     step_names: dict[str, dict[str, str]] | None = None,
     tool_names: dict[str, str] | None = None,
 ) -> dict | list[dict] | None:
-    payload = event.payload_json or {}
+    payload = event_output(event.event_type, event.payload_json or {})
     if event.event_type in {
         "task_frame_started",
         "task_frame_finished",

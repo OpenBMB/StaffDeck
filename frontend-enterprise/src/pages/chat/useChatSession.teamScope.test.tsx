@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '@/i18n';
 import { ENTERPRISE_AGENT_STORAGE_KEY } from '@/lib/agent-scope-storage';
+import { COMPUTER_USE_CATALOG_ENTRY } from '@/lib/computer-use';
 import type { ChatSession } from '@/types';
 
 import { useChatSession } from './useChatSession';
@@ -82,10 +83,11 @@ function stubComputerUseFetch(
 function renderChatSession(
   initialPath: string,
   options: Parameters<typeof useChatSession>[0] = {},
+  state?: { composerTool: string },
 ) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <I18nProvider>
-      <MemoryRouter initialEntries={[initialPath]}>
+      <MemoryRouter initialEntries={[state ? { pathname: initialPath, state } : initialPath]}>
         <Routes>
           <Route path="/workspace/chat/:sessionId" element={<>{children}</>} />
           <Route path="/workspace/chat" element={<>{children}</>} />
@@ -196,6 +198,41 @@ describe('useChatSession team scope', () => {
       message: '读取临时测试窗口',
       use_computer: true,
     });
+  });
+
+  it('preselects Computer Use in a personal draft opened from the marketplace', async () => {
+    const fetchMock = stubComputerUseFetch([]);
+    const normalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).includes('/api/chat/agents?')) {
+        return jsonResponse([{ id: 'agent-1', name: 'Assistant', status: 'active' }]);
+      }
+      return normalFetch(input, init);
+    });
+
+    const { result } = renderChatSession('/workspace/chat', {}, {
+      composerTool: COMPUTER_USE_CATALOG_ENTRY.id,
+    });
+    await waitFor(() => expect(result.current.computerUse).toBe(true));
+    expect(result.current.showComputerUseEntry).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/chat/stream'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/computer-use/approval'))).toBe(false);
+
+    act(() => result.current.setComputerUse(false));
+    expect(result.current.computerUse).toBe(false);
+  });
+
+  it('does not preselect Computer Use for a team session with marketplace navigation state', async () => {
+    stubComputerUseFetch([teamSession]);
+    const { result } = renderChatSession('/workspace/chat/session-team-1', {}, {
+      composerTool: COMPUTER_USE_CATALOG_ENTRY.id,
+    });
+    await waitFor(() => {
+      expect(result.current.currentSession?.id).toBe(teamSession.id);
+      expect(result.current.computerUseAvailable).toBe(true);
+    });
+    expect(result.current.computerUse).toBe(false);
+    expect(result.current.showComputerUseEntry).toBe(false);
   });
 
   it('does not carry a personal Computer Use selection into a team chat', async () => {

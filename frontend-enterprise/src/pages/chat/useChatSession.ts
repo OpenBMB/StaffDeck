@@ -9,7 +9,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import {
   ApiError,
@@ -31,6 +31,7 @@ import {
   toTeamScope,
 } from '@/lib/agent-scope-storage';
 import { getClientTimeZone } from '@/lib/timezone';
+import { COMPUTER_USE_CATALOG_ENTRY, COMPUTER_USE_TOOL_ROUTE, getComputerUseStatus } from '@/lib/computer-use';
 import {
   agentResourceCount,
   employeeDisplayName,
@@ -319,6 +320,7 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
   const { sessionId: routeSessionId, draftAgentId } = useParams<{ sessionId?: string; draftAgentId?: string }>();
   const sessionId = options.sessionId || routeSessionId;
   const navigate = useNavigate();
+  const { pathname, search, hash, state: navigationState } = useLocation();
   const [auth] = useState(() => getEnterpriseAuthSession());
   const tenantId = auth?.user.tenant_id || TENANT_ID;
   const userId = auth?.user.id || '';
@@ -362,7 +364,7 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     let active = true;
     const status = async () => {
       try {
-        const value = await api.get<{ available: boolean }>('/api/chat/computer-use');
+        const value = await getComputerUseStatus();
         if (active) setComputerUseAvailable(value.available);
       } catch {
         // An unavailable helper should never disrupt the ordinary chat composer.
@@ -572,6 +574,15 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     setComputerUse(false);
   }, [activeConversationId]);
   const isDraftConversation = Boolean(activeDraftAgentId && !sessionId && !promotedSessionId);
+  useEffect(() => {
+    if (
+      navigationState?.composerTool !== COMPUTER_USE_CATALOG_ENTRY.id
+      || !isDraftConversation || !computerUseAvailable || embedded || anonymous
+    ) return;
+    setComposerIntent(null);
+    setComputerUse(true);
+    void navigate({ pathname, search, hash }, { replace: true, state: null });
+  }, [anonymous, computerUseAvailable, embedded, hash, isDraftConversation, navigate, navigationState, pathname, search]);
   const draftAgent = activeDraftAgentId
     ? availableAgents.find((agent) => agent.id === activeDraftAgentId) || null
     : null;
@@ -1178,16 +1189,13 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     }
   }
 
-  async function revokeComputerAccess() {
-    try {
-      await api.post('/api/chat/computer-use/revoke', {});
-      setComputerUse(false);
-      for (const slot of streamRef.current.values()) slot.computerApproval = null;
-      notifyStream();
-      notify.success('已撤销电脑操作授权');
-    } catch (error) {
-      notify.error(error instanceof Error ? error.message : '无法撤销电脑操作授权');
+  function selectComputerUse() {
+    if (!computerUseAvailable) {
+      void navigate(COMPUTER_USE_TOOL_ROUTE);
+      return;
     }
+    setComposerIntent(null);
+    setComputerUse(true);
   }
   const currentTraceRunning = Boolean(
     currentStream.loading
@@ -3589,11 +3597,14 @@ export function useChatSession(options: UseChatSessionOptions = {}) {
     composerIntent,
     setComposerIntent,
     computerUseAvailable,
+    showComputerUseEntry: Boolean(
+      userId && !embedded && !anonymous && (!sessionId || (currentSession && !currentSession.team_id)),
+    ),
     computerUse,
     setComputerUse,
     computerApproval: currentStream.computerApproval,
     answerComputerApproval,
-    revokeComputerAccess,
+    selectComputerUse,
     readyComposerAttachments,
     uploadingComposerAttachment,
     composerActive,

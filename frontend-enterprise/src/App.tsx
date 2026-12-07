@@ -18,6 +18,7 @@ import {
   type EnterpriseAuthUser,
 } from "./auth";
 import AppSidebar from "./components/AppSidebar";
+import PersonalTwinCreateFields, { type PersonalTwinDraft } from "./components/PersonalTwinCreateFields";
 import OnboardingGuide, { ONBOARDING_SEEN_KEY } from "./components/OnboardingGuide";
 import QuickStartGuide, {
   QUICK_START_COMPLETED_EVENT,
@@ -56,6 +57,8 @@ import ModelsPage from "./pages/ModelsPage";
 import RuntimeSettingsPage from "./pages/RuntimeSettingsPage";
 import AdminPage from "./pages/admin/AdminPage";
 import OpenPlatformPage from "./pages/OpenPlatformPage";
+import ComputerUsePage from "./pages/ComputerUsePage";
+import { COMPUTER_USE_TOOL_ROUTE } from "./lib/computer-use";
 import PersonaPage from "./pages/PersonaPage";
 import SkillsPage from "./pages/SkillsPage";
 import TeamChatPage from "./pages/TeamChatPage";
@@ -152,6 +155,9 @@ function Shell({
   const [agentCreateOpen, setAgentCreateOpen] = useState(false);
   const [agentForm, setAgentForm] =
     useState<AgentCreateFormState>(EMPTY_AGENT_FORM);
+  const [personalTwinDraft, setPersonalTwinDraft] = useState<PersonalTwinDraft>({ name: "", instructions: "" });
+  const [savingAgent, setSavingAgent] = useState(false);
+  const creatingPersonalTwin = agentForm.sourceMode === "personal";
   const [modelConfigs, setModelConfigs] = useState<ModelConfigRead[]>([]);
   const [modelConfigsLoaded, setModelConfigsLoaded] = useState(false);
   const isMobile = useIsMobile();
@@ -416,16 +422,18 @@ function Shell({
       ...EMPTY_AGENT_FORM,
       copyFromAgentId: (isTeamScope(selectedAgentId) ? "" : selectedAgentId) || sourceAgents[0]?.id || "",
     });
+    setPersonalTwinDraft({ name: "", instructions: "" });
     setAgentCreateOpen(true);
   }
 
-  async function saveAgentCreateModal() {
-    const name = agentForm.name.trim();
+  async function saveAgentCreateModal(addPersonalTwinMaterials = false) {
+    if (savingAgent) return;
+    const isPersonalTwin = agentForm.sourceMode === "personal";
+    const name = (isPersonalTwin ? personalTwinDraft.name : agentForm.name).trim();
     if (!name) {
-      notify.error("请填写数字员工姓名");
+      notify.error(t(isPersonalTwin ? "请填写分身名称" : "请填写数字员工姓名"));
       return;
     }
-    const isPersonalTwin = agentForm.sourceMode === "personal";
     const isBlankOnboarding = agentForm.sourceMode !== "copy";
     let sourceAgent = agentForm.copyFromAgentId
       ? sourceAgents.find((item) => item.id === agentForm.copyFromAgentId)
@@ -444,12 +452,13 @@ function Shell({
       sourceAgent && !sourceAgent.is_overall
         ? employeeProfile(sourceAgent).roleName
         : "";
-    const roleName =
+    const roleName = isPersonalTwin ? "个人分身" : (
       agentForm.roleName.trim() ||
       (!isBlankOnboarding ? sourceRoleName : "") ||
-      (isPersonalTwin ? "个人分身" : "待补充职位");
+      "待补充职位"
+    );
     const description =
-      agentForm.description.trim() ||
+      (isPersonalTwin ? personalTwinDraft.instructions : agentForm.description).trim() ||
       (!isBlankOnboarding
         ? sourceAgent?.description ||
           String(sourceMetadata.system_prompt_summary || "")
@@ -471,6 +480,7 @@ function Shell({
       onboarded_at: new Date().toISOString().slice(0, 10),
       blank_onboarding: isBlankOnboarding,
     };
+    setSavingAgent(true);
     try {
       const created = await api.post<AgentProfileRead>(
         "/api/enterprise/agents",
@@ -491,12 +501,16 @@ function Shell({
       );
       await loadAgents();
       changeAgentScope(created.id);
-      if (isPersonalTwin) navigate(EnterpriseRoute.Dashboard);
+      if (isPersonalTwin) {
+        navigate(addPersonalTwinMaterials ? `${EnterpriseRoute.Knowledge}/new` : EnterpriseRoute.Dashboard);
+      }
       setAgentCreateOpen(false);
       window.dispatchEvent(new Event("ultrarag-enterprise-agent-scope-refresh"));
-      notify.success("数字员工创建成功");
+      notify.success(t(isPersonalTwin ? "个人分身已创建" : "数字员工创建成功"));
     } catch (error) {
-      notify.error(error instanceof Error ? error.message : "创建数字员工失败");
+      notify.error(error instanceof Error ? error.message : t(isPersonalTwin ? "创建个人分身失败" : "创建数字员工失败"));
+    } finally {
+      setSavingAgent(false);
     }
   }
 
@@ -604,6 +618,10 @@ function Shell({
                     onLogout={onLogout}
                   />
                 }
+              />
+              <Route
+                path={COMPUTER_USE_TOOL_ROUTE}
+                element={<ComputerUsePage currentUser={auth.user} onLogout={onLogout} />}
               />
               <Route
                 path="/enterprise/dashboard"
@@ -842,10 +860,13 @@ function Shell({
           )}
         </div>
       </div>
-      <Dialog open={agentCreateOpen} onOpenChange={setAgentCreateOpen}>
-        <DialogContent className="flex max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] flex-col gap-0 overflow-hidden rounded-[16px] p-0 sm:max-w-[520px]">
+      <Dialog open={agentCreateOpen} onOpenChange={(open) => { if (!savingAgent) setAgentCreateOpen(open); }}>
+        <DialogContent className={cn(
+          "flex max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] flex-col gap-0 overflow-hidden rounded-[16px] p-0",
+          creatingPersonalTwin ? "sm:max-w-[584px]" : "sm:max-w-[520px]",
+        )}>
           <DialogTitle className="shrink-0 px-[24px] py-[16px] text-[16px] font-semibold text-foreground">
-            新建数字员工
+            {t(creatingPersonalTwin ? "创建个人分身" : "新建数字员工")}
           </DialogTitle>
           <div className="agent-editor-form min-h-0 flex-1 overflow-y-auto px-[24px] pb-[16px]">
             <label>
@@ -859,18 +880,18 @@ function Shell({
                   <button
                     key={option.value}
                     type="button"
+                    aria-pressed={agentForm.sourceMode === option.value}
+                    disabled={savingAgent}
                     className={cn(
                       "rounded-[8px] px-[14px] py-[5px] text-[13px] font-medium transition-colors",
                       agentForm.sourceMode === option.value
-                        ? "bg-[#18181a] text-white"
+                        ? (option.value === "personal" ? "bg-[#164a43] text-white" : "bg-[#18181a] text-white")
                         : "text-[#5b6273] hover:text-foreground",
                     )}
                     onClick={() =>
                       setAgentForm((prev) => ({
                         ...prev,
                         sourceMode: option.value,
-                        copyFromAgentId:
-                          option.value === "copy" ? prev.copyFromAgentId : "",
                       }))
                     }
                   >
@@ -879,111 +900,131 @@ function Shell({
                 ))}
               </div>
             </label>
-            <label>
-              职位
-              <Input
-                value={agentForm.roleName}
-                onChange={(event) =>
-                  setAgentForm((prev) => ({
-                    ...prev,
-                    roleName: event.target.value,
-                  }))
-                }
-                placeholder="例如 研发工程师、财务助理"
-              />
-            </label>
-            <div className="grid content-start gap-[6px]">
-            {agentForm.sourceMode === "copy" && (
-              <label>
-                复制来源
-                <UISelect
-                  value={agentForm.copyFromAgentId || undefined}
-                  onValueChange={(value) =>
-                    setAgentForm((prev) => {
-                      const nextSource = sourceAgents.find(
-                        (item) => item.id === value,
-                      );
-                      return {
+            {creatingPersonalTwin ? (
+              <PersonalTwinCreateFields draft={personalTwinDraft} onChange={setPersonalTwinDraft} />
+            ) : (
+              <>
+                <label>
+                  职位
+                  <Input
+                    value={agentForm.roleName}
+                    onChange={(event) =>
+                      setAgentForm((prev) => ({
                         ...prev,
-                        copyFromAgentId: value,
-                        roleName:
-                          prev.roleName ||
-                          (nextSource && !nextSource.is_overall
-                            ? employeeProfile(nextSource).roleName
-                            : ""),
-                      };
-                    })
-                  }
-                >
-                  <SelectTrigger className={cn(SELECT_TRIGGER_CLASS, "w-full")}>
-                    <SelectValue placeholder="选择复制来源" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sourceAgents.map((agent) => (
-                      <SelectItem key={agent.id} value={agent.id}>
-                        {agent.is_overall
-                          ? "开放广场"
-                          : `${employeeDisplayNameWithCreator(agent)} · ${employeeProfile(agent).roleName}${isGalleryEmployee(agent) ? " · 广场" : ""}`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </UISelect>
-              </label>
+                        roleName: event.target.value,
+                      }))
+                    }
+                    placeholder="例如 研发工程师、财务助理"
+                  />
+                </label>
+                <div className="grid content-start gap-[6px]">
+                {agentForm.sourceMode === "copy" && (
+                  <label>
+                    复制来源
+                    <UISelect
+                      value={agentForm.copyFromAgentId || undefined}
+                      onValueChange={(value) =>
+                        setAgentForm((prev) => {
+                          const nextSource = sourceAgents.find(
+                            (item) => item.id === value,
+                          );
+                          return {
+                            ...prev,
+                            copyFromAgentId: value,
+                            roleName:
+                              prev.roleName ||
+                              (nextSource && !nextSource.is_overall
+                                ? employeeProfile(nextSource).roleName
+                                : ""),
+                          };
+                        })
+                      }
+                    >
+                      <SelectTrigger className={cn(SELECT_TRIGGER_CLASS, "w-full")}>
+                        <SelectValue placeholder="选择复制来源" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sourceAgents.map((agent) => (
+                          <SelectItem key={agent.id} value={agent.id}>
+                            {agent.is_overall
+                              ? "开放广场"
+                              : `${employeeDisplayNameWithCreator(agent)} · ${employeeProfile(agent).roleName}${isGalleryEmployee(agent) ? " · 广场" : ""}`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </UISelect>
+                  </label>
+                )}
+                {agentForm.sourceMode === "blank" && (
+                  <div className="agent-definition-note">
+                    从空白开始创建，不继承任何已有配置。
+                  </div>
+                )}
+                </div>
+                <label>
+                  数字员工姓名
+                  <Input
+                    value={agentForm.name}
+                    onChange={(event) =>
+                      setAgentForm((prev) => ({
+                        ...prev,
+                        name: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label>
+                  岗位描述
+                  <Textarea
+                    rows={3}
+                    value={agentForm.description}
+                    onChange={(event) =>
+                      setAgentForm((prev) => ({
+                        ...prev,
+                        description: event.target.value,
+                      }))
+                    }
+                    placeholder="概括这个数字员工的岗位边界、服务风格和执行重点"
+                  />
+                </label>
+              </>
             )}
-            {agentForm.sourceMode === "blank" && (
-              <div className="agent-definition-note">
-                从空白开始创建，不继承任何已有配置。
-              </div>
-            )}
-            {agentForm.sourceMode === "personal" && (
-              <div className="agent-definition-note">
-                用自己的规则交办工作。创建后可以添加资料、接入消息渠道和设定定时任务。
-              </div>
-            )}
-            </div>
-            <label>
-              数字员工姓名
-              <Input
-                value={agentForm.name}
-                onChange={(event) =>
-                  setAgentForm((prev) => ({
-                    ...prev,
-                    name: event.target.value,
-                  }))
-                }
-              />
-            </label>
-            <label>
-              {agentForm.sourceMode === "personal" ? "做事要求" : "岗位描述"}
-              <Textarea
-                rows={3}
-                value={agentForm.description}
-                onChange={(event) =>
-                  setAgentForm((prev) => ({
-                    ...prev,
-                    description: event.target.value,
-                  }))
-                }
-                placeholder={agentForm.sourceMode === "personal"
-                  ? "例如整理周报时，先列完成的工作，再写下周计划"
-                  : "概括这个数字员工的岗位边界、服务风格和执行重点"}
-              />
-            </label>
           </div>
-          <div className={cn(DIALOG_FOOTER_CLASS, "shrink-0 border-t border-border")}>
+          <div className={cn(DIALOG_FOOTER_CLASS, "shrink-0 flex-wrap border-t border-border")}>
             <UIButton
               variant="outline"
               className={DIALOG_CANCEL_BUTTON_CLASS}
+              disabled={savingAgent}
               onClick={() => setAgentCreateOpen(false)}
             >
               取消
             </UIButton>
-            <UIButton
-              className={DIALOG_PRIMARY_BUTTON_CLASS}
-              onClick={() => void saveAgentCreateModal()}
-            >
-              创建
-            </UIButton>
+            {creatingPersonalTwin ? (
+              <>
+                <UIButton
+                  variant="outline"
+                  disabled={savingAgent || !personalTwinDraft.name.trim()}
+                  onClick={() => void saveAgentCreateModal()}
+                >
+                  {t("先创建分身")}
+                </UIButton>
+                <UIButton
+                  className="bg-[#164a43] text-white hover:bg-[#236258]"
+                  disabled={savingAgent || !personalTwinDraft.name.trim()}
+                  onClick={() => void saveAgentCreateModal(true)}
+                >
+                  {t(savingAgent ? "正在创建分身" : "创建并添加资料")}
+                </UIButton>
+              </>
+            ) : (
+              <UIButton
+                className={DIALOG_PRIMARY_BUTTON_CLASS}
+                disabled={savingAgent}
+                onClick={() => void saveAgentCreateModal()}
+              >
+                创建
+              </UIButton>
+            )}
           </div>
         </DialogContent>
       </Dialog>

@@ -34,7 +34,7 @@ from typing import BinaryIO
 from app import paths
 from app.config import get_settings
 
-PINNED_VERSION = "1.0.89"
+PINNED_VERSION = "1.0.100"
 _INSTALL_TIMEOUT_SECONDS = 600.0
 _PREPARE_LOCK = threading.RLock()
 

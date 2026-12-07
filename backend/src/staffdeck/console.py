@@ -58,11 +58,14 @@ def _parser():
     parser = Parser(prog='staffdeck', description='StaffDeck 开源版命令行',
                     formatter_class=argparse.RawDescriptionHelpFormatter,
                     epilog='快速开始：\n  staffdeck login                 登录（默认 admin / admin）\n'
-                           '  staffdeck agent list            查看员工\n'
+                           '  staffdeck agent list            查看员工和个人分身\n'
+                           '  staffdeck agent create --help   创建员工或仅本人可用的个人分身\n'
                            '  staffdeck chat                  选择员工并持续对话\n'
                            '  staffdeck chat --agent 财务      直接与财务助手对话\n'
                            '  staffdeck chat --agent IT "你好" 只问一句\n'
-                           '  staffdeck --output json ...      使用原有 JSON 接口命令')
+                           '  staffdeck setup --help          查看本机、局域网或公网设置\n'
+                           '  staffdeck guide                 查看资源与执行记录的命令指南\n'
+                           '  staffdeck --output json ...     使用脚本友好的 JSON 输出')
     _options(parser, root=True)
     root = Path(os.environ.get('STAFFDECK_INSTALL_ROOT') or
                 (sys._MEIPASS if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[3]))

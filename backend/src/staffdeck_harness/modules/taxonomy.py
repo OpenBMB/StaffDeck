@@ -107,7 +107,7 @@ TAXONOMY: tuple[BigModule, ...] = (
             SubModule("runtime.coordinator", "对话调度", "管理会话与每轮对话，协调流程推进与回复生成。", "K", slots=(SlotName.RUNTIME_KERNEL,), module_ids=("runtime.coordinator",), legacy=("app.core.agent_loop", "app.core.harness_v2_engine")),
             SubModule("runtime.bridge", "执行引擎", "统一 AgentLoop 执行接口，同一时间只启用一个实现。", "T", slots=(SlotName.RUNTIME_ENGINE,), legacy=("staffdeck_harness.bridge",)),
             SubModule("runtime.services", "运行数据与服务接线", "为运行线程提供事务、租户上下文和数据映射。", "T", slots=(SlotName.RUNTIME_SERVICES, SlotName.RUNTIME_TRANSPORT, SlotName.RUNTIME_WORKSPACE, SlotName.RUNTIME_EXECUTION)),
-            SubModule("runtime.agentloop", "引擎核心", "Harness v3 引擎本体，以独立进程运行。", "K", module_ids=("harness_v3.core",)),
+            SubModule("runtime.agentloop", "执行核心", "StaffDeck 执行服务以独立进程运行。", "K", module_ids=("harness_v3.core",)),
         ),
         edges=(("capability", "调用能力"), ("interaction", "通知、转发或等待回复"), ("channel", "输出消息"), ("governance", "投影运行事件")),
     ),

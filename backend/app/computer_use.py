@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import errno
 import hashlib
 import json
 import logging
 import os
 import platform
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +27,7 @@ from app.core.cancellation import is_chat_turn_cancelled
 _PROFILE = "cua-mcp"
 _PROFILE_PATCH = "staffdeck-cua.patch.yml"
 _WINDOWS_PATCH = "staffdeck-cua-windows.patch.yml"
+_MAC_HELPER_PATH = Path("StaffDeck Computer Use.app/Contents/MacOS/dsh-cua-native")
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 _APPROVAL_TIMEOUT_SECONDS = 120
 _TOOLS = [
@@ -58,13 +63,11 @@ def computer_use_tool_schemas() -> list[dict]:
     return LINUX_TOOLS if sys.platform == "linux" else _TOOLS
 
 
-def computer_use_bundle() -> Path | None:
+def _desktop_installation() -> tuple[Path | None, str | None]:
     if sys.platform not in {"darwin", "win32", "linux"}:
-        return None
+        return None, "unsupported_platform"
     if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 14:
-        return None
-    if sys.platform == "linux" and not local_x11_display():
-        return None
+        return None, "macos_version"
     override = os.environ.get("STAFFDECK_COMPUTER_USE_ROOT")
     if override:
         root = Path(override).resolve()
@@ -73,20 +76,45 @@ def computer_use_bundle() -> Path | None:
         resources = executable_dir.parent / "Resources" if sys.platform == "darwin" else executable_dir
         root = resources / "computer-use"
     else:
-        return None
+        return None, "not_installed"
+    if not root.is_dir():
+        return None, "not_installed"
     required = [_helper_executable(root)]
     if sys.platform != "linux":
         required.extend((_node_executable(root), _entrypoint(root), _profile_patch(root)))
     if not all(path.is_file() for path in required):
-        return None
+        return None, "installation_incomplete"
+    if sys.platform == "linux" and not local_x11_display():
+        return None, "x11_required"
+    return root, None
+
+
+def computer_use_bundle() -> Path | None:
+    root, _ = _desktop_installation()
     return root
 
 
-def is_local_request(request) -> bool:
+def _is_loopback_request(request) -> bool:
     return bool(
         request and request.client and request.client.host in _LOOPBACK
-        and request.url.hostname in _LOOPBACK and computer_use_bundle()
+        and request.url.hostname in _LOOPBACK
     )
+
+
+def is_local_request(request) -> bool:
+    return _is_loopback_request(request) and bool(computer_use_bundle())
+
+
+def computer_use_setup(request, *, include_helper_directory: bool = False) -> dict:
+    if not _is_loopback_request(request):
+        return {"available": False, "reason": "local_only"}
+    root, reason = _desktop_installation()
+    setup = {"available": root is not None, "reason": reason, "platform": sys.platform}
+    if include_helper_directory and sys.platform == "darwin" and root is not None:
+        directory = _mac_runtime_helper_directory(root)
+        if directory is not None:
+            setup["helper_directory"] = str(directory)
+    return setup
 
 
 def _entrypoint(root: Path) -> Path:
@@ -98,7 +126,69 @@ def _helper_executable(root: Path) -> Path:
         return root / "windows" / "StaffDeck Computer Use.exe"
     if sys.platform == "linux":
         return root / "staffdeck-computer-use"
-    return root / "StaffDeck Computer Use.app" / "Contents" / "MacOS" / "dsh-cua-native"
+    return root / _MAC_HELPER_PATH
+
+
+def _mac_helper_generation(root: Path) -> tuple[Path, Path]:
+    executable = (root / _MAC_HELPER_PATH).resolve(strict=True)
+    bundle = executable.parents[2]
+    if executable != bundle.parent / _MAC_HELPER_PATH or not executable.is_file():
+        raise ValueError("StaffDeck Computer Use application is invalid")
+    with executable.open("rb") as source:
+        runtime_key = hashlib.file_digest(source, "sha256").hexdigest()
+    cache = paths.user_data_dir().resolve() / "computer-use" / "helpers"
+    if any(parent.suffix.lower() == ".app" for parent in cache.parents):
+        raise ValueError("StaffDeck Computer Use needs a separate application directory")
+    return bundle, cache / runtime_key
+
+
+def _mac_runtime_helper_directory(root: Path) -> Path | None:
+    """Find this installation's verified standalone permission target."""
+    try:
+        bundle, directory = _mac_helper_generation(root)
+        runtime_executable = directory / _MAC_HELPER_PATH
+        if (
+            runtime_executable.resolve(strict=True) != runtime_executable
+            or not runtime_executable.is_file()
+        ):
+            return None
+        with runtime_executable.open("rb") as runtime:
+            if hashlib.file_digest(runtime, "sha256").hexdigest() != directory.name:
+                return None
+        info = Path("Contents/Info.plist")
+        runtime_info = runtime_executable.parents[2] / info
+        source_info = bundle / info
+        if not runtime_info.is_file() or not source_info.is_file():
+            return None
+        if runtime_info.read_bytes() != source_info.read_bytes():
+            return None
+        return directory
+    except (IndexError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _prepare_mac_helper(root: Path) -> Path:
+    """Start the signed helper independently of its enclosing desktop app."""
+    bundle, directory = _mac_helper_generation(root)
+    cache = directory.parent
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not directory.exists():
+        with tempfile.TemporaryDirectory(prefix=".stage-", dir=cache) as temporary:
+            staged = Path(temporary) / "generation"
+            staged_app = staged / bundle.name
+            shutil.copytree(bundle, staged_app, symlinks=True)
+            subprocess.run(
+                ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged_app)],
+                check=True, capture_output=True, timeout=10,
+            )
+            try:
+                staged.rename(directory)
+            except OSError as exc:
+                if exc.errno not in {errno.EEXIST, errno.ENOTEMPTY}:
+                    raise
+    if _mac_runtime_helper_directory(root) is None:
+        raise ValueError("StaffDeck Computer Use application failed verification")
+    return directory / _MAC_HELPER_PATH
 
 
 def _node_executable(root: Path) -> Path:
@@ -186,7 +276,7 @@ def _resolve_approval(approval: _Approval, allow: bool) -> None:
 
 @dataclass
 class _Call:
-    turn: ComputerUseTurn
+    turn: ComputerUseTurn | None
     name: str
     arguments: dict
     result: asyncio.Future
@@ -221,6 +311,10 @@ class _DesktopConnection:
             "dependencies": {},
             "dsh": {"profile": {"bundles": ["@deepseek-ai/dsh-cua-mcp"]}},
         }), encoding="utf-8")
+        helper = (
+            await asyncio.to_thread(_prepare_mac_helper, root)
+            if sys.platform == "darwin" else _helper_executable(root).resolve()
+        )
         params = StdioServerParameters(
             command=str(_node_executable(root)),
             args=[
@@ -230,7 +324,7 @@ class _DesktopConnection:
                 "DSH_HOME": str(home),
                 "DSH_CUA_CONSENT": "elicit",
                 "DSH_TELEMETRY_DISABLED": "1",
-                "STAFFDECK_COMPUTER_USE_HELPER": str(_helper_executable(root).resolve()),
+                "STAFFDECK_COMPUTER_USE_HELPER": str(helper),
             },
         )
         # Upstream runtime logs may contain application names. Keep them out of
@@ -266,7 +360,7 @@ class _DesktopConnection:
 
     async def _ask(self, message: str) -> bool:
         call = self.call
-        if call is None:
+        if call is None or call.turn is None:
             return False
         turn = call.turn
         approval = _Approval(
@@ -290,6 +384,50 @@ class _DesktopConnection:
     async def close(self) -> None:
         self.worker.cancel()
         await asyncio.gather(self.worker, return_exceptions=True)
+
+
+async def check_mac_computer_use(tenant_id: str, user_id: str) -> dict:
+    """Read the helper's permission preflight without selecting an application."""
+    root = computer_use_bundle()
+    if not root:
+        return {"state": "helper_unavailable"}
+    connection = _DesktopConnection(root, tenant_id, user_id, "setup-check", 0)
+    future = asyncio.get_running_loop().create_future()
+    connection.queue.put_nowait(_Call(None, "cua_run_code", {
+        "code": "inspect(JSON.stringify(await cua.getCapabilities()))",
+        "description": "Check the desktop helper's permission status",
+        "timeoutMs": 20_000,
+    }, future))
+    try:
+        done, _ = await asyncio.wait(
+            (future, connection.worker), timeout=25, return_when=asyncio.FIRST_COMPLETED,
+        )
+        if not done:
+            return {"state": "helper_timeout"}
+        if future not in done:
+            return {"state": "helper_unavailable"}
+        result = future.result()
+        if getattr(result, "is_error", getattr(result, "isError", False)):
+            return {"state": "helper_unavailable"}
+        status = json.loads(result.content[0].text)
+        if status["sessionLocked"] is not False:
+            return {"state": "desktop_unavailable"}
+        permissions = {
+            "accessibility": status["permissions"]["accessibility"] is True,
+            "screen_recording": status["permissions"]["screenRecording"] is True,
+        }
+        report = {
+            "state": "ready" if all(permissions.values()) else "permissions_required",
+            "permissions": permissions,
+        }
+        directory = _mac_runtime_helper_directory(root)
+        if directory is not None:
+            report["helper_directory"] = str(directory)
+        return report
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return {"state": "helper_unavailable"}
+    finally:
+        await connection.close()
 
 
 class DesktopComputerUse:

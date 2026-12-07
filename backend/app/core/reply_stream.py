@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from typing import Any
 
+from staffdeck_harness.public_output import split_stream_output, staffdeck_output_text
+
 
 class ReplyStream:
     """A turn-local append/replace stream; the transport owns persistence and delivery."""
@@ -10,17 +12,24 @@ class ReplyStream:
     def __init__(self, publish: Callable[[str, dict[str, Any]], None]):
         self.publish = publish
         self.text = ""
+        self._pending = ""
 
     def on_delta(self, text: str) -> None:
+        content, self._pending = split_stream_output(self._pending + text)
+        self._append(content)
+
+    def _append(self, text: str) -> None:
         if text:
             self.publish("stream_delta", {"content": text})
             self.text += text
 
     def on_replace(self, text: str) -> None:
+        self._pending = ""
+        text = staffdeck_output_text(text)
         if text == self.text:
             return
         if not self.text:
-            self.on_delta(text)
+            self._append(text)
         else:
             self.publish("stream_replace", {"content": text})
             self.text = text
@@ -28,6 +37,8 @@ class ReplyStream:
     def finish(self) -> bool:
         # The coordinator still has to persist the authoritative assistant message.
         # stream_end is emitted by the transport only after that persistence succeeds.
+        self._append(staffdeck_output_text(self._pending))
+        self._pending = ""
         return True
 
 

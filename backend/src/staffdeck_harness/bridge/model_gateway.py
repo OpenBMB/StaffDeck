@@ -140,7 +140,7 @@ class ModelGateway:
         try:
             adapter = adapter_for(client)
         except Exception as exc:  # noqa: BLE001 — unknown protocol / client missing its SDK handle
-            return _error(400, "UNSUPPORTED_PROTOCOL", f"Harness v3 无法使用该模型协议：{exc}")
+            return _error(400, "UNSUPPORTED_PROTOCOL", f"StaffDeck 执行服务无法使用该模型协议：{exc}")
 
         wire = self._wire_request(client, model_config, body)
         wire["messages"] = _vision_messages(wire["messages"], (

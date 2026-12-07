@@ -51,11 +51,18 @@ from staffdeck_harness.bridge.capability_mcp import ActivationRegistry, Capabili
 from staffdeck_harness.bridge.worker import HarnessV3Process, HarnessV3WorkerConfig
 from staffdeck_harness.capabilities.host import ActivationSlot, CapabilityHost, LifecycleFence
 from staffdeck_harness.composition.compiler import CompositionSnapshot
+from staffdeck_harness.contracts.errors import EngineUnavailable
 from staffdeck_harness.contracts.hooks import HookContext, HookDecision
 from staffdeck_harness.contracts.invocation import InvocationContext, ModuleInvocation, ModuleResult
 from staffdeck_harness.contracts.json_values import json_safe
 from staffdeck_harness.contracts.security import SecurityContext
 from staffdeck_harness.interactions.pipeline_host import InteractionPipelineHost, PipelineState
+from staffdeck_harness.public_output import (
+    EXECUTION_FAILED,
+    EXECUTION_FAILURE,
+    EXECUTION_START_FAILED,
+    START_FAILURE,
+)
 from staffdeck_harness.security.profile import Guard
 
 logger = logging.getLogger(__name__)
@@ -786,10 +793,13 @@ class HarnessV3TaskAgent:
             raise
         except Exception as exc:
             if cancelled():
-                raise HarnessExecutionCancelled("Harness v3 turn cancelled") from exc
-            logger.exception("Harness v3 task agent failed")
-            trace("harness_v3_turn_failed", {"error": str(exc)})
-            return finish(self._failed(requirement, "HARNESS_V3_ENGINE_ERROR", str(exc), actions=actions))
+                raise HarnessExecutionCancelled("StaffDeck 执行已取消") from None
+            startup = isinstance(exc, EngineUnavailable)
+            code = EXECUTION_START_FAILED if startup else EXECUTION_FAILED
+            message = START_FAILURE if startup else EXECUTION_FAILURE
+            logger.error("StaffDeck 任务执行失败 (%s)", type(exc).__name__)
+            trace("harness_v3_turn_failed", {"code": code, "error": message})
+            return finish(self._failed(requirement, code, message, actions=actions))
         finally:
             slot.closed = True
             if pooled is not None:
@@ -874,7 +884,7 @@ class HarnessV3TaskAgent:
             merged = {**requirement.known_slots}
             missing = [f for f in requirement.required_slots if merged.get(f) in (None, "", [], {})]
             status = "awaiting_user" if missing else (requirement.default_result_status if finish_reason in (None, "completed", "end_turn", "stop") else "failed")
-            fin = {"status": status, "reply_fragment": final_text.strip(), "slot_updates": {}, "next_step_id": None, "task_summary": "Harness v3 turn ended without finish_task", "structured_result": None}
+            fin = {"status": status, "reply_fragment": final_text.strip(), "slot_updates": {}, "next_step_id": None, "task_summary": "执行已结束，未确认任务完成", "structured_result": None}
         reply = str(fin.get("reply_fragment") or "").strip() or final_text.strip()
         host = self._host
         results = list(host.results) if host is not None else []
@@ -989,4 +999,11 @@ class HarnessV3TaskAgent:
 
     @staticmethod
     def _failed(requirement: TaskRequirement, code: str, message: str, *, actions: int) -> TaskExecutionResult:
-        return TaskExecutionResult(task_frame_id=requirement.task_frame_id, status="failed", reply_fragment=message, task_summary=f"Harness v3: {code}", action_count=max(1, actions), error={"code": code, "message": message})
+        return TaskExecutionResult(
+            task_frame_id=requirement.task_frame_id,
+            status="failed",
+            reply_fragment=message,
+            task_summary=message,
+            action_count=max(1, actions),
+            error={"code": code, "message": message},
+        )

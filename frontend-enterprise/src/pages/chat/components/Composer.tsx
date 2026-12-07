@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import EmployeeAvatar from '@/components/EmployeeAvatar';
 import StaffdeckIcon from '@/components/StaffdeckIcon';
-import { Monitor } from 'lucide-react';
+import { Monitor, X } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,6 +41,7 @@ import {
   CHAT_COMPOSER_STOP_BTN_CLASS,
   CHAT_COMPOSER_TEXTAREA_CLASS,
   CHAT_COMPOSER_TEXTAREA_WITH_COMMAND_CLASS,
+  CHAT_COMPOSER_TOOLBAR_CLASS,
   CHAT_INPUT_SHELL_CLASS,
   CHAT_MENU_CONTENT_CLASS,
   CHAT_MENU_ITEM_CLASS,
@@ -60,6 +61,7 @@ import {
   slashMenuScrollTop,
 } from '../slashCommands';
 import type { UseChatSession } from '../useChatSession';
+import ComputerUseApprovalCard from './ComputerUseApprovalCard';
 import SlashCommandChip from './SlashCommandChip';
 
 export default function Composer({ chat }: { chat: UseChatSession }) {
@@ -74,13 +76,12 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
     setComposerPlusOpen,
     composerIntent,
     setComposerIntent,
-    computerUseAvailable,
+    showComputerUseEntry,
     computerUse,
     setComputerUse,
     computerApproval,
     answerComputerApproval,
-    revokeComputerAccess,
-    currentSession,
+    selectComputerUse,
     readyComposerAttachments,
     uploadingComposerAttachment,
     currentSessionRunning,
@@ -295,30 +296,11 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
           </HoverCard>
         )}
         {computerApproval && (
-          <div
-            role="alertdialog"
-            aria-labelledby="computer-use-approval"
-            className="mb-3 rounded-xl border border-border bg-background p-4 text-sm"
-          >
-            <div id="computer-use-approval" className="font-semibold">允许操作电脑？</div>
-            <p className="my-2 whitespace-pre-wrap text-muted-foreground">{computerApproval.message}</p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-border px-3 py-1.5"
-                onClick={() => void answerComputerApproval(false)}
-              >
-                拒绝
-              </button>
-              <button
-                type="button"
-                className="rounded-md bg-foreground px-3 py-1.5 text-background"
-                onClick={() => void answerComputerApproval(true)}
-              >
-                允许本次会话
-              </button>
-            </div>
-          </div>
+          <ComputerUseApprovalCard
+            key={computerApproval.id}
+            message={computerApproval.message}
+            onAnswer={answerComputerApproval}
+          />
         )}
         <form
           className={cn(CHAT_COMPOSER_FORM_CLASS, composerDragActive && CHAT_COMPOSER_FORM_DRAG_CLASS)}
@@ -491,7 +473,7 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
             />
           </div>
 
-          <div className={cn('flex items-center justify-between gap-[10px]', !composerActive && 'opacity-95')}>
+          <div className={cn(CHAT_COMPOSER_TOOLBAR_CLASS, !composerActive && 'opacity-95')}>
             <div className={CHAT_COMPOSER_CONTEXT_ROW_CLASS}>
               <DropdownMenu open={composerPlusOpen} onOpenChange={setComposerPlusOpen}>
                 <DropdownMenuTrigger asChild>
@@ -513,21 +495,10 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
                     <StaffdeckIcon name="clock" size={16} />
                     <span>定时任务</span>
                   </DropdownMenuItem>
-                  {computerUseAvailable && !currentSession?.team_id && (
-                    <DropdownMenuItem className={CHAT_MENU_ITEM_CLASS} onSelect={() => {
-                      setComposerIntent(null);
-                      setComputerUse(true);
-                    }}>
-                      <Monitor size={16} />
-                      <span>操作电脑</span>
-                    </DropdownMenuItem>
-                  )}
-                  {computerUseAvailable && (
-                    <DropdownMenuItem
-                      className={CHAT_MENU_ITEM_CLASS}
-                      onSelect={() => void revokeComputerAccess()}
-                    >
-                      <span>撤销电脑操作授权</span>
+                  {showComputerUseEntry && (
+                    <DropdownMenuItem className={CHAT_MENU_ITEM_CLASS} onSelect={selectComputerUse}>
+                      <Monitor size={16} className="text-[#385d88]" aria-hidden="true" />
+                      <span>{t('操作电脑')}</span>
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
@@ -535,12 +506,14 @@ export default function Composer({ chat }: { chat: UseChatSession }) {
               {computerUse && !composerIntent && (
                 <button
                   type="button"
-                  className={CHAT_COMPOSER_INTENT_CHIP_CLASS}
+                  className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-[#ead2af] bg-[#fff3e1] px-2.5 text-xs font-medium text-[#64421f] transition-colors hover:bg-[#f9e7cc] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#80532d]"
                   onClick={() => setComputerUse(false)}
-                  aria-label="取消操作电脑"
+                  aria-label={t('取消操作电脑')}
+                  title={t('取消操作电脑')}
                 >
-                  <Monitor size={14} />
-                  操作电脑
+                  <Monitor size={14} aria-hidden="true" />
+                  {t('操作电脑')}
+                  <X size={12} className="ml-0.5 opacity-70" aria-hidden="true" />
                 </button>
               )}
               {composerIntent === 'scheduled_task' && (

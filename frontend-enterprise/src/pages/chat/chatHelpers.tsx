@@ -1614,7 +1614,7 @@ export function harnessEventTraceLine(
       id: `composition_snapshot_${frameId}`,
       kind: 'decision',
       text: '已加载员工配置',
-      detail: grants === undefined ? 'Harness v3' : `Harness v3 · ${grants} 项能力 · ${(typeof data.sops === 'object' && Array.isArray(data.sops) ? data.sops.length : '')} 个流程`,
+      detail: grants === undefined ? undefined : `${grants} 项能力 · ${Array.isArray(data.sops) ? data.sops.length : 0} 个流程`,
       state: 'completed',
       icon: 'advance',
     };
@@ -1626,7 +1626,7 @@ export function harnessEventTraceLine(
     return {
       id: `harness_v3_process_${frameId}`,
       kind: 'decision',
-      text: 'Harness v3 引擎已就绪',
+      text: '执行服务已就绪',
       detail: [model, thinking, bootMs ? `启动 ${bootMs}` : ''].filter(Boolean).join(' · '),
       state: 'completed',
       icon: 'execute',

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import json
 import sys
 from types import SimpleNamespace
 
 import pytest
-from mcp.types import CallToolResult, ImageContent
+from mcp.types import CallToolResult, ImageContent, TextContent
 
 from app import computer_use
 
@@ -22,6 +24,128 @@ def test_computer_use_accepts_only_local_requests(monkeypatch):
     request.url.hostname = "localhost"
     request.client.host = "192.0.2.8"
     assert not computer_use.is_local_request(request)
+
+
+def test_setup_distinguishes_remote_missing_and_incomplete_installations(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use.sys, "platform", "darwin")
+    monkeypatch.setattr(computer_use.platform, "mac_ver", lambda: ("15.5", (), "arm64"))
+    install_path = tmp_path / "computer-use"
+    monkeypatch.setenv("STAFFDECK_COMPUTER_USE_ROOT", str(install_path))
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"), url=SimpleNamespace(hostname="example.com"),
+    )
+    assert computer_use.computer_use_setup(request) == {"available": False, "reason": "local_only"}
+    request.url.hostname = "localhost"
+    assert computer_use.computer_use_setup(request)["reason"] == "not_installed"
+    install_path.mkdir()
+    assert computer_use.computer_use_setup(request)["reason"] == "installation_incomplete"
+
+
+def test_mac_setup_checks_both_permissions_without_an_app_approval(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use, "computer_use_bundle", lambda: tmp_path)
+    runtime_directory = tmp_path / "runtime" / "current"
+    monkeypatch.setattr(computer_use, "_mac_runtime_helper_directory", lambda _: runtime_directory)
+
+    class Connection:
+        def __init__(self, *_args):
+            self.queue = SimpleNamespace(put_nowait=self.reply)
+            self.worker = asyncio.create_task(asyncio.sleep(60))
+
+        def reply(self, call):
+            assert call.turn is None
+            assert call.name == "cua_run_code"
+            assert call.arguments["code"] == "inspect(JSON.stringify(await cua.getCapabilities()))"
+            call.result.set_result(CallToolResult(content=[TextContent(
+                type="text",
+                text=json.dumps({
+                    "sessionLocked": False,
+                    "permissions": {"accessibility": False, "screenRecording": True},
+                }),
+            )]))
+
+        async def close(self):
+            self.worker.cancel()
+            await asyncio.gather(self.worker, return_exceptions=True)
+
+    monkeypatch.setattr(computer_use, "_DesktopConnection", Connection)
+    result = asyncio.run(computer_use.check_mac_computer_use("tenant", "user"))
+    assert result == {
+        "state": "permissions_required",
+        "permissions": {"accessibility": False, "screen_recording": True},
+        "helper_directory": str(runtime_directory),
+    }
+
+
+def test_mac_setup_reports_timeout(monkeypatch, tmp_path):
+    monkeypatch.setattr(computer_use, "computer_use_bundle", lambda: tmp_path)
+    closed = False
+
+    async def close():
+        nonlocal closed
+        closed = True
+
+    async def wait_until_timeout(*_args, **_kwargs):
+        return set(), set()
+
+    connection = SimpleNamespace(
+        worker=object(),
+        queue=SimpleNamespace(put_nowait=lambda _: None),
+        close=close,
+    )
+    monkeypatch.setattr(computer_use, "_DesktopConnection", lambda *_: connection)
+    monkeypatch.setattr(computer_use.asyncio, "wait", wait_until_timeout)
+
+    assert asyncio.run(computer_use.check_mac_computer_use("tenant", "user")) == {
+        "state": "helper_timeout",
+    }
+    assert closed
+
+
+def test_tutorial_reports_the_current_helper_directory_only_when_requested_locally(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(computer_use.sys, "platform", "darwin")
+    data_dir = tmp_path / "staffdeck-data"
+    root = tmp_path / "StaffDeck.app/Contents/Resources/computer-use"
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(computer_use, "_desktop_installation", lambda: (root, None))
+    executable = computer_use._helper_executable(root)
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"current signed helper")
+    (executable.parents[1] / "Info.plist").write_bytes(b"current helper info")
+    runtime_key = hashlib.sha256(executable.read_bytes()).hexdigest()
+    runtime_root = data_dir / "computer-use/helpers"
+    runtime = runtime_root / runtime_key
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"), url=SimpleNamespace(hostname="localhost"),
+    )
+    status = computer_use.computer_use_setup(request)
+    assert status["available"] is True
+    assert "helper_directory" not in status
+    assert "helper_directory" not in computer_use.computer_use_setup(
+        request, include_helper_directory=True,
+    )
+    monkeypatch.setattr(computer_use.subprocess, "run", lambda *args, **kwargs: None)
+    prepared = computer_use._prepare_mac_helper(root)
+    assert prepared == computer_use._helper_executable(runtime)
+    assert prepared.read_bytes() == executable.read_bytes()
+    tutorial = computer_use.computer_use_setup(request, include_helper_directory=True)
+    assert tutorial["helper_directory"] == str(runtime.resolve())
+    runtime_executable = computer_use._helper_executable(runtime)
+    runtime_executable.write_bytes(b"older signed helper")
+    assert "helper_directory" not in computer_use.computer_use_setup(
+        request, include_helper_directory=True,
+    )
+    runtime_executable.write_bytes(executable.read_bytes())
+    request.url.hostname = "example.com"
+    assert "helper_directory" not in computer_use.computer_use_setup(
+        request, include_helper_directory=True,
+    )
+    request.url.hostname = "localhost"
+    request.client.host = "192.0.2.8"
+    assert "helper_directory" not in computer_use.computer_use_setup(
+        request, include_helper_directory=True,
+    )
 
 
 def test_desktop_bundle_requires_its_helper_and_profile_patch(monkeypatch, tmp_path):
@@ -164,6 +288,9 @@ for line in sys.stdin:
         encoding="utf-8",
     )
     monkeypatch.setattr(computer_use, "computer_use_bundle", lambda: root)
+    monkeypatch.setattr(
+        computer_use, "_prepare_mac_helper", lambda path: computer_use._helper_executable(path).resolve(),
+    )
     monkeypatch.setattr(computer_use.paths, "user_data_dir", lambda: tmp_path)
     monkeypatch.setattr(computer_use, "is_chat_turn_cancelled", lambda *args: False)
 

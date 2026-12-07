@@ -29,6 +29,7 @@ from app.security.auth import get_current_user
 from app.security.permissions import is_admin_user
 from app.security.tenant import ensure_tenant
 from app.session.message_visibility import visible_message_content, visible_message_rows
+from staffdeck_harness.public_output import event_output, public_runtime_output
 
 router = APIRouter(prefix="/api/enterprise/sessions", tags=["enterprise:sessions"])
 
@@ -224,7 +225,7 @@ def _build_session_detail_payload(
             {
                 "id": event.id,
                 "event_type": event.event_type,
-                "payload": event.payload_json,
+                "payload": event_output(event.event_type, event.payload_json or {}),
                 "created_at": event.created_at.isoformat(),
             }
             for event in events
@@ -238,7 +239,7 @@ def _build_session_detail_payload(
                 "tool_name": item.tool_name,
                 "status": item.status,
                 "arguments": item.arguments_json,
-                "result": item.result_json,
+                "result": public_runtime_output(item.result_json),
                 "replayed_from_invocation_id": item.replayed_from_invocation_id,
                 "started_at": item.started_at.isoformat(),
                 "finished_at": item.finished_at.isoformat() if item.finished_at else None,
