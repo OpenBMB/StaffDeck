@@ -74,7 +74,14 @@ def test_compact_knowledge_citation_labels_removes_footer_without_sources() -> N
     assert citations == []
 
 
-def test_compact_knowledge_citation_labels_keeps_sources_without_adding_a_footer() -> None:
+def test_compact_knowledge_citation_labels_drops_sources_when_nothing_is_cited() -> None:
+    """没有 [n] 就不挂来源卡（2026-12-07 改口径）。
+
+    旧口径是「模型没写编号也把本轮检索到的来源全挂上」，线上表现为答对问题、
+    下面却挂着别的文档（问键盘失灵，参考来源里出现「电脑端设置outlook」）。
+    检索到的候选不等于答案的依据：没有引用就没有对应关系，宁可不出卡片。
+    """
+
     content, citations = compact_knowledge_citation_labels(
         "制度规定七天内可以申请退款。",
         [
@@ -84,10 +91,7 @@ def test_compact_knowledge_citation_labels_keeps_sources_without_adding_a_footer
     )
 
     assert content == "制度规定七天内可以申请退款。"
-    assert [(item["label"], item["title"]) for item in citations] == [
-        ("[1]", "退款政策"),
-        ("[2]", "退款流程"),
-    ]
+    assert citations == []
 
 
 def test_restore_truncated_email_from_unique_cited_evidence() -> None:

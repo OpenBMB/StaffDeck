@@ -146,7 +146,13 @@ def compact_knowledge_citation_labels(
     content: str,
     citations: object,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Keep cited sources and renumber them by first appearance in the reply."""
+    """Keep cited sources and renumber them by first appearance in the reply.
+
+    正文里一条引用都没有时**不挂来源卡**：旧实现对这种情况会把本轮检索到的
+    全部来源原样挂上去，于是「答得对、但下面挂着别的文档」——用户看到的是
+    「参考来源：电脑端设置outlook」。检索到的候选不等于答案的依据，没有 [n]
+    就没有证据说明这些来源参与了作答（2026-12-07 与配图修复同一口径）。
+    """
     content = SOURCE_FOOTER_PATTERN.sub("", content.rstrip()).rstrip()
     if not isinstance(citations, list) or not citations:
         # A model may emit a reference footer even when retrieval produced no
@@ -171,9 +177,8 @@ def compact_knowledge_citation_labels(
                 ordered_labels.append(label)
 
     if not ordered_labels:
-        ordered_labels = list(citations_by_label)
-        if not ordered_labels:
-            return content, []
+        # 没有 [n]：检索来源与答案没有可展示的对应关系，不给来源卡。
+        return content, []
 
     label_mapping = {old_label: index for index, old_label in enumerate(ordered_labels, start=1)}
 

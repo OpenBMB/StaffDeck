@@ -1376,6 +1376,24 @@ class KnowledgeService:
             ranked_hits = _select_diverse_chunk_hits(
                 ranked_candidates, selected_buckets, request.max_chunks
             )
+            # 证据级语义过滤（2026-12-07）：小候选短路会把全部文档/桶放进候选，
+            # 词法分分不清「电脑键盘」和「电脑端 Outlook」，无关 chunk 会以
+            # direct hit 身份绕过下限进证据包。这里用 Laya 对已选出的候选逐条判
+            # 「是否与问题相关」，只让高置信相关的进证据；默认影子模式（只算
+            # 不采纳），失败/超时/低置信一律保持原行为。
+            from app.config import get_settings
+
+            _settings = get_settings()
+            if _settings.knowledge_laya_chunk_filter_enabled:
+                ranked_hits = _filter_chunks_via_laya(
+                    self._laya_router,
+                    query,
+                    ranked_hits,
+                    route_trace,
+                    max_chunks=request.max_chunks,
+                    shadow=_settings.knowledge_laya_chunk_filter_shadow,
+                    keep_one_peak=_settings.knowledge_laya_chunk_filter_keep_one_peak,
+                )
             ranked_chunks = _expand_related_chunks(
                 ranked_hits,
                 chunks,
@@ -3179,6 +3197,165 @@ def _select_diverse_chunk_hits(
             break
         selected_ids.add(chunk.id)
     return [chunk for chunk in ranked_chunks if chunk.id in selected_ids]
+
+
+#: 证据级语义过滤时喂给 Laya 的候选标签长度。上游单题 label 上限 400
+#: （见 knowledge_flow.routing._RELEVANCE_LABEL_MAX_CHARS），这里留同等口径。
+LAYA_CHUNK_FILTER_LABEL_CHARS = 400
+
+
+def _laya_chunk_label(chunk: KnowledgeChunk) -> str:
+    """候选 chunk 的「相关判定」标签：章节 + 摘要 + 正文开头。
+
+    Laya 只判「这段候选是否与问题相关、需要被读取用于作答」，不要求全文；
+    400 字足够覆盖章节小标题 + FAQ 首段 + 操作步骤开头，也避免把一个 chunk
+    的整段正文塞进一次 noul。
+    """
+
+    metadata = chunk.metadata_json or {}
+    parts = [
+        str(metadata.get("section_title") or metadata.get("section_path") or "").strip(),
+        str(chunk.summary or "").strip(),
+        str(chunk.content or "").strip(),
+    ]
+    text = " ｜ ".join(part for part in parts if part)
+    return text[:LAYA_CHUNK_FILTER_LABEL_CHARS]
+
+
+def _filter_chunks_via_laya(
+    router: Any,
+    query: str,
+    chunks: list[KnowledgeChunk],
+    trace: list[dict[str, Any]],
+    *,
+    max_chunks: int,
+    shadow: bool,
+    keep_one_peak: float,
+) -> list[KnowledgeChunk]:
+    """用 Laya 逐候选判相关，只让高置信相关的 chunk 进证据包。
+
+    为什么需要这一跳：``SMALL_CANDIDATE_CHUNK_LIMIT`` 短路之后，候选文档/桶
+    全部进入读取，词法分是唯一的相关性闸门；而词法是**词面重合**——「电脑键盘」
+    和「电脑端 Outlook」都命中「电脑」「键盘」，噪声 chunk 拿到 2.4 分就越过了
+    2.0 的下限（榜首 17.58），于是 3 条证据里 2 条来自无关文档。反过来把阈值
+    调高又会误杀真相关的第二主题（实测「键盘没反应怎么报修，年假怎么申请」里
+    年假那条只有 1.38 分，因为「怎么」切断了 n-gram）。所以这里不再调词法阈值，
+    而是在**证据边界**上换一个语义判据，复用已有的 Laya 逐候选 noul 能力。
+
+    返回：
+    - ``chunks`` 原样返回：未启用 / 候选不足 / Laya 不可用 / 影子模式 / 低置信兜底；
+    - 子集：采纳模式下通过的候选（保持原排序）；
+    - ``[]``：采纳模式下「都不相关」——不再回退全选，交给联网/拒答链路。
+
+    Laya 的失败与超时由 ``LayaRouter`` 自己熔断，这里只兜「没有分数」。
+    """
+
+    if router is None or not getattr(router, "enabled", False):
+        return chunks
+    if len(chunks) <= 1:
+        return chunks
+
+    try:
+        outcome = router.score_candidates(
+            query=query,
+            candidates=[(chunk.id, _laya_chunk_label(chunk)) for chunk in chunks],
+            operation="laya.chunk_filter",
+        )
+    except Exception:  # noqa: BLE001 - 旁路绝不阻断主链路
+        logger.warning("证据语义过滤调用失败，保持原有证据", exc_info=True)
+        return chunks
+    if not outcome.scores:
+        trace.append(
+            {
+                "phase": "laya_chunk_filter_skipped",
+                "message": "Laya 未返回证据相关判定，保持原有证据",
+                "reason": outcome.fallback_reason or "no_scores",
+                "error_kind": outcome.error_kind,
+                "candidate_count": len(chunks),
+            }
+        )
+        return chunks
+
+    threshold = float(getattr(router, "min_confidence", 0.7))
+    ranked = sorted(outcome.scores, key=lambda item: item.probability, reverse=True)
+    confident = [item for item in ranked if item.probability >= threshold]
+    peak = ranked[0].probability if ranked else 0.0
+
+    if shadow:
+        trace.append(
+            {
+                "phase": "laya_chunk_filter_shadow",
+                "message": "影子模式：已算出证据相关性，本轮仍按原证据作答",
+                "candidate_count": len(chunks),
+                "would_keep": len(confident),
+                "peak_probability": round(float(peak), 4),
+                "latency_ms": outcome.latency_ms,
+                "calls": outcome.calls,
+            }
+        )
+        logger.info(
+            "证据语义过滤（影子）：候选=%d 将保留=%d 峰值=%.3f 耗时=%.0fms query=%r",
+            len(chunks),
+            len(confident),
+            peak,
+            outcome.latency_ms,
+            query[:60],
+        )
+        return chunks
+
+    keep_ids = {item.key for item in confident}
+    kept = [chunk for chunk in chunks if chunk.id in keep_ids][: max(1, max_chunks)]
+    if kept:
+        trace.append(
+            {
+                "phase": "laya_chunk_filter",
+                "message": "Laya 证据相关性过滤：只保留高置信相关的候选",
+                "candidate_count": len(chunks),
+                "kept_count": len(kept),
+                "dropped_count": len(chunks) - len(kept),
+                "peak_probability": round(float(peak), 4),
+                "latency_ms": outcome.latency_ms,
+                "calls": outcome.calls,
+            }
+        )
+        logger.info(
+            "证据语义过滤：候选=%d 保留=%d 峰值=%.3f 耗时=%.0fms",
+            len(chunks),
+            len(kept),
+            peak,
+            outcome.latency_ms,
+        )
+        return kept
+
+    # 一条都不过置信线：峰值够高时保底留一条（避免把「稍微相关」直接判死），
+    # 否则判定本轮证据都不相关，返回空证据交给联网 / 拒答兜底。
+    fallback = next((chunk for chunk in chunks if chunk.id == ranked[0].key), None)
+    if fallback is not None and peak >= keep_one_peak:
+        trace.append(
+            {
+                "phase": "laya_chunk_filter_fallback_one",
+                "message": "证据相关性普遍偏低，保底保留概率最高的一条",
+                "candidate_count": len(chunks),
+                "peak_probability": round(float(peak), 4),
+                "latency_ms": outcome.latency_ms,
+            }
+        )
+        logger.info(
+            "证据语义过滤：全部低于置信线，保底保留峰值一条 peak=%.3f", peak
+        )
+        return [fallback]
+
+    trace.append(
+        {
+            "phase": "laya_chunk_filter_empty",
+            "message": "证据相关性都不足，本轮不返回证据",
+            "candidate_count": len(chunks),
+            "peak_probability": round(float(peak), 4),
+            "latency_ms": outcome.latency_ms,
+        }
+    )
+    logger.info("证据语义过滤：判定都不相关，返回空证据 peak=%.3f", peak)
+    return []
 
 
 def _expand_related_chunks(

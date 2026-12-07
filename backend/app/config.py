@@ -46,6 +46,20 @@ class Settings(BaseSettings):
     laya_knowledge_questions_per_call: int = 30
     # 知识路由专用短超时，与 SOP 旁路、页面「决策助手」60s 各自独立。
     laya_knowledge_timeout_seconds: float = 6.0
+    # ---- 证据级语义过滤（2026-12-07，先影子）----
+    # 问题：小候选短路会让「全部文档 / 全部桶」直接进候选，词法分又分不清
+    # 「电脑键盘」和「电脑端 Outlook」——实测问键盘失灵时，Outlook 手册的 chunk
+    # 拿 2.40 分越过 2.0 下限进了证据包（榜首 17.58），3 条证据里 2 条无关。
+    # 做法：对已选出的 ≤max_chunks 条证据候选跑一次 Laya 逐候选 noul
+    # 「是否与问题相关」，只让 P>=laya_min_confidence 的进证据包；Laya 不可用 /
+    # 超时 / 低置信时保持原行为，绝不影响主链路。
+    # 先影子（只算不采纳）：把 would_keep / peak / 耗时写进 route_trace 与日志，
+    # 人工抽检一轮后再把 shadow 关掉真正采纳。
+    knowledge_laya_chunk_filter_enabled: bool = True
+    knowledge_laya_chunk_filter_shadow: bool = True
+    # 全都没过置信线时的保底：峰值 >= 该值就留概率最高的一条，否则判定
+    # 「本轮证据都不相关」并返回空证据（交给现有的联网/拒答链路）。
+    knowledge_laya_chunk_filter_keep_one_peak: float = 0.5
     # 对外可访问的站点基址（`PUBLIC_BASE_URL`），用于生成开放 API 的调用示例。
     # 部署在域名 / 公网 IP 后面时填它，决策助手页面「API 接入」里的示例就会用该地址；
     # 留空则前端回退成浏览器当前 origin（本地开发即 http://127.0.0.1:5173）。
