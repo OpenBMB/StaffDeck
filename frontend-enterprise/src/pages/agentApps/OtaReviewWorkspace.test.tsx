@@ -778,14 +778,14 @@ async function runOneReview() {
 }
 
 describe('OtaReviewWorkspace Excel 导入编排与 HEARTS 同步', () => {
-  it('顶部两个入口 + tab 编排：切到导入任务再回来，v1 左输入/右结果不变', async () => {
+  it('顶部两个入口 + tab 编排：切到任务列表再回来，v1 左输入/右结果不变', async () => {
     await runOneReview();
     const textarea = screen.getByLabelText('粘贴评价内容') as HTMLTextAreaElement;
     expect(textarea.value).toBe('菜品很新鲜');
 
     expect(screen.getByRole('button', { name: '导入 Excel' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
-    expect(await screen.findByText('暂无导入任务')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '任务列表' }));
+    expect(await screen.findByText('暂无任务')).toBeTruthy();
     // 任务 tab 不展示粘贴输入，也不展示原表列
     expect(screen.queryByLabelText('粘贴评价内容')).toBeNull();
 
@@ -852,7 +852,7 @@ describe('OtaReviewWorkspace Excel 导入编排与 HEARTS 同步', () => {
       },
     });
     renderWorkspace();
-    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
+    fireEvent.click(screen.getByRole('button', { name: '任务列表' }));
     expect(await screen.findByText('美团.xlsx')).toBeTruthy();
 
     await userEvent.setup().click(screen.getByRole('button', { name: HEARTS_BUTTON_LABEL }));
@@ -912,7 +912,7 @@ describe('OtaReviewWorkspace Excel 导入编排与 HEARTS 同步', () => {
       },
     });
     renderWorkspace();
-    fireEvent.click(screen.getByRole('button', { name: '导入任务' }));
+    fireEvent.click(screen.getByRole('button', { name: '任务列表' }));
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();

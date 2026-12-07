@@ -407,7 +407,7 @@ export const OTA_JOB_DETAIL_POLL_MS = 2000;
 export const HEARTS_BUTTON_LABEL = '同步至 HEARTS 系统';
 export const HEARTS_SUCCESS_MESSAGE = '已同步至 HEARTS 系统';
 export const HEARTS_NOT_CONFIGURED_MESSAGE = 'HEARTS 系统地址尚未配置，请联系管理员';
-export const IMPORT_CREATED_MESSAGE = '任务已创建，可在「导入任务」查看进度';
+export const IMPORT_CREATED_MESSAGE = '任务已创建，可在「任务列表」查看进度';
 
 /** 失败文案的模板函数：仍然只有一处定义，占位符由调用方给。 */
 export function heartsFailureMessage(reason: string): string {
@@ -480,6 +480,20 @@ export type OtaReviewImportJobView = {
   sync_status?: string;
   error?: string | null;
   metadata_json?: Record<string, unknown>;
+  /** 任务累计 token 用量（重试继续累加，反映真实花费）。 */
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  /** 累计模型分析耗时（毫秒）；0 表示还没有跑完任何批次。 */
+  elapsed_ms?: number;
+};
+
+/** 列表页顶部累计：当前租户**全部**导入任务，与状态筛选无关。 */
+export type OtaReviewTokenTotals = {
+  jobs: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
 };
 
 export type OtaReviewImportRowView = {
@@ -498,6 +512,7 @@ export type OtaReviewImportJobListResponse = {
   total?: number;
   limit?: number;
   offset?: number;
+  totals?: OtaReviewTokenTotals;
 };
 
 export type OtaReviewImportJobDetailResponse = {

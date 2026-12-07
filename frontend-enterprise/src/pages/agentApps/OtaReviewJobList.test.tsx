@@ -19,9 +19,12 @@ const RUNNING = {
       total_rows: 164,
       succeeded_rows: 132,
       failed_rows: 0,
+      elapsed_ms: 12400,
+      total_tokens: 1234,
     },
   ],
   total: 1,
+  totals: { jobs: 1, prompt_tokens: 1000, completion_tokens: 234, total_tokens: 1234 },
 };
 
 const DONE = {
@@ -36,9 +39,12 @@ const DONE = {
       succeeded_rows: 164,
       failed_rows: 0,
       sync_status: 'none',
+      elapsed_ms: 12500,
+      total_tokens: 1234,
     },
   ],
   total: 1,
+  totals: { jobs: 1, prompt_tokens: 1000, completion_tokens: 234, total_tokens: 1234 },
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -106,6 +112,13 @@ describe('OtaReviewJobList', () => {
     expect(screen.getByText('抖音点评导出.xlsx')).toBeTruthy();
     expect(screen.getByText('164/164 行')).toBeTruthy();
     expect(document.body.textContent).toContain('100%');
+    // 顶部累计：1,234 token -> 1.23K；输入/输出分开显示
+    expect(screen.getByTestId('ota-job-token-totals').textContent).toContain('1.23K');
+    expect(screen.getByTestId('ota-job-token-totals').textContent).toContain('全部任务 1 个');
+    expect(screen.getByTestId('ota-job-token-totals').textContent).toContain('输入 1.00K · 输出 234');
+    // 每条任务展示耗时与 token
+    expect(screen.getByText(/耗时：12\.5s/)).toBeTruthy();
+    expect(screen.getByText(/Token：1\.23K/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
     expect(onOpenJob).toHaveBeenCalledWith('job-run');
@@ -213,5 +226,67 @@ describe('OtaReviewJobList', () => {
     unmount();
     await advance(15000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe('OtaReviewJobList 分页', () => {
+  function job(index: number) {
+    return {
+      id: `job-${index}`,
+      filename: `第${index}个任务.xlsx`,
+      status: 'succeeded',
+      stage: 'done',
+      progress: 1,
+      total_rows: 10,
+      succeeded_rows: 10,
+      failed_rows: 0,
+      elapsed_ms: 2200,
+      total_tokens: 2000,
+    };
+  }
+
+  it('每页 10 条；翻页请求 offset，页码与边界按钮正确，切筛选回第 1 页', async () => {
+    const page1 = {
+      items: Array.from({ length: 10 }, (_unused, index) => job(index)),
+      total: 12,
+      totals: { jobs: 12, prompt_tokens: 20000, completion_tokens: 4000, total_tokens: 24000 },
+    };
+    const page2 = {
+      items: [job(10), job(11)],
+      total: 12,
+      totals: page1.totals,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('status=failed')) return jsonResponse({ items: [], total: 0, totals: page1.totals });
+      return jsonResponse(url.includes('offset=10') ? page2 : page1);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderList();
+    await flush();
+
+    expect(screen.getAllByTestId('ota-import-job-row')).toHaveLength(10);
+    expect(screen.getByText('第 1 / 2 页 · 共 12 个任务')).toBeTruthy();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('limit=10');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('offset=0');
+    expect((screen.getByRole('button', { name: '上一页' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await flush();
+
+    expect(screen.getAllByTestId('ota-import-job-row')).toHaveLength(2);
+    expect(screen.getByText('第 2 / 2 页 · 共 12 个任务')).toBeTruthy();
+    const lastUrl = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1]?.[0]);
+    expect(lastUrl).toContain('offset=10');
+    expect((screen.getByRole('button', { name: '下一页' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 切状态筛选必须回到第 1 页重新拉，否则会停在 offset=10 看到空列表
+    fireEvent.click(screen.getByRole('button', { name: 'failed' }));
+    await flush();
+    const filteredUrl = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1]?.[0]);
+    expect(filteredUrl).toContain('status=failed');
+    expect(filteredUrl).toContain('offset=0');
+    expect(screen.getByText('第 1 / 1 页 · 共 0 个任务')).toBeTruthy();
   });
 });

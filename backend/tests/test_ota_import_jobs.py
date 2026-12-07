@@ -41,6 +41,7 @@ from app.ota_review.schemas import (
     OtaReviewBatchRequest,
     OtaReviewBatchResponse,
     OtaReviewModelInfo,
+    OtaReviewUsageSummary,
     ReviewResult,
 )
 from app.ota_review.service import reset_shared_cache
@@ -624,6 +625,13 @@ def test_usage_is_recorded_per_batch_via_existing_path(harness: Harness) -> None
     assert row["prompt_tokens"] == 300
     assert row["completion_tokens"] == 60
 
+    # 任务级用量同步累加到 job.metadata_json（列表页的「耗时 / token」来源）
+    job = _read_job(harness.engine, job_id)
+    assert job.metadata_json["prompt_tokens"] == 300
+    assert job.metadata_json["completion_tokens"] == 60
+    assert job.metadata_json["total_tokens"] == 360
+    assert job.metadata_json["elapsed_ms"] >= 0
+
     # 生产基线行一个字都没被测试改动（我们只写注入的内存 engine）
     baseline_after = read_feature_usage(
         tenant_id="prod_baseline",
@@ -658,3 +666,53 @@ def test_usage_session_factory_is_callable_once_per_batch(harness: Harness) -> N
     finally:
         import_jobs._usage_session_factory = original  # type: ignore[assignment]
     assert len(calls) == 1
+
+
+def test_job_usage_accumulates_across_batches(harness: Harness) -> None:
+    """`apply_batch_results` 按批累加 token / 耗时（重试也继续累加，反映真实花费）。"""
+
+    job_id = _seed_job(harness.engine, rows=_make_rows(2))
+
+    with Session(harness.engine) as db:
+        job = db.get(OtaReviewImportJob, job_id)
+        assert job is not None
+        rows = list(
+            db.exec(
+                select(OtaReviewImportRow)
+                .where(OtaReviewImportRow.job_id == job_id)
+                .order_by(OtaReviewImportRow.row_index)
+            ).all()
+        )
+
+        def response(prompt: int, completion: int, elapsed: float) -> OtaReviewBatchResponse:
+            return OtaReviewBatchResponse(
+                ok=True,
+                catalog_version="1203",
+                model=OtaReviewModelInfo(
+                    feature_key=FEATURE_KEY, model_id="deepseek", model="stub-model"
+                ),
+                results=[
+                    ReviewResult(
+                        id=f"{job_id}:{row.row_index}",
+                        text=row.content,
+                        polarity=POLARITY_POSITIVE,
+                        reason="ok",
+                    )
+                    for row in rows
+                ],
+                usage=OtaReviewUsageSummary(
+                    prompt_tokens=prompt,
+                    completion_tokens=completion,
+                    elapsed_ms=elapsed,
+                ),
+            )
+
+        import_jobs.apply_batch_results(db, job, rows, response(10, 4, 12.5))
+        import_jobs.apply_batch_results(db, job, rows, response(7, 3, 7.5))
+        db.commit()
+        db.refresh(job)
+
+        assert job.metadata_json["prompt_tokens"] == 17
+        assert job.metadata_json["completion_tokens"] == 7
+        assert job.metadata_json["total_tokens"] == 24
+        assert job.metadata_json["elapsed_ms"] == 20.0

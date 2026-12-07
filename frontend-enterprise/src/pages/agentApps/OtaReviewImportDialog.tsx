@@ -301,7 +301,7 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
       <DialogContent className="max-w-[640px]">
         <DialogHeader>
           <DialogTitle>导入 Excel</DialogTitle>
-          <DialogDescription>按表头识别格式；确认导入后才创建任务，可在「导入任务」查看进度。</DialogDescription>
+          <DialogDescription>按表头识别格式；确认导入后才创建任务，可在「任务列表」查看进度。</DialogDescription>
         </DialogHeader>
 
         <div

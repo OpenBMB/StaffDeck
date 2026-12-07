@@ -315,18 +315,80 @@ def _mark_batch_failed(
         db.add(row)
 
 
+def _metadata_counter(metadata: dict[str, Any], key: str) -> int:
+    """metadata 计数容错读取（历史数据/手写 JSON 可能是字符串或空值）。"""
+
+    try:
+        return max(0, int(metadata.get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _usage_delta(response: Any) -> tuple[int, int, float]:
+    """取一批调用的 usage 增量：`(prompt_tokens, completion_tokens, elapsed_ms)`。
+
+    假执行器（测试里的 RecordingExecutor 等）可能不填 usage，按 0 处理。
+    """
+
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0, 0, 0.0
+
+    def _as_int(value: Any) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _as_float(value: Any) -> float:
+        try:
+            return max(0.0, float(value or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    return (
+        _as_int(getattr(usage, "prompt_tokens", 0)),
+        _as_int(getattr(usage, "completion_tokens", 0)),
+        _as_float(getattr(usage, "elapsed_ms", 0.0)),
+    )
+
+
 def apply_batch_results(
     db: Session,
     job: OtaReviewImportJob,
     rows: list[OtaReviewImportRow],
     response: Any,
 ) -> None:
-    """按 id 回填单行完整结果 + 溯源；批次级字段不塞进行级 JSON。"""
+    """按 id 回填单行完整结果 + 溯源；批次级字段不塞进行级 JSON。
+
+    token 与模型耗时按批累加进 `job.metadata_json`（不给存量表加列），重试会继续
+    累加——这反映真实花费，而不是「最后一次运行」的花费。
+    """
 
     metadata = dict(job.metadata_json or {})
+    metadata_changed = False
     catalog_version = str(response.catalog_version or "")
     if catalog_version and metadata.get("catalog_version") != catalog_version:
         metadata["catalog_version"] = catalog_version
+        metadata_changed = True
+
+    prompt_tokens, completion_tokens, elapsed_ms = _usage_delta(response)
+    if prompt_tokens or completion_tokens or elapsed_ms:
+        metadata["prompt_tokens"] = _metadata_counter(metadata, "prompt_tokens") + prompt_tokens
+        metadata["completion_tokens"] = (
+            _metadata_counter(metadata, "completion_tokens") + completion_tokens
+        )
+        metadata["total_tokens"] = (
+            _metadata_counter(metadata, "total_tokens") + prompt_tokens + completion_tokens
+        )
+        try:
+            previous_elapsed = float(metadata.get("elapsed_ms") or 0.0)
+        except (TypeError, ValueError):
+            previous_elapsed = 0.0
+        metadata["elapsed_ms"] = round(previous_elapsed + elapsed_ms, 1)
+        metadata_changed = True
+
+    if metadata_changed:
         job.metadata_json = metadata
         db.add(job)
 

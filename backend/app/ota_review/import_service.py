@@ -29,7 +29,7 @@ from typing import Any
 from sqlmodel import Session, func, select
 
 from app.config import get_settings
-from app.db.models import OtaReviewImportJob, OtaReviewImportRow
+from app.db.models import OtaReviewImportJob, OtaReviewImportRow, utc_now
 from app.ota_review.excel_reader import ParsedWorkbook, build_preview, read_workbook
 from app.ota_review.import_profiles import NORMALIZATION_ID, get_registry
 from app.ota_review.import_schemas import (
@@ -48,6 +48,7 @@ from app.ota_review.import_schemas import (
     OtaReviewImportPreviewResponse,
     OtaReviewImportProfilesResponse,
     OtaReviewImportRowView,
+    OtaReviewImportTokenTotals,
     OtaReviewProfileView,
 )
 from app.ota_review.model_profile import OtaReviewError
@@ -84,9 +85,47 @@ def schedule_import_job(
     return _schedule(job_id, tenant_id=tenant_id, filename=filename)
 
 
+def _metadata_int(metadata: dict[str, Any], key: str) -> int:
+    """metadata 里的计数容错读取：历史数据/手写配置可能是字符串或空值。"""
+
+    try:
+        return max(0, int(metadata.get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _metadata_float(metadata: dict[str, Any], key: str) -> float:
+    try:
+        return max(0.0, float(metadata.get(key) or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fallback_elapsed_ms(job: OtaReviewImportJob) -> float:
+    """旧任务没有累计 `elapsed_ms` 时按时间戳兜底（running 任务取到当前时刻）。"""
+
+    started = job.started_at
+    if started is None:
+        return 0.0
+    finished = job.finished_at
+    if finished is None:
+        if job.status != "running":
+            return 0.0
+        finished = utc_now()
+    try:
+        return max(0.0, (finished - started).total_seconds() * 1000.0)
+    except TypeError:  # naive/aware 混用等历史脏数据：不因展示字段炸接口
+        return 0.0
+
+
 def _job_view(job: OtaReviewImportJob) -> OtaReviewImportJobView:
     """ORM → 视图：只带摘要字段，`metadata_json` 已由建单阶段裁剪。"""
 
+    metadata = job.metadata_json or {}
+    prompt_tokens = _metadata_int(metadata, "prompt_tokens")
+    completion_tokens = _metadata_int(metadata, "completion_tokens")
+    total_tokens = _metadata_int(metadata, "total_tokens") or (prompt_tokens + completion_tokens)
+    elapsed_ms = _metadata_float(metadata, "elapsed_ms") or _fallback_elapsed_ms(job)
     return OtaReviewImportJobView(
         id=job.id,
         filename=job.filename,
@@ -99,7 +138,11 @@ def _job_view(job: OtaReviewImportJob) -> OtaReviewImportJobView:
         synced_rows=int(job.synced_rows or 0),
         sync_status=job.sync_status or "none",
         error=job.error,
-        metadata_json=job.metadata_json or {},
+        metadata_json=metadata,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        elapsed_ms=round(elapsed_ms, 1),
     )
 
 
@@ -320,6 +363,39 @@ def list_jobs(
         total=total,
         limit=limit,
         offset=offset,
+        totals=_job_totals(session, tenant_id),
+    )
+
+
+def _job_totals(session: Session, tenant_id: str) -> OtaReviewImportTokenTotals:
+    """列表页顶部累计：当前租户**全部**任务（不受 status 筛选影响）。
+
+    token 计数存在 `metadata_json`（不给存量表加列），用 JSON 取值的 SQL 聚合，
+    避免把每个任务的整份 metadata 拉回 Python。缺 key 的老任务按 0 计。
+    """
+
+    prompt_sum, completion_sum = session.exec(
+        select(
+            func.coalesce(
+                func.sum(OtaReviewImportJob.metadata_json["prompt_tokens"].as_integer()), 0
+            ),
+            func.coalesce(
+                func.sum(OtaReviewImportJob.metadata_json["completion_tokens"].as_integer()), 0
+            ),
+        ).where(OtaReviewImportJob.tenant_id == tenant_id)
+    ).one()
+    jobs_count = session.exec(
+        select(func.count())
+        .select_from(OtaReviewImportJob)
+        .where(OtaReviewImportJob.tenant_id == tenant_id)
+    ).one()
+    prompt_tokens = int(prompt_sum or 0)
+    completion_tokens = int(completion_sum or 0)
+    return OtaReviewImportTokenTotals(
+        jobs=int(jobs_count or 0),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
     )
 
 

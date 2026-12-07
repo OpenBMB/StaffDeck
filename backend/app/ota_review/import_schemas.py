@@ -197,6 +197,22 @@ class OtaReviewImportJobView(BaseModel):
     sync_status: str = "none"
     error: str | None = None
     metadata_json: dict[str, Any] = Field(default_factory=dict)
+    # 任务级用量：worker 每跑完一批就把该批 usage 累加进 metadata_json，
+    # 这里摊平成列表页直接可用的字段（重试会继续累加，反映真实花费）。
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    # 累计模型分析耗时（毫秒）；0 表示还没有跑完任何批次（视图会按时间戳兜底）。
+    elapsed_ms: float = 0.0
+
+
+class OtaReviewImportTokenTotals(BaseModel):
+    """列表页顶部的累计口径：**当前租户全部导入任务**，与状态筛选无关。"""
+
+    jobs: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
 
 
 class OtaReviewImportRowView(BaseModel):
@@ -219,6 +235,7 @@ class OtaReviewImportJobListResponse(BaseModel):
     total: int = 0
     limit: int = 20
     offset: int = 0
+    totals: OtaReviewImportTokenTotals = Field(default_factory=OtaReviewImportTokenTotals)
 
 
 class OtaReviewImportJobDetailResponse(BaseModel):

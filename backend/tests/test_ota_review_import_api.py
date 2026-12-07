@@ -185,11 +185,17 @@ def _seed_job(
     filename: str = "seed.xlsx",
     status: str = "succeeded",
     rows: list[dict[str, Any]] | None = None,
+    metadata_json: dict[str, Any] | None = None,
 ) -> str:
     """直接建 job/rows，绕过调度（T15 才是 worker 的活）。"""
 
     with Session(engine) as db:
-        job = OtaReviewImportJob(tenant_id=tenant_id, filename=filename, status=status)
+        job = OtaReviewImportJob(
+            tenant_id=tenant_id,
+            filename=filename,
+            status=status,
+            metadata_json=metadata_json or {},
+        )
         db.add(job)
         db.flush()
         for row in rows or []:
@@ -836,3 +842,72 @@ def test_inline_and_excel_sync_share_response_shape(
 
     with Session(harness.engine) as db:
         assert int(db.exec(select(func.count()).select_from(FeatureLLMUsage)).one()) == 0
+
+
+# ---------------------------------------------------------------- 列表：耗时 / token / 分页
+
+
+def test_list_pagination_and_token_totals(harness: Harness) -> None:
+    """列表每页 10 条；任务视图带耗时与 token；totals 覆盖**全部**任务（不受筛选影响）。"""
+
+    token = _token("user_a", TENANT_A)
+    usage = {
+        "prompt_tokens": 100,
+        "completion_tokens": 50,
+        "total_tokens": 150,
+        "elapsed_ms": 1234.5,
+    }
+    for index in range(12):
+        _seed_job(
+            harness.engine,
+            tenant_id=TENANT_A,
+            filename=f"job-{index}.xlsx",
+            metadata_json=usage,
+        )
+    # 老任务没有用量字段：计入任务数，token 按 0 计
+    _seed_job(harness.engine, tenant_id=TENANT_A, filename="legacy.xlsx")
+    # 别的租户不能进本租户的 totals
+    _seed_job(
+        harness.engine,
+        tenant_id=TENANT_B,
+        filename="foreign.xlsx",
+        metadata_json=usage,
+    )
+
+    page1 = harness.client.get(
+        JOBS_PATH, headers=_auth(token), params={"limit": 10, "offset": 0}
+    )
+    assert page1.status_code == 200, page1.text
+    payload = page1.json()
+    assert len(payload["items"]) == 10
+    assert payload["total"] == 13
+    assert payload["limit"] == 10 and payload["offset"] == 0
+    assert payload["totals"] == {
+        "jobs": 13,
+        "prompt_tokens": 1200,
+        "completion_tokens": 600,
+        "total_tokens": 1800,
+    }
+    # 最新一条是刚插入的 legacy 任务（无用量），其余任务都带 150 token
+    assert {item["total_tokens"] for item in payload["items"]} == {0, 150}
+    tokened = next(item for item in payload["items"] if item["total_tokens"] == 150)
+    assert (
+        tokened["prompt_tokens"],
+        tokened["completion_tokens"],
+        tokened["total_tokens"],
+    ) == (100, 50, 150)
+    assert tokened["elapsed_ms"] == 1234.5
+
+    page2 = harness.client.get(
+        JOBS_PATH, headers=_auth(token), params={"limit": 10, "offset": 10}
+    )
+    assert page2.status_code == 200, page2.text
+    assert len(page2.json()["items"]) == 3
+
+    # 筛选只影响 items/total，totals 仍是全租户累计
+    filtered = harness.client.get(
+        JOBS_PATH, headers=_auth(token), params={"status": "failed"}
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["items"] == []
+    assert filtered.json()["totals"]["total_tokens"] == 1800

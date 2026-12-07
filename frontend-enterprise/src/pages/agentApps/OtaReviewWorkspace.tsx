@@ -242,7 +242,7 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
    * 任务列表的外部刷新令牌：建单成功时 +1。
    *
    * 不能只靠 `setTab('jobs')`：导入按钮在顶部栏、任何 tab 都点得到，用户本来就在
-   * 「导入任务」tab 时那是一次空操作；而列表的轮询只在「已看到 queued/running 任务」
+   * 「任务列表」tab 时那是一次空操作；而列表的轮询只在「已看到 queued/running 任务」
    * 时才转，刚建出来的任务还不在列表里，于是只能刷新页面才看得到。
    */
   const [jobsRefreshToken, setJobsRefreshToken] = useState(0);
@@ -521,7 +521,7 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
                   : 'border-[0.5px] border-[#e6e4df] text-[#4a4a4c] hover:bg-[#f6f7f9]'
               }`}
             >
-              导入任务
+              任务列表
             </button>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-[12px]">

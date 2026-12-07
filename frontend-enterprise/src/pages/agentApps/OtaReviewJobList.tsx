@@ -9,8 +9,11 @@ import {
   otaReviewErrorMessage,
   retryOtaReviewJob,
   type OtaReviewImportJobView,
+  type OtaReviewTokenTotals,
 } from '@/api/otaReview';
 import { notify } from '@/components/ui';
+
+import { formatElapsedMs, formatTokenAmount } from './otaReviewMetrics';
 
 export type OtaReviewJobListProps = {
   /** 只有 tab 处于激活态才轮询；切走后组件卸载，请求一并停止。 */
@@ -36,6 +39,9 @@ const STATUS_FILTERS = [
   { value: 'succeeded', label: 'succeeded' },
   { value: 'failed', label: 'failed' },
 ] as const;
+
+/** 列表分页：每页 10 个任务（需求口径）。 */
+const PAGE_SIZE = 10;
 
 const SMALL_BUTTON =
   'flex h-[26px] items-center gap-[4px] rounded-[8px] border-[0.5px] border-[#e6e4df] px-[8px] text-[11px] text-[#4a4a4c] transition-colors hover:bg-[#f6f7f9] disabled:cursor-not-allowed disabled:opacity-40';
@@ -141,25 +147,41 @@ export default function OtaReviewJobList({
   onSync,
 }: OtaReviewJobListProps) {
   const [status, setStatus] = useState('');
+  const [page, setPage] = useState(1);
   const [items, setItems] = useState<OtaReviewImportJobView[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totals, setTotals] = useState<OtaReviewTokenTotals | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [retrying, setRetrying] = useState('');
 
   const load = useCallback(async () => {
     try {
-      const payload = await fetchOtaReviewJobs({ status: status || undefined, limit: 20, offset: 0 });
+      const payload = await fetchOtaReviewJobs({
+        status: status || undefined,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      });
       const rows = Array.isArray(payload.items) ? payload.items : [];
+      const nextTotal = Number(payload.total ?? rows.length);
       setItems(rows);
+      setTotal(nextTotal);
+      setTotals(payload.totals ?? null);
       setError('');
       setLoaded(true);
+      // 筛选后总数变少时当前页可能越界：退到最后一页（setPage 会触发下一次 load）。
+      const pageCount = Math.max(1, Math.ceil(nextTotal / PAGE_SIZE));
+      if (page > pageCount) {
+        setPage(pageCount);
+        return false;
+      }
       return rows.some((job) => isOtaJobActive(job.status));
     } catch (caught: unknown) {
       setError(otaReviewErrorMessage(caught, '任务列表加载失败'));
       setLoaded(true);
       return false;
     }
-  }, [status]);
+  }, [status, page]);
 
   const refresh = useOtaJobPolling({
     enabled: active,
@@ -178,6 +200,7 @@ export default function OtaReviewJobList({
   useEffect(() => {
     if (refreshToken === undefined) return;
     setStatus('');
+    setPage(1);
   }, [refreshToken]);
 
   async function retry(job: OtaReviewImportJobView) {
@@ -193,14 +216,34 @@ export default function OtaReviewJobList({
     }
   }
 
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-[10px]">
+      <div
+        data-testid="ota-job-token-totals"
+        className="flex flex-wrap items-end justify-between gap-[10px] rounded-[12px] bg-[#f8f8f6] px-[12px] py-[10px]"
+      >
+        <div>
+          <div className="text-[10px] leading-none text-[#9a9a9f]">累计 Token 消耗（全部任务）</div>
+          <div className="mt-[4px] text-[20px] font-semibold leading-none text-[#18181a]">
+            {formatTokenAmount(totals?.total_tokens)}
+          </div>
+        </div>
+        <div className="text-right text-[11px] leading-[16px] text-[#6d6d72]">
+          <div>全部任务 {totals?.jobs ?? total} 个</div>
+          <div>
+            输入 {formatTokenAmount(totals?.prompt_tokens)} · 输出 {formatTokenAmount(totals?.completion_tokens)}
+          </div>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center gap-[6px] border-b-[0.5px] border-[#eef0f5] pb-[10px]">
         {STATUS_FILTERS.map((filter) => (
           <button
             key={filter.value}
             type="button"
-            onClick={() => setStatus(filter.value)}
+            onClick={() => { setStatus(filter.value); setPage(1); }}
             className={`h-[26px] rounded-[8px] px-[10px] text-[11px] transition-colors ${
               status === filter.value
                 ? 'bg-[#18181a] text-white'
@@ -224,7 +267,7 @@ export default function OtaReviewJobList({
 
       {loaded && items.length === 0 && !error && (
         <div className="grid min-h-[200px] place-items-center rounded-[12px] border-[0.5px] border-dashed border-[#e6e4df] text-[12px] text-[#6d6d72]">
-          暂无导入任务
+          暂无任务
         </div>
       )}
 
@@ -256,6 +299,10 @@ export default function OtaReviewJobList({
               </div>
               <div className="mt-[6px] flex flex-wrap items-center gap-[6px] text-[11px] text-[#6d6d72]">
                 <span>阶段：{job.stage}</span>
+                <span>耗时：{formatElapsedMs(job.elapsed_ms)}</span>
+                <span title={`${job.total_tokens ?? 0} token`}>
+                  Token：{formatTokenAmount(job.total_tokens)}
+                </span>
                 {isOtaJobActive(job.status) && <LoaderCircle className="size-[11px] animate-spin" />}
                 {job.error && <span className="text-[#c0392b]">{job.error}</span>}
                 <span className="ml-auto flex items-center gap-[6px]">
@@ -285,6 +332,33 @@ export default function OtaReviewJobList({
             </section>
           );
         })}
+      </div>
+
+      <div
+        data-testid="ota-job-pagination"
+        className="flex flex-wrap items-center justify-between gap-[8px] border-t-[0.5px] border-[#eef0f5] pt-[10px] text-[11px] text-[#6d6d72]"
+      >
+        <span>
+          第 {page} / {pageCount} 页 · 共 {total} 个任务
+        </span>
+        <span className="flex items-center gap-[6px]">
+          <button
+            type="button"
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            disabled={page <= 1}
+            className={SMALL_BUTTON}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+            disabled={page >= pageCount}
+            className={SMALL_BUTTON}
+          >
+            下一页
+          </button>
+        </span>
       </div>
     </div>
   );
