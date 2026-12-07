@@ -88,7 +88,7 @@
   outline-offset: 4px;
 }
 
-.computer-use-launch .computer-use-guide-trigger {
+.computer-use-launch .computer-use-secondary-action {
   min-height: 42px;
   gap: 8px;
   border-color: #536984;
@@ -97,12 +97,12 @@
   color: #e5edf9;
 }
 
-.computer-use-launch .computer-use-guide-trigger:hover {
+.computer-use-launch .computer-use-secondary-action:hover {
   border-color: #8097b4;
   background: #ffffff1c;
 }
 
-.computer-use-launch .computer-use-guide-trigger:focus-visible {
+.computer-use-launch .computer-use-secondary-action:focus-visible {
   outline: 2px solid var(--cua-peach);
   outline-offset: 3px;
 }
@@ -344,15 +344,13 @@
   gap: 8px;
 }
 
-.computer-use-setup-actions button,
-.computer-use-setup-actions a {
+.computer-use-setup-actions button {
   border-color: #526985;
   background: #ffffff0d;
   color: #e5edf9;
 }
 
-.computer-use-setup-actions button:hover,
-.computer-use-setup-actions a:hover {
+.computer-use-setup-actions button:hover {
   background: #ffffff1c;
   color: #fff;
 }

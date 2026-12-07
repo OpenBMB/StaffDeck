@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Camera, Download, Keyboard, Monitor, MousePointer2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Keyboard, Monitor, MousePointer2, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -18,11 +18,9 @@ import {
 } from '@/lib/computer-use';
 import { cn } from '@/lib/utils';
 
+import ComputerUseDownloadDialog from './ComputerUseDownloadDialog';
 import ComputerUseSetupGuide, { computerUsePermissionLabel } from './ComputerUseSetupGuide';
 import './computer-use.css';
-
-const RELEASES_URL = 'https://github.com/OpenBMB/StaffDeck/releases';
-const MAC_PREVIEW_INSTALLER = import.meta.env.VITE_COMPUTER_USE_MACOS_ARM64_INSTALLER;
 
 const SETUP_ISSUES: Record<ComputerUseSetupIssue, { title: string; detail: string }> = {
   local_only: {
@@ -117,7 +115,7 @@ export default function ComputerUsePage({
   const diagnostic = permissionCheck && !('permissions' in permissionCheck)
     ? t(CHECK_ERRORS[permissionCheck.state])
     : null;
-  const showInstall = issue && INSTALL_ISSUES.has(issue);
+  const needsInstallation = issue !== undefined && INSTALL_ISSUES.has(issue);
 
   const statusLabel = statusFailed
     ? t('无法连接 StaffDeck 服务')
@@ -163,23 +161,13 @@ export default function ComputerUsePage({
                     <RefreshCw size={15} className={checkingPermissions ? 'animate-spin' : undefined} aria-hidden="true" />
                   </Button>
                 )}
-                {showInstall && (
-                  <Button asChild className="computer-use-launch-button">
-                    {MAC_PREVIEW_INSTALLER ? (
-                      <a href={MAC_PREVIEW_INSTALLER} download>
-                        {t('下载 Mac 预览安装包（Apple 芯片）')}<Download size={15} aria-hidden="true" />
-                      </a>
-                    ) : (
-                      <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-                        {t('查看桌面版发布')}<ArrowRight size={16} aria-hidden="true" />
-                      </a>
-                    )}
-                  </Button>
-                )}
-                {(statusFailed || (issue && !showInstall)) && (
+                {(statusFailed || (issue && !needsInstallation)) && (
                   <Button type="button" className="computer-use-launch-button" onClick={refreshStatus}>
                     {t('重新检测')}<RefreshCw size={15} aria-hidden="true" />
                   </Button>
+                )}
+                {!ready && (setup || statusFailed) && (
+                  <ComputerUseDownloadDialog primary={needsInstallation} />
                 )}
                 <ComputerUseSetupGuide
                   setup={setup}
@@ -224,17 +212,9 @@ export default function ComputerUsePage({
               {issue && (
                 <>
                   <p className="max-w-[72ch] leading-relaxed">{t(SETUP_ISSUES[issue].detail)}</p>
-                  {showInstall && MAC_PREVIEW_INSTALLER && (
-                    <p>{t('使用 Mac 预览包时，打开 DMG 并将 StaffDeck 拖入「应用程序」。')}</p>
-                  )}
-                  {showInstall && (
+                  {needsInstallation && (
                     <div className="computer-use-setup-actions">
                       <Button type="button" variant="outline" onClick={refreshStatus}>{t('重新检测')}</Button>
-                      {MAC_PREVIEW_INSTALLER && (
-                        <Button asChild variant="ghost">
-                          <a href={RELEASES_URL} target="_blank" rel="noreferrer">{t('查看桌面版发布')}</a>
-                        </Button>
-                      )}
                     </div>
                   )}
                 </>

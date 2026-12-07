@@ -125,7 +125,7 @@ export default function ComputerUseSetupGuide({
       }}
     >
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" className="computer-use-guide-trigger">
+        <Button type="button" variant="outline" className="computer-use-secondary-action">
           <BookOpen size={16} aria-hidden="true" />
           {t('设置教程')}
         </Button>
