@@ -14,6 +14,7 @@ import {
 import { notify } from '@/components/ui';
 
 import { useOtaJobPolling } from './OtaReviewJobList';
+import { formatTag, tagChipClass } from './otaTagDisplay';
 
 export type OtaReviewJobDetailProps = {
   jobId: string;
@@ -32,6 +33,52 @@ const ROW_LIMIT = 50;
 function analysisValue(row: OtaReviewImportRowView, key: string): string {
   const value = row.analysis_json?.[key];
   return typeof value === 'string' ? value : '';
+}
+
+/**
+ * 行内标签的展示形态。
+ *
+ * 刻意**不用** `ReviewTag` 做返回类型：详情页的标签来自
+ * `analysis_json: Record<string, unknown>`（后端落库的 JSON 列），运行时可能是脏数据，
+ * 而 `ReviewTag` 的三级字段与 `polarity` 都是必填的强类型。用宽类型接住脏值、再让
+ * `tagChipClass` 对未知极性兜底成灰色，比在这里 `as` 硬转安全。
+ */
+type ImportRowTag = {
+  dimension: string;
+  category: string;
+  detail: string;
+  /** 可能是 `'正向' | '负向'`，也可能是脏值；配色由 `tagChipClass` 决定。 */
+  polarity: string;
+};
+
+/** 只接受字符串，其它（number / null / 对象）一律当缺省。 */
+function textField(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * 从 `analysis_json.tags` 里取出可展示的标签；结构不合法一律当空数组，绝不抛错。
+ *
+ * 守卫口径：`tags` 必须是数组、每个元素必须是对象、三级字段里至少要有一个非空字符串
+ * （全空的对象渲染出来是空 chip，等于没显示，不如按「无标签」处理成 `—`）。
+ */
+function analysisTags(row: OtaReviewImportRowView): ImportRowTag[] {
+  const raw = row.analysis_json?.tags;
+  if (!Array.isArray(raw)) return [];
+  const tags: ImportRowTag[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const tag: ImportRowTag = {
+      dimension: textField(record.dimension),
+      category: textField(record.category),
+      detail: textField(record.detail),
+      polarity: textField(record.polarity),
+    };
+    if (!tag.dimension && !tag.category && !tag.detail) continue;
+    tags.push(tag);
+  }
+  return tags;
 }
 
 /**
@@ -58,8 +105,11 @@ function syncMark(status?: string | null) {
 /**
  * 任务详情：摘要 + 行明细（分页 / 只看失败）+ 失败行重试 + 同步入口。
  *
- * 明细只渲染 `content`（点评内容）与结果状态：原表字段留在
+ * 明细渲染 `content`（点评内容）、结果极性、**匹配出的标签**与同步状态：原表字段留在
  * `source_fields_json` 里，不铺到页面上（用户明确要求）。
+ *
+ * 标签列的配色/文案口径来自 `otaTagDisplay`（与工作台结果卡共用同一套色板），
+ * 不要在调用处另写色值。
  */
 export default function OtaReviewJobDetail({
   jobId,
@@ -206,12 +256,15 @@ export default function OtaReviewJobDetail({
               <th className="w-[52px] px-[8px] py-[6px] font-medium">行号</th>
               <th className="px-[8px] py-[6px] font-medium">点评内容</th>
               <th className="w-[80px] px-[8px] py-[6px] font-medium">结果</th>
+              {/* 标签列不设固定宽度：吃掉剩余空间，长标签靠 flex-wrap 换行而不是把表格撑宽 */}
+              <th className="px-[8px] py-[6px] font-medium">标签</th>
               <th className="w-[100px] px-[8px] py-[6px] font-medium">同步状态</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => {
               const rowSyncMark = syncMark(row.sync_status);
+              const rowTags = analysisTags(row);
               return (
                 <tr key={row.row_index} data-testid="ota-import-job-row" className="border-t-[0.5px] border-[#eef0f5]">
                   <td className="px-[8px] py-[6px] align-top text-[#9a9a9f]">{row.row_index}</td>
@@ -222,7 +275,32 @@ export default function OtaReviewJobDetail({
                     )}
                   </td>
                   <td className="px-[8px] py-[6px] align-top text-[#4a4a4c]">
-                    {analysisValue(row, 'polarity') || row.analysis_status}
+                    {/* 极性只有三个字；判定理由挂在 title 上，不新增可见行 */}
+                    <span title={analysisValue(row, 'reason')}>
+                      {analysisValue(row, 'polarity') || row.analysis_status}
+                    </span>
+                  </td>
+                  <td className="px-[8px] py-[6px] align-top text-[#4a4a4c]" data-testid="ota-import-row-tags">
+                    {rowTags.length > 0 ? (
+                      <div className="flex flex-wrap gap-[4px]">
+                        {rowTags.map((tag, index) => {
+                          const text = formatTag(tag);
+                          return (
+                            <span
+                              key={`${text}-${index}`}
+                              data-testid="ota-import-row-tag"
+                              title={`${text}（${tag.polarity || '极性未知'}）`}
+                              className={`rounded-[4px] border-[0.5px] px-[5px] py-[1px] text-[10px] leading-[1.5] ${tagChipClass(tag.polarity)}`}
+                            >
+                              {text}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      // 无标签（中性 / 解析失败 / 未打标）不留白，避免看起来像渲染失败
+                      <span className="text-[#9a9a9f]">—</span>
+                    )}
                   </td>
                   <td className="px-[8px] py-[6px] align-top text-[#6d6d72]">
                     <span data-testid="ota-import-row-sync-mark" className={rowSyncMark.tone} title={rowSyncMark.label}>
