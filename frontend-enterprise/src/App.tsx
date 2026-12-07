@@ -18,7 +18,7 @@ import {
   type EnterpriseAuthUser,
 } from "./auth";
 import AppSidebar from "./components/AppSidebar";
-import PersonalTwinCreateFields, { type PersonalTwinDraft } from "./components/PersonalTwinCreateFields";
+import PersonalTwinLearning, { twinLearningError, type TwinLearningDraft } from "./components/PersonalTwinLearning";
 import OnboardingGuide, { ONBOARDING_SEEN_KEY } from "./components/OnboardingGuide";
 import QuickStartGuide, {
   QUICK_START_COMPLETED_EVENT,
@@ -155,7 +155,6 @@ function Shell({
   const [agentCreateOpen, setAgentCreateOpen] = useState(false);
   const [agentForm, setAgentForm] =
     useState<AgentCreateFormState>(EMPTY_AGENT_FORM);
-  const [personalTwinDraft, setPersonalTwinDraft] = useState<PersonalTwinDraft>({ name: "", instructions: "" });
   const [savingAgent, setSavingAgent] = useState(false);
   const creatingPersonalTwin = agentForm.sourceMode === "personal";
   const [modelConfigs, setModelConfigs] = useState<ModelConfigRead[]>([]);
@@ -422,14 +421,13 @@ function Shell({
       ...EMPTY_AGENT_FORM,
       copyFromAgentId: (isTeamScope(selectedAgentId) ? "" : selectedAgentId) || sourceAgents[0]?.id || "",
     });
-    setPersonalTwinDraft({ name: "", instructions: "" });
     setAgentCreateOpen(true);
   }
 
-  async function saveAgentCreateModal(addPersonalTwinMaterials = false) {
+  async function saveAgentCreateModal(twin?: { name: string; draft: TwinLearningDraft }) {
     if (savingAgent) return;
-    const isPersonalTwin = agentForm.sourceMode === "personal";
-    const name = (isPersonalTwin ? personalTwinDraft.name : agentForm.name).trim();
+    const isPersonalTwin = !!twin;
+    const name = (twin?.name ?? agentForm.name).trim();
     if (!name) {
       notify.error(t(isPersonalTwin ? "请填写分身名称" : "请填写数字员工姓名"));
       return;
@@ -458,7 +456,7 @@ function Shell({
       "待补充职位"
     );
     const description =
-      (isPersonalTwin ? personalTwinDraft.instructions : agentForm.description).trim() ||
+      (twin?.draft.profile.focus ?? agentForm.description).trim() ||
       (!isBlankOnboarding
         ? sourceAgent?.description ||
           String(sourceMetadata.system_prompt_summary || "")
@@ -489,7 +487,7 @@ function Shell({
           name,
           description,
           source_mode: isBlankOnboarding ? "blank" : "copy",
-          ...(isPersonalTwin ? { personal_twin: true, persona_prompt: description } : {}),
+          ...(twin ? { personal_twin: true, personal_twin_learning: twin.draft } : {}),
           copy_from_agent_id:
             agentForm.sourceMode === "copy"
               ? agentForm.copyFromAgentId || undefined
@@ -499,16 +497,18 @@ function Shell({
             : baseMetadata,
         },
       );
-      await loadAgents();
+      await loadAgents(created.id);
       changeAgentScope(created.id);
       if (isPersonalTwin) {
-        navigate(addPersonalTwinMaterials ? `${EnterpriseRoute.Knowledge}/new` : EnterpriseRoute.Dashboard);
+        navigate(EnterpriseRoute.Dashboard);
       }
       setAgentCreateOpen(false);
       window.dispatchEvent(new Event("ultrarag-enterprise-agent-scope-refresh"));
       notify.success(t(isPersonalTwin ? "个人分身已创建" : "数字员工创建成功"));
     } catch (error) {
-      notify.error(error instanceof Error ? error.message : t(isPersonalTwin ? "创建个人分身失败" : "创建数字员工失败"));
+      notify.error(t(isPersonalTwin
+        ? twinLearningError(error, "创建个人分身失败")
+        : error instanceof Error ? error.message : "创建数字员工失败"));
     } finally {
       setSavingAgent(false);
     }
@@ -863,15 +863,15 @@ function Shell({
       <Dialog open={agentCreateOpen} onOpenChange={(open) => { if (!savingAgent) setAgentCreateOpen(open); }}>
         <DialogContent className={cn(
           "flex max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] flex-col gap-0 overflow-hidden rounded-[16px] p-0",
-          creatingPersonalTwin ? "sm:max-w-[584px]" : "sm:max-w-[520px]",
+          creatingPersonalTwin ? "sm:max-w-[640px]" : "sm:max-w-[520px]",
         )}>
           <DialogTitle className="shrink-0 px-[24px] py-[16px] text-[16px] font-semibold text-foreground">
             {t(creatingPersonalTwin ? "创建个人分身" : "新建数字员工")}
           </DialogTitle>
           <div className="agent-editor-form min-h-0 flex-1 overflow-y-auto px-[24px] pb-[16px]">
-            <label>
-              创建方式
-              <div className="inline-flex w-fit gap-[4px] rounded-[10px] border border-border p-[2px]">
+            <div className="grid gap-[6px] text-[13px] font-medium">
+              <span id="employee-create-mode-label">创建方式</span>
+              <div role="group" aria-labelledby="employee-create-mode-label" className="inline-flex w-fit gap-[4px] rounded-[10px] border border-border p-[2px]">
                 {[
                   { label: "从广场复制", value: "copy" as const },
                   { label: "从空白开始", value: "blank" as const },
@@ -899,9 +899,13 @@ function Shell({
                   </button>
                 ))}
               </div>
-            </label>
+            </div>
             {creatingPersonalTwin ? (
-              <PersonalTwinCreateFields draft={personalTwinDraft} onChange={setPersonalTwinDraft} />
+              <PersonalTwinLearning
+                saving={savingAgent}
+                onCancel={() => setAgentCreateOpen(false)}
+                onConfirm={(name, draft) => void saveAgentCreateModal({ name, draft })}
+              />
             ) : (
               <>
                 <label>
@@ -990,33 +994,16 @@ function Shell({
               </>
             )}
           </div>
-          <div className={cn(DIALOG_FOOTER_CLASS, "shrink-0 flex-wrap border-t border-border")}>
-            <UIButton
-              variant="outline"
-              className={DIALOG_CANCEL_BUTTON_CLASS}
-              disabled={savingAgent}
-              onClick={() => setAgentCreateOpen(false)}
-            >
-              取消
-            </UIButton>
-            {creatingPersonalTwin ? (
-              <>
-                <UIButton
-                  variant="outline"
-                  disabled={savingAgent || !personalTwinDraft.name.trim()}
-                  onClick={() => void saveAgentCreateModal()}
-                >
-                  {t("先创建分身")}
-                </UIButton>
-                <UIButton
-                  className="bg-[#164a43] text-white hover:bg-[#236258]"
-                  disabled={savingAgent || !personalTwinDraft.name.trim()}
-                  onClick={() => void saveAgentCreateModal(true)}
-                >
-                  {t(savingAgent ? "正在创建分身" : "创建并添加资料")}
-                </UIButton>
-              </>
-            ) : (
+          {!creatingPersonalTwin && (
+            <div className={cn(DIALOG_FOOTER_CLASS, "shrink-0 flex-wrap border-t border-border")}>
+              <UIButton
+                variant="outline"
+                className={DIALOG_CANCEL_BUTTON_CLASS}
+                disabled={savingAgent}
+                onClick={() => setAgentCreateOpen(false)}
+              >
+                取消
+              </UIButton>
               <UIButton
                 className={DIALOG_PRIMARY_BUTTON_CLASS}
                 disabled={savingAgent}
@@ -1024,8 +1011,8 @@ function Shell({
               >
                 创建
               </UIButton>
-            )}
-          </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </SidebarProvider>

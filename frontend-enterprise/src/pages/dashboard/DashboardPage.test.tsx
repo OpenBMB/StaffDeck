@@ -48,52 +48,59 @@ beforeEach(() => {
   }
 });
 
-it('lets the twin owner review sample-based rules before updating the profile', async () => {
+it('lets the twin owner refresh the saved sources and review the profile before syncing', async () => {
   const owner = { id: 'user-1', tenant_id: 'tenant_demo', username: 'demo', role: 'member' as const };
+  const link = 'https://example.feishu.cn/wiki/Abc12345';
+  const sources = [{ kind: 'feishu', title: '交接手册', url: link }];
   const twin = {
     ...agent,
-    persona_prompt: '先列已完成事项。',
-    metadata: { owner_user_id: owner.id, personal_twin: true },
+    metadata: { owner_user_id: owner.id, personal_twin: true, personal_twin_learning: { sources } },
   };
   window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, twin.id);
   const saves: unknown[] = [];
-  const samples: unknown[] = [];
+  const preparations: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/api/enterprise/agents?')) return jsonResponse([twin]);
-    if (url.endsWith('/personal-twin/rule-draft')) {
-      samples.push(JSON.parse(String(init?.body)));
-      return jsonResponse({ rules: ['交接时写清接手人。'] });
+    if (url.endsWith(`/personal-twin/prepare?agent_id=${twin.id}`)) {
+      preparations.push(JSON.parse(String(init?.body)));
+      return jsonResponse({
+        profile: { focus: '处理上线交接', habits: '先列风险', review_with_owner: '' },
+        workflows: [],
+        skills: [],
+        sources,
+        based_on: twin.updated_at,
+      });
     }
-    if (url.endsWith(`/agents/${twin.id}`) && init?.method === 'PUT') {
+    if (url.endsWith(`/agents/${twin.id}/personal-twin/sync`) && init?.method === 'PUT') {
       const saved = JSON.parse(String(init.body));
       saves.push(saved);
-      return jsonResponse({ ...twin, persona_prompt: saved.persona_prompt });
+      return jsonResponse(twin);
     }
-    if (url.includes(`/agents/${twin.id}?`)) return jsonResponse(twin);
     if (url.includes('/work-record')) return jsonResponse({ events: [] });
     return jsonResponse([]);
   }));
   render(<I18nProvider><TooltipProvider><MemoryRouter>
     <DashboardPage currentUser={owner} />
   </MemoryRouter></TooltipProvider></I18nProvider>);
-  fireEvent.click(await screen.findByRole('button', { name: '从工作样例提炼' }));
-  fireEvent.change(screen.getByLabelText('工作样例'), { target: { value: '交接记录里，我写明了接手人。' } });
-  const generate = screen.getByRole<HTMLButtonElement>('button', { name: '生成规则草稿' });
-  await waitFor(() => expect(generate.disabled).toBe(false));
-  fireEvent.click(generate);
-  const draft = await screen.findByLabelText<HTMLTextAreaElement>('规则草稿');
-  expect(draft.value).toBe('先列已完成事项。\n\n- 交接时写清接手人。');
-  expect(samples).toEqual([{
-    tenant_id: twin.tenant_id, samples: '交接记录里，我写明了接手人。', locale: 'zh-CN',
+  fireEvent.click(await screen.findByRole('button', { name: '同步自己' }));
+  expect(screen.getByLabelText<HTMLTextAreaElement>(/飞书文档链接/).value).toBe(link);
+  fireEvent.click(screen.getByRole('button', { name: '读取工作资料' }));
+  const habits = await screen.findByLabelText<HTMLTextAreaElement>('做事和沟通习惯');
+  expect(habits.value).toBe('先列风险');
+  expect(preparations).toEqual([{
+    tenant_id: twin.tenant_id, files: [], feishu_urls: [link], locale: 'zh-CN',
   }]);
   expect(saves).toEqual([]);
-  fireEvent.change(draft, { target: { value: '先列已完成事项，再写接手人。' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存做事规则' }));
+  fireEvent.change(habits, { target: { value: '先列风险，再写接手人。' } });
+  fireEvent.click(screen.getByRole('button', { name: '确认同步' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(saves).toEqual([{
-    tenant_id: twin.tenant_id, persona_prompt: '先列已完成事项，再写接手人。',
-    expected_persona_prompt: twin.persona_prompt,
+    tenant_id: twin.tenant_id,
+    draft: {
+      profile: { focus: '处理上线交接', habits: '先列风险，再写接手人。', review_with_owner: '' },
+      workflows: [], skills: [], sources, based_on: twin.updated_at,
+    },
   }]);
 });
 
@@ -255,6 +262,7 @@ describe('DashboardPage team scope compatibility', () => {
 
     // 团队作用域视为未选员工：页面回落到可用员工，正常渲染且不报 "Agent not found"。
     expect((await screen.findByText('小艾')).textContent).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '同步自己' })).toBeNull();
     await waitFor(() => expect(fetchedUrls.length).toBeGreaterThan(0));
     fetchedUrls.forEach((url) => {
       expect(url).not.toContain('agent_id=team');

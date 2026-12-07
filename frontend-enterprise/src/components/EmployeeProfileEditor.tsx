@@ -129,7 +129,7 @@ export default function EmployeeProfileEditor({
         tenant_id: TENANT_ID,
         name: form.name.trim(),
         description: form.description.trim(),
-        persona_prompt: form.personaPrompt.trim(),
+        ...(agent.metadata?.personal_twin === true ? {} : { persona_prompt: form.personaPrompt.trim() }),
         status: form.status,
         harness_max_actions: Math.max(1, Math.min(100, form.harnessMaxActions || 32)),
         metadata,
@@ -197,9 +197,11 @@ export default function EmployeeProfileEditor({
               <LabeledField label="看板摘要">
                 <Textarea rows={2} value={form.systemPromptSummary} placeholder="用于数字员工档案页顶部展示的 system prompt 摘要" onChange={(event) => update({ systemPromptSummary: event.target.value })} />
               </LabeledField>
-              <LabeledField label="岗位执行约束">
-                <Textarea rows={4} value={form.personaPrompt} placeholder="员工在对话中的角色、人设、回复风格和执行边界" onChange={(event) => update({ personaPrompt: event.target.value })} />
-              </LabeledField>
+              {agent?.metadata?.personal_twin !== true && (
+                <LabeledField label="岗位执行约束">
+                  <Textarea rows={4} value={form.personaPrompt} placeholder="员工在对话中的角色、人设、回复风格和执行边界" onChange={(event) => update({ personaPrompt: event.target.value })} />
+                </LabeledField>
+              )}
               <LabeledField label="默认模型">
                 <div className="flex min-h-10 items-center rounded-[10px] border border-[#e3e7f1] bg-[#f7f8fa] px-3 text-[13px] text-[#59627a]">
                   统一继承模型配置中的全局默认模型

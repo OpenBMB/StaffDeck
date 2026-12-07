@@ -45,7 +45,7 @@ def _document_url(url: str) -> tuple[str, str]:
 
 
 def read_feishu_document(
-    db: Session, *, tenant_id: str, user_id: str, agent_id: str, url: str
+    db: Session, *, tenant_id: str, user_id: str, agent_id: str | None, url: str
 ) -> FeishuDocument:
     source_url, token = _document_url(url)
     if not get_settings().lark_cli_enabled:

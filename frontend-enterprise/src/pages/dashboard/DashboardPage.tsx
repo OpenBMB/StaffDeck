@@ -23,7 +23,7 @@ import MemoriesTab from './MemoriesTab';
 import ConversationLogsTab from './ConversationLogsTab';
 import WorkRecordTab from './WorkRecordTab';
 import EvolutionPanel from './EvolutionPanel';
-import PersonalTwinRules from './PersonalTwinRules';
+import PersonalTwinSync from './PersonalTwinSync';
 import { employeeDashboardMetrics } from './employeeDashboardMetrics';
 import {
   agentResourceCount,
@@ -290,8 +290,9 @@ export default function DashboardPage({
   const employee = employeeProfile(selectedAgent);
   const employeeCreator = employeeCreatorName(selectedAgent);
   const canEditSelectedAgent = canManageEmployeeAgent(selectedAgent, currentUser);
-  const canTeachPersonalTwin = selectedAgent.metadata?.personal_twin === true
-    && canEditSelectedAgent && isMyEmployeeAgent(selectedAgent, currentUser);
+  const isPersonalTwin = selectedAgent.metadata?.personal_twin === true;
+  const canSyncPersonalTwin = isPersonalTwin && canEditSelectedAgent
+    && isMyEmployeeAgent(selectedAgent, currentUser);
   const activeSkills = skills.filter((item) => item.status === 'published' && item.branch_status !== 'inactive');
   const activeGeneralSkills = generalSkills.filter((item) => item.status === 'published');
   const activeKnowledge = visibleKnowledgeBases.filter((item) => item.status === 'active');
@@ -305,8 +306,11 @@ export default function DashboardPage({
   const systemPromptSummary = typeof selectedAgent.metadata?.system_prompt_summary === 'string'
     ? selectedAgent.metadata.system_prompt_summary
     : '';
+  const profileSummary = isPersonalTwin
+    ? systemPromptSummary || selectedAgent.description || selectedAgent.persona_prompt
+    : selectedAgent.persona_prompt || systemPromptSummary || selectedAgent.description;
   const systemSummary = compactSummary(
-    staffdeckDisplayText(selectedAgent.persona_prompt || systemPromptSummary || selectedAgent.description || `${employee.roleName}，负责接收任务、调用知识库、执行 SOP 并沉淀对话质量反馈。`),
+    staffdeckDisplayText(profileSummary || `${employee.roleName}，负责接收任务、调用知识库、执行 SOP 并沉淀对话质量反馈。`),
     132,
   );
 
@@ -416,8 +420,8 @@ export default function DashboardPage({
           </div>
         )}
       />
-      {canTeachPersonalTwin && profileTab === 'work' && (
-        <PersonalTwinRules
+      {canSyncPersonalTwin && profileTab === 'work' && (
+        <PersonalTwinSync
           key={`${currentUser?.id}:${selectedAgent.id}`}
           agent={selectedAgent}
           onSaved={(saved) => setAgents((current) => current.map((item) => (item.id === saved.id ? saved : item)))}
