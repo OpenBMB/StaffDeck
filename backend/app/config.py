@@ -246,6 +246,20 @@ class Settings(BaseSettings):
     # 批量打标的线程数。默认 6：再多只是把网关打满，单条延迟反而更长。
     ota_review_concurrency: int = 6
 
+    # ---- OTA 评价 Excel 导入 / HEARTS 同步（v2 增量）----
+    # 导入分析走与定时/知识入库同构的 rq 队列，Redis 不可用自动降级 app.async_jobs。
+    ota_review_import_queue: str = "ota_review_import"
+    # 单份导入的 worker 上限：按 max_batch 分批跑 LLM，十分钟级任务的兜底上限。
+    ota_review_import_job_timeout_seconds: int = 1800
+    # 单文件 20MB / 单文件 5000 行：超过直接在上传接口报 400，不进解析。
+    ota_review_import_max_bytes: int = 20 * 1024 * 1024
+    ota_review_import_max_rows: int = 5000
+    # 单租户同时运行的导入任务数。挡住「一次拖 10 个文件」把 worker 占满。
+    ota_review_import_max_running_per_tenant: int = 3
+    # HEARTS 集成配置路径。留空 = backend/config/integrations.json；
+    # 真实文件 gitignored，入库模板是 integrations.example.json。
+    ota_review_integrations_path: str = ""
+
     model_config = SettingsConfigDict(
         env_file=_os.environ.get("ULTRARAG_DOTENV", ".env"),
         env_file_encoding="utf-8", extra="ignore",

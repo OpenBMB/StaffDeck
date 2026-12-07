@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import importlib
+from typing import Any
+
 __all__ = [
     "FEATURE_KEY",
     "POLARITY_NEGATIVE",
@@ -21,7 +24,62 @@ __all__ = [
     "POLARITY_POSITIVE",
     "POLARITY_VALUES",
     "TAGGER_VERSION",
+    # v2 增量（Excel 导入）：惰性导出，避免 `schemas` → 包根 → `import_profiles`
+    # 的循环依赖（v1 的 `schemas.py` 会在包初始化未完成时 import POLARITY_VALUES）。
+    "ImportProfileRegistry",
+    "OtaReviewImportColumnMap",
+    "OtaReviewImportCreateResponse",
+    "OtaReviewImportJobDetailResponse",
+    "OtaReviewImportJobListResponse",
+    "OtaReviewImportJobView",
+    "OtaReviewImportProfilesResponse",
+    "OtaReviewImportRowView",
+    "OtaReviewProfileView",
+    "OtaReviewRetryRequest",
+    "OtaReviewSyncRequest",
+    "OtaReviewSyncResponse",
+    "ProfileMatch",
+    "get_registry",
+    "match_profile",
+    "normalize_header",
+    "parse_score",
 ]
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ImportProfileRegistry": "app.ota_review.import_profiles.ImportProfileRegistry",
+    "ProfileMatch": "app.ota_review.import_profiles.ProfileMatch",
+    "get_registry": "app.ota_review.import_profiles.get_registry",
+    "match_profile": "app.ota_review.import_profiles.match_profile",
+    "normalize_header": "app.ota_review.import_profiles.normalize_header",
+    "parse_score": "app.ota_review.import_profiles.parse_score",
+    "OtaReviewImportColumnMap": "app.ota_review.import_schemas.OtaReviewImportColumnMap",
+    "OtaReviewImportCreateResponse": "app.ota_review.import_schemas.OtaReviewImportCreateResponse",
+    "OtaReviewImportJobDetailResponse": "app.ota_review.import_schemas.OtaReviewImportJobDetailResponse",
+    "OtaReviewImportJobListResponse": "app.ota_review.import_schemas.OtaReviewImportJobListResponse",
+    "OtaReviewImportJobView": "app.ota_review.import_schemas.OtaReviewImportJobView",
+    "OtaReviewImportProfilesResponse": "app.ota_review.import_schemas.OtaReviewImportProfilesResponse",
+    "OtaReviewImportRowView": "app.ota_review.import_schemas.OtaReviewImportRowView",
+    "OtaReviewProfileView": "app.ota_review.import_schemas.OtaReviewProfileView",
+    "OtaReviewRetryRequest": "app.ota_review.import_schemas.OtaReviewRetryRequest",
+    "OtaReviewSyncRequest": "app.ota_review.import_schemas.OtaReviewSyncRequest",
+    "OtaReviewSyncResponse": "app.ota_review.import_schemas.OtaReviewSyncResponse",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """按需加载增量符号，保持 v1 的 `from app.ota_review import POLARITY_*` 零成本。"""
+
+    dotted_path = _LAZY_EXPORTS.get(name)
+    if dotted_path is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, _, attribute = dotted_path.rpartition(".")
+    value = getattr(importlib.import_module(module_name), attribute)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
 
 #: 功能键是一等公民：贯穿配置 `features` key、用量表、API 响应与日志。
 FEATURE_KEY = "ota-review"

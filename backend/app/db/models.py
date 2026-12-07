@@ -2280,3 +2280,84 @@ class FeatureLLMUsage(SQLModel, table=True):
         default=0, sa_column=Column(Integer, nullable=False, server_default="0")
     )
     updated_at: datetime = Field(default_factory=utc_now)
+
+
+class OtaReviewImportJob(SQLModel, table=True):
+    """Excel 导入任务（v2 新增表，**不 ALTER 任何存量表**）。
+
+    与 `KnowledgeIngestJob` 同构，另补 total/succeeded/failed/synced 计数列与
+    租户+时间/状态复合索引。进度口径 0–1：`(succeeded+failed)/total`。
+
+    `metadata_json` **只放摘要**（profile_id/profile_name/sheet_name/headers/
+    column_map/row_count/skipped_rows/warnings/catalog_version/max_batch/
+    retry_count），原表全量字段逐行存 `OtaReviewImportRow.source_fields_json`。
+    不建跨表外键：复合 PK + `create_all` 在存量 PG 上不需要处理建表顺序/锁。
+    """
+
+    __tablename__ = "ota_review_import_jobs"
+    __table_args__ = (
+        Index("ix_ota_review_import_jobs_tenant_created", "tenant_id", "created_at"),
+        Index(
+            "ix_ota_review_import_jobs_tenant_status_created",
+            "tenant_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: new_id("ojob"), primary_key=True)
+    tenant_id: str = Field(index=True)
+    user_id: Optional[str] = Field(default=None, index=True)
+    filename: str
+    source_sha256: Optional[str] = Field(default=None)
+    status: str = Field(default="queued", index=True)  # queued/running/succeeded/failed
+    stage: str = Field(default="queued")  # queued/parsing/analyzing/done/failed
+    progress: float = Field(default=0.0)
+    total_rows: int = Field(default=0)
+    succeeded_rows: int = Field(default=0)
+    failed_rows: int = Field(default=0)
+    synced_rows: int = Field(default=0)
+    sync_status: str = Field(default="none", index=True)  # none/partial/synced/failed
+    error: Optional[str] = Field(default=None)
+    metadata_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utc_now)
+    started_at: Optional[datetime] = Field(default=None)
+    finished_at: Optional[datetime] = Field(default=None)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class OtaReviewImportRow(SQLModel, table=True):
+    """导入任务的逐行明细（v2 新增表）。
+
+    复合 PK `(job_id, row_index)` 天然唯一：重复导入同一行撞 PK 而不是静默产生
+    双份；`session.get(Row, (job_id, idx))` 即可直接更新。`row_index` 从 1 开始，
+    `excel_row` 是 Excel 物理行号。`source_fields_json` 是**原表头→原值的保序
+    dict**，超长图片 URL 串原样保留不截断。
+    """
+
+    __tablename__ = "ota_review_import_rows"
+    __table_args__ = (
+        Index(
+            "ix_ota_review_import_rows_tenant_job_analysis",
+            "tenant_id",
+            "job_id",
+            "analysis_status",
+        ),
+        Index("ix_ota_review_import_rows_job_sync", "job_id", "sync_status"),
+    )
+
+    job_id: str = Field(primary_key=True)
+    row_index: int = Field(primary_key=True)
+    tenant_id: str = Field(index=True)
+    excel_row: int
+    source_fields_json: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+    content: str
+    rating_normalized: Optional[float] = Field(default=None)
+    analysis_status: str = Field(default="pending", index=True)
+    analysis_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    sync_status: str = Field(default="none", index=True)
+    sync_error: Optional[str] = Field(default=None)
+    synced_at: Optional[datetime] = Field(default=None)
+    idempotency_key: Optional[str] = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)

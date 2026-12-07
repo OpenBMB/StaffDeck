@@ -1,0 +1,12 @@
+{
+  "_note": "全局集成配置，所有租户共用；api_key 只写 ${ENV_NAME} 引用，禁止明文入库。",
+  "hearts": {
+    "enabled": true,
+    "base_url": "https://hearts.example.com",
+    "endpoint": "/api/reviews/sync",
+    "api_key": "${HEARTS_API_KEY}",
+    "timeout_seconds": 10,
+    "allow_url_override": false,
+    "description": "HEARTS 系统同步地址"
+  }
+}

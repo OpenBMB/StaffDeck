@@ -1,0 +1,88 @@
+{
+  "version": "1",
+  "normalization": "nfkc_strip_ws",
+  "profiles": [
+    {
+      "id": "meituan-dianping-v1",
+      "name": "美团-大众点评",
+      "channel": "美团-大众点评",
+      "sheet_name_hint": "表1",
+      "score_parser": "float_0_5",
+      "required_headers": ["评价", "评分", "门店"],
+      "optional_headers": ["评价ID", "省份", "城市", "评价来源", "用户昵称", "写评用户身份", "评价时间", "评价展示平台", "商家回应", "回应&盖楼内容"],
+      "semantic_fields": {
+        "content": {
+          "headers": ["评价"],
+          "aliases": ["评价内容", "评论内容", "点评内容"],
+          "multi": false
+        },
+        "rating": {
+          "headers": ["评分"],
+          "aliases": ["打分", "星级评分"],
+          "multi": false
+        },
+        "store": {
+          "headers": ["门店"],
+          "aliases": ["门店名称", "店铺名称"],
+          "multi": false
+        },
+        "city": {
+          "headers": ["城市"],
+          "aliases": ["门店所在城市"],
+          "multi": false
+        },
+        "review_time": {
+          "headers": ["评价时间"],
+          "aliases": ["点评时间"],
+          "multi": false
+        },
+        "reply": {
+          "headers": ["商家回应", "回应&盖楼内容"],
+          "aliases": ["商家回复内容"],
+          "multi": true
+        }
+      }
+    },
+    {
+      "id": "douyin-v1",
+      "name": "抖音点评",
+      "channel": "抖音",
+      "sheet_name_hint": "门店评价-1",
+      "score_parser": "star_cn_1_5",
+      "required_headers": ["文本内容", "推荐等级", "门店名称"],
+      "optional_headers": ["门店ID", "门店备注名", "门店所在省份", "门店所在城市", "门店所在区域", "用户昵称", "用户等级", "评价时间", "图片内容", "视频内容", "是否为消费后评价", "评价来源", "商品ID", "消费商品", "商家是否回复", "商家回复内容", "商家回复时间"],
+      "semantic_fields": {
+        "content": {
+          "headers": ["文本内容"],
+          "aliases": ["评价内容", "评论内容"],
+          "multi": false
+        },
+        "rating": {
+          "headers": ["推荐等级"],
+          "aliases": ["推荐星级"],
+          "multi": false
+        },
+        "store": {
+          "headers": ["门店名称"],
+          "aliases": ["门店"],
+          "multi": false
+        },
+        "city": {
+          "headers": ["门店所在城市"],
+          "aliases": ["城市"],
+          "multi": false
+        },
+        "review_time": {
+          "headers": ["评价时间"],
+          "aliases": [],
+          "multi": false
+        },
+        "reply": {
+          "headers": ["商家是否回复", "商家回复内容", "商家回复时间"],
+          "aliases": [],
+          "multi": true
+        }
+      }
+    }
+  ]
+}

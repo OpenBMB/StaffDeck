@@ -84,3 +84,6 @@ logs/
 # 运行时读 backend/config/model_profiles.json；模板是同目录的
 # model_profiles.example.json（api_key 必须是 ${OTA_REVIEW_API_KEY} 占位）。
 backend/config/model_profiles.json
+
+# HEARTS 集成配置（可含全局 url / api_key env 引用）—— 只保留 example 模板入库。
+backend/config/integrations.json
