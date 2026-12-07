@@ -14,7 +14,7 @@
 - 手工构建和 tag 构建都从各自的安装包验收平台专用组件、登录、CLI、个人分身与本地资料问答。Linux 同时检查 DEB 和 AppImage。
 - macOS 先读取文件头筛选原生代码候选，再执行完整的 `file` / `lipo` 架构校验，
   避免为 Node 依赖中的每个普通资源启动子进程；签名仍处理所有真实 Mach-O 文件。
-- GitHub Actions 使用系统命令制作 macOS 安装镜像，签名和安装验收沿用发布流程。
+- GitHub Actions 使用系统命令制作 macOS 安装镜像。手工预览使用已配置的签名并运行安装验收，Apple 公证在 tag 发布流程执行。
 - 每个平台先执行 `prepare.py --without-backend` 构建前端和运行时，原生脚本再安装
   后端及本地 SDK，使用 `SKIP_FRONTEND=1` 复用已验证的前端产物。
 - 原生包同时携带桌面入口和 `staffdeck-cli`。发布检查会执行 CLI 帮助、员工列表及登录验收。
