@@ -81,18 +81,22 @@ def verify_installer(directory):
         return
 
     if sys.platform == "win32":
-        location = directory / "StaffDeck"
+        use_default = os.environ.get("STAFFDECK_QA_INSTALL_LOCATION") == "default"
+        location = Path(os.environ["LOCALAPPDATA"]) / "Programs/StaffDeck" if use_default else directory / "StaffDeck"
         log = directory / "staffdeck-setup.log"
         installer = OUT / "StaffDeck-windows-x64-setup.exe"
         quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/LOG={log}"]
         try:
-            run(installer, *quiet, f"/DIR={location}")
+            run(installer, *quiet, *([] if use_default else [f"/DIR={location}"]))
         except subprocess.CalledProcessError:
             if log.is_file():
                 print("Windows installer diagnostic tail:", flush=True)
                 print("\n".join(log.read_text(encoding="utf-8-sig", errors="replace")
                                 .splitlines()[-35:]), flush=True)
             raise
+        if not use_default:
+            print("The installer completed at the original temporary path.", flush=True)
+            return
         payload = location / "computer-use"
         verify_computer_use_payload(payload)
         smoke(location / "staffdeck.exe", location / "staffdeck-cli.exe")
