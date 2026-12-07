@@ -19,11 +19,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 /**
  * Excel 导入弹窗。
  *
- * 选择文件即上传：后端同步完成解析后当场返回 `profile` 与 `preview`，
- * 弹窗据此展示「识别格式 / 关键列 / 前 5 行」。只有识别失败
+ * 选择文件即上传：后端同步完成解析后当场返回 `profile`，弹窗据此展示
+ * 「识别格式 / 关键列 / 数字统计」。只有识别失败
  * （`IMPORT_PROFILE_NOT_MATCHED` / `IMPORT_COLUMN_MAP_INVALID`）才出现手工映射下拉。
  *
- * 页面上**不铺原表的 13/20 列**：预览只取正文 + 评分两列，详情里也只看点评内容。
+ * 页面上**不铺原表的 13/20 列**，也**不渲染点评正文预览**：长点评会把弹窗撑破，
+ * 且用户只需要数量级信息。原表字段与分析结果都在任务详情里按行查看。
  */
 export type OtaReviewImportDialogProps = {
   open: boolean;
@@ -61,16 +62,6 @@ const SCORE_PARSERS: { id: ScoreParserId; label: string }[] = [
 
 const CONTENT_KEYS = ['content', 'text', 'review', '文本内容', '评价内容', '评价'];
 const RATING_KEYS = ['rating', 'score', '评分', '推荐等级', '星级'];
-
-/** 预览单元格：只认正文/评分两类语义键，其他原表列一律不上页面。 */
-function previewCell(row: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = row[key];
-    if (typeof value === 'string') return value;
-    if (typeof value === 'number') return String(value);
-  }
-  return '';
-}
 
 function metadataColumnMap(job: OtaReviewImportJobView | undefined): OtaReviewImportColumnMap | null {
   const raw = job?.metadata_json?.column_map;
@@ -198,7 +189,24 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
     };
   }, [response]);
 
-  const previewRows = useMemo(() => (response?.preview ?? []).slice(0, 5), [response]);
+  /**
+   * 导入后的数字统计（**不做正文预览**）。
+   *
+   * 早先这里渲染前 5 行正文，长点评会把弹窗撑破——`truncate` 依赖父容器有确定
+   * 宽度，弹窗宽度由内容撑开时它失效。用户明确要求「不要文字预览，只给数字
+   * 统计」，因此只保留可量化指标：解析出的行数、跳过的空行数、告警条数。
+   */
+  const importStats = useMemo(() => {
+    if (!response) return [];
+    const skipped = Number(response.job?.metadata_json?.skipped_rows ?? 0);
+    const rows = Number(response.job?.total_rows ?? 0);
+    const warnings = (response.warnings ?? []).length;
+    return [
+      { label: '解析行数', value: rows },
+      { label: '跳过空行', value: skipped },
+      { label: '告警', value: warnings },
+    ];
+  }, [response]);
 
   function retryWithManualMap() {
     if (!file || !manualMap.content) {
@@ -342,24 +350,17 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
               <span className="flex gap-[4px]">评分列：<span className="text-[#18181a]">{keyColumns.rating}</span></span>
               <span className="flex gap-[4px]">行数：<span className="text-[#18181a]">{response.job?.total_rows ?? 0}</span></span>
             </div>
-            {previewRows.length > 0 && (
-              <div className="flex flex-col gap-[4px] rounded-[8px] border-[0.5px] border-[#eef0f5] px-[10px] py-[6px]">
-                <span className="text-[11px] font-medium text-[#18181a]">前 5 行预览</span>
-                {previewRows.map((row, index) => (
-                  <div
-                    key={index}
-                    data-testid="ota-import-preview-row"
-                    className="flex gap-[8px] text-[11px] leading-[1.5] text-[#4a4a4c]"
-                  >
-                    <span className="w-[18px] shrink-0 text-[#9a9a9f]">{index + 1}</span>
-                    <span className="min-w-0 flex-1 truncate" title={previewCell(row, CONTENT_KEYS)}>
-                      {previewCell(row, CONTENT_KEYS)}
-                    </span>
-                    <span className="shrink-0 text-[#9a9a9f]">{previewCell(row, RATING_KEYS)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="flex gap-[8px]" data-testid="ota-import-stats">
+              {importStats.map((stat) => (
+                <div
+                  key={stat.label}
+                  className="flex flex-1 flex-col gap-[2px] rounded-[8px] border-[0.5px] border-[#eef0f5] bg-[#fafbfc] px-[10px] py-[6px]"
+                >
+                  <span className="text-[10px] text-[#9a9a9f]">{stat.label}</span>
+                  <span className="text-[14px] font-medium leading-[1.2] text-[#18181a]">{stat.value}</span>
+                </div>
+              ))}
+            </div>
             {(response.warnings ?? []).length > 0 && (
               <div className="flex flex-col gap-[2px] rounded-[8px] bg-[#fffaeb] px-[10px] py-[6px] text-[11px] leading-[1.6] text-[#b45309]">
                 {response.warnings!.map((warning, index) => <span key={index}>{warning}</span>)}

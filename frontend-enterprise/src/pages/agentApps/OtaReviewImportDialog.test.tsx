@@ -22,6 +22,7 @@ const JOB = {
   total_rows: 79,
   metadata_json: {
     column_map: { score_parser: 'float_0_5', content: '评价', rating: '评分' },
+    skipped_rows: 3,
   },
 };
 
@@ -86,7 +87,7 @@ beforeEach(() => {
 });
 
 describe('OtaReviewImportDialog', () => {
-  it('上传后显示 profile 名、关键列与前 5 行预览，原表其他列不上页面', async () => {
+  it('上传后显示 profile 名、关键列与数字统计，不渲染点评正文与其它原表列', async () => {
     const upload = vi.spyOn(api, 'uploadWithProgress').mockImplementation(async () => CREATE as never);
     const onImported = vi.fn();
     renderDialog(onImported);
@@ -99,8 +100,18 @@ describe('OtaReviewImportDialog', () => {
     expect(document.body.textContent).toContain('评价');
     expect(document.body.textContent).toContain('评分');
     expect(document.body.textContent).toContain('79');
-    expect(screen.getAllByTestId('ota-import-preview-row')).toHaveLength(5);
-    expect(document.body.textContent).toContain('第 1 条点评内容');
+
+    // 数字统计替代文字预览：三张指标卡（解析行数 / 跳过空行 / 告警）
+    const stats = screen.getByTestId('ota-import-stats');
+    expect(stats.textContent).toContain('解析行数');
+    expect(stats.textContent).toContain('79');
+    expect(stats.textContent).toContain('跳过空行');
+    expect(stats.textContent).toContain('3');
+    expect(stats.textContent).toContain('告警');
+
+    // 关键回归：正文预览已移除，长点评不会再把弹窗撑破
+    expect(screen.queryAllByTestId('ota-import-preview-row')).toHaveLength(0);
+    expect(document.body.textContent).not.toContain('第 1 条点评内容');
     expect(document.body.textContent).not.toContain('不应出现在页面上的原表列');
     expect(document.body.textContent).not.toContain('very-long-image-url');
 
