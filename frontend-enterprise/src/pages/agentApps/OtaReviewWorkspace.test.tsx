@@ -196,13 +196,14 @@ beforeEach(() => {
 });
 
 describe('OtaReviewWorkspace 外壳与空态', () => {
-  it('沿用统一外壳：页标题 + 返回入口 + API 接入按钮，且没有模型选择器', async () => {
+  it('沿用统一外壳：页标题 + 返回入口，且没有模型选择器、没有 API 接入入口', async () => {
     installFetch();
     renderWorkspace();
 
     expect(await screen.findByText('Agent 广场 · OTA 渠道评价分析')).toBeTruthy();
     expect(screen.getByText('← 返回 Agent 广场')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /API 接入/ })).toBeTruthy();
+    // 「API 接入」按钮已按用户要求移除（弹窗组件保留，只是不再有入口）
+    expect(screen.queryByRole('button', { name: /API 接入/ })).toBeNull();
     // 模型由服务端按功能统一配置：页面上不该出现模型下拉，也不展示模型说明
     expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
     expect(screen.queryByText(/模型由平台按功能统一配置/)).toBeNull();
@@ -616,12 +617,7 @@ describe('OtaReviewWorkspace 导出', () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
-  it('复制 JSON / 复制 CSV 走剪贴板', async () => {
-    const user1 = userEvent.setup();
-    // userEvent.setup() 会自己装一个 clipboard 桩，所以要先 setup 再覆盖
-    const writeText = vi.fn(async (_text: string) => undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-
+  it('结果区不再提供「复制 JSON」「复制 CSV」，只保留「下载 CSV」', async () => {
     installFetch({
       run: async () =>
         jsonResponse({
@@ -634,16 +630,12 @@ describe('OtaReviewWorkspace 导出', () => {
     renderWorkspace();
 
     typeReviews('第一条');
-    await user1.click(screen.getByRole('button', { name: /开始分析/ }));
+    await userEvent.setup().click(screen.getByRole('button', { name: /开始分析/ }));
     await screen.findByTestId('ota-result-card');
 
-    await user1.click(screen.getByRole('button', { name: /复制 JSON/ }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect(String(writeText.mock.calls[0][0])).toContain('"polarity": "中性"');
-
-    await user1.click(screen.getByRole('button', { name: /复制 CSV/ }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
-    expect(String(writeText.mock.calls[1][0])).toContain('id,text,polarity,tags,reason');
+    expect(screen.queryByRole('button', { name: /复制 JSON/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /复制 CSV/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /下载 CSV/ })).toBeTruthy();
   });
 
   it('buildCsvText 对含逗号/引号/换行的文本做 RFC4180 转义', () => {

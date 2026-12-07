@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
-  Copy,
   Download,
   FileSpreadsheet,
   FileText,
@@ -17,7 +16,6 @@ import { notify } from '@/components/ui';
 import { Button as UIButton } from '@/components/ui/button';
 import type { EnterpriseAuthUser } from '@/auth';
 import type { AgentCatalogEntry } from '@/lib/agentCatalog';
-import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import {
   HEARTS_BUTTON_LABEL,
@@ -41,10 +39,10 @@ import {
   type ReviewTag,
 } from '@/api/otaReview';
 import AgentAppBackButton from './AgentAppBackButton';
-import OtaReviewApiDialog from './OtaReviewApiDialog';
 import OtaReviewImportDialog from './OtaReviewImportDialog';
 import OtaReviewJobDetail from './OtaReviewJobDetail';
 import OtaReviewJobList from './OtaReviewJobList';
+import { formatTag, tagChipClass } from './otaTagDisplay';
 import {
   splitAndSummarize,
   toRequestItems,
@@ -72,12 +70,6 @@ const POLARITY_META: Record<ReviewPolarity, { label: string; className: string }
   中性: { label: '中性', className: 'bg-[#f2f4f8] text-[#6b7280]' },
 };
 
-/** 标签 chip 按**明细自身**的 polarity 上色（已方向过滤，与整条极性必然一致）。 */
-const TAG_META: Record<ReviewTag['polarity'], string> = {
-  正向: 'border-[#cfe7dc] bg-[#f2faf5] text-[#1a7f4b]',
-  负向: 'border-[#f3d0d0] bg-[#fdf3f3] text-[#c0392b]',
-};
-
 const PLACEHOLDER_REASON = '占位符文本，未提交模型，直接判中性';
 
 /**
@@ -102,11 +94,6 @@ export type OtaReviewOutcome = {
 
 /** 导出 CSV 的固定列序（P1-1）：`id,text,polarity,tags(分号分隔),reason`。 */
 export const CSV_COLUMNS = ['id', 'text', 'polarity', 'tags', 'reason'] as const;
-
-/** 标签在导出里的写法：`维度-分类-明细`，多条用分号。 */
-export function formatTag(tag: ReviewTag): string {
-  return [tag.dimension, tag.category, tag.detail].filter(Boolean).join('-');
-}
 
 /** CSV 单元格转义：含逗号/引号/换行一律加引号，内部引号翻倍（RFC4180）。 */
 function csvCell(value: string): string {
@@ -135,24 +122,6 @@ export function buildCsvText(outcomes: OtaReviewOutcome[]): string {
       .join(','),
   );
   return `\ufeff${[header, ...rows].join('\r\n')}\r\n`;
-}
-
-/** 复制/下载 JSON 用的正文：只保留稳定字段，不把内部展示态泄漏出去。 */
-export function buildJsonText(outcomes: OtaReviewOutcome[]): string {
-  return JSON.stringify(
-    outcomes.map((outcome) => ({
-      id: outcome.id,
-      text: outcome.text,
-      polarity: outcome.polarity,
-      tags: outcome.tags,
-      reason: outcome.error ? `打标失败：${outcome.error}` : outcome.reason,
-      truncated: outcome.truncated,
-      low_confidence: outcome.lowConfidence,
-      ...(outcome.error ? { error: outcome.error } : {}),
-    })),
-    null,
-    2,
-  );
 }
 
 function downloadText(name: string, text: string, mime: string): void {
@@ -265,7 +234,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   const [outcomes, setOutcomes] = useState<OtaReviewOutcome[] | null>(null);
   const [batchError, setBatchError] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [apiOpen, setApiOpen] = useState(false);
 
   /** v2 增量：tab 编排 + 导入弹窗 + 两条路径共用的同步态。 */
   const [tab, setTab] = useState<'paste' | 'jobs' | 'detail'>('paste');
@@ -454,7 +422,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
   }
 
   const csvText = useMemo(() => (outcomes ? buildCsvText(outcomes) : ''), [outcomes]);
-  const jsonText = useMemo(() => (outcomes ? buildJsonText(outcomes) : ''), [outcomes]);
   const hasResults = Boolean(outcomes && outcomes.length > 0);
   const syncableCount = useMemo(
     () => (outcomes ?? []).filter((outcome) => !outcome.error && outcome.polarity !== null).length,
@@ -519,24 +486,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
     notify.success(IMPORT_CREATED_MESSAGE);
   }
 
-  async function copyJson() {
-    try {
-      await copyTextToClipboard(jsonText);
-      notify.success('已复制 JSON');
-    } catch {
-      notify.error('复制失败，请手动选中');
-    }
-  }
-
-  async function copyCsv() {
-    try {
-      await copyTextToClipboard(csvText);
-      notify.success('已复制 CSV');
-    } catch {
-      notify.error('复制失败，请手动选中');
-    }
-  }
-
   const skeletonCount = Math.min(Math.max(progressTotal, 1), 6);
   const allNeutral = hasResults && outcomes!.every((outcome) => !outcome.error && outcome.polarity === '中性');
 
@@ -583,14 +532,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
             >
               <FileSpreadsheet className="size-[12px]" />
               导入 Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => setApiOpen(true)}
-              className="flex h-[26px] items-center gap-[5px] rounded-[8px] border-[0.5px] border-[#e6e4df] px-[10px] text-[12px] text-[#4a4a4c] transition-colors hover:border-[#ddd9d2] hover:bg-[#f6f7f9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18181a]"
-            >
-              <Tag className="size-[12px]" />
-              API 接入
             </button>
             <AgentAppBackButton />
           </div>
@@ -830,22 +771,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
                     )}
                     <button
                       type="button"
-                      onClick={() => void copyJson()}
-                      className={CARD_BUTTON_CLASS}
-                    >
-                      <Copy className="size-[12px]" />
-                      复制 JSON
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copyCsv()}
-                      className={CARD_BUTTON_CLASS}
-                    >
-                      <Copy className="size-[12px]" />
-                      复制 CSV
-                    </button>
-                    <button
-                      type="button"
                       onClick={() =>
                         downloadText(`ota-review-${stamp()}.csv`, csvText, 'text/csv;charset=utf-8')
                       }
@@ -897,7 +822,6 @@ export default function OtaReviewWorkspace({ entry, currentUser, onLogout }: Ota
         onClose={() => setImportOpen(false)}
         onImported={handleImported}
       />
-      <OtaReviewApiDialog open={apiOpen} onClose={() => setApiOpen(false)} />
     </div>
   );
 }
@@ -967,8 +891,8 @@ function ResultCard({ outcome }: { outcome: OtaReviewOutcome }) {
               title={[tag.dimension, tag.category].filter(Boolean).join('-')}
               className={cn(
                 'rounded-[4px] border-[0.5px] px-[6px] py-[1px] text-[10px]',
-                // 后端若给出预期外的极性值，退回中性灰而不是误染成正向绿
-                TAG_META[tag.polarity] || 'border-[#e6e8ee] bg-[#f2f4f8] text-[#6b7280]',
+                // 配色口径统一由 `otaTagDisplay` 提供，调用处不写色值
+                tagChipClass(tag.polarity),
               )}
             >
               {formatTag(tag)}
