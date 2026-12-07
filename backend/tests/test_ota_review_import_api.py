@@ -407,8 +407,15 @@ def test_preview_header_only_file_surfaces_empty_sheet_with_rows_message(
 
     `IMPORT_EMPTY_SHEET` 这一个码在后端其实对应 4 种不同成因（表头定位不到 / 工作簿
     无可解析工作表 / 注册表异常 / 表头正常但零数据行），本用例把第 4 种钉住：前端若把
-    这个码统一按「未定位到表头、正文列可能选错」引导，用户会拿到错误的方向。要彻底
-    分开只能靠新错误码，见本文件与 team-lead 的方案 B 讨论。
+    这个码统一按「未定位到表头、正文列可能选错」引导，这类用户会拿到**相反**的方向
+    （他该查的是文件为什么没有数据，而不是重选正文列）。
+
+    口径决策记录：team-lead 已定「本版不改契约」，即不新增 `IMPORT_HEADER_NOT_FOUND`，
+    前端引导语只描述**结果**（「未能定位表头，或表中没有数据行」）、不指认单一成因，
+    成因区分继续由后端这 4 句不同 `detail` 承担。将来若批准拆分语义，划分是
+    「成因 2/3 → 新码，成因 4 留在 EMPTY_SHEET」，届时要一并改的断言只有 3 处
+    （本文件 2 处 + `test_ota_excel_reader.py::test_workbook_without_header_returns_empty_sheet`），
+    其中**本用例断言不变**——它锁的正是「成因 4 不许漂移」。
     """
 
     data = _workbook_bytes(_headers_of(MEITUAN_BYTES), with_data_row=False)
