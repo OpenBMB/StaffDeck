@@ -74,6 +74,7 @@ logs/
 .codewhale
 .planning/
 .cursor/
+.work/
 
 # playwright-cli 会话快照（本地自测产物）
 .playwright-cli/
