@@ -80,6 +80,7 @@ from app.ota_review.import_schemas import (
     OtaReviewImportJobDetailResponse,
     OtaReviewImportJobListResponse,
     OtaReviewImportJobView,
+    OtaReviewImportPreviewResponse,
     OtaReviewImportProfilesResponse,
     OtaReviewRetryRequest,
     OtaReviewSyncInlineRequest,
@@ -91,6 +92,7 @@ from app.ota_review.import_service import (
     get_job,
     list_import_profiles,
     list_jobs,
+    preview_import,
     retry_job,
 )
 from app.ota_review.hearts import sync_inline, sync_job
@@ -798,6 +800,36 @@ def ota_review_import(
             db,
             tenant_id=tenant_id,
             user_id=current_user.id,
+            filename=file.filename or "",
+            data=data,
+            override=override,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+@router.post("/ota-review:import:preview", response_model=OtaReviewImportPreviewResponse)
+def ota_review_import_preview(
+    file: UploadFile = File(...),
+    column_map_json: str | None = Form(default=None),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewImportPreviewResponse:
+    """上传 .xlsx 只做解析预览：**不建任务、不落库、不调度**。
+
+    前端在「导入 Excel」弹窗里选中文件的瞬间调本接口，据此展示识别到的渠道
+    格式、关键列与行数统计；用户点「确认导入」后才调 `:import` 真正建单入队。
+    校验与错误码跟 `:import` 完全一致（同一套 service 代码），所以预览能提前
+    把「这个文件导不进去」告诉用户；唯一不做的检查是租户并发上限——预览不占
+    名额，上限留到真正建单时再生效。
+    """
+
+    tenant_id = current_user.tenant_id
+    ensure_tenant(db, tenant_id)
+    override = _parse_column_map(column_map_json)
+    data = file.file.read()
+    try:
+        return preview_import(
             filename=file.filename or "",
             data=data,
             override=override,

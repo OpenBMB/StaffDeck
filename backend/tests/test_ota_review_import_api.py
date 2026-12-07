@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -29,6 +30,7 @@ from app.security.auth import create_access_token
 
 BASE = "/api/enterprise/agent-apps"
 IMPORT_PATH = f"{BASE}/ota-review:import"
+PREVIEW_PATH = f"{BASE}/ota-review:import:preview"
 INLINE_PATH = f"{BASE}/ota-review:sync-inline"
 SYNC_PATH = f"{BASE}/ota-review:sync"
 JOBS_PATH = f"{BASE}/ota-review:jobs"
@@ -70,12 +72,76 @@ def _upload(
     data: bytes = MEITUAN_BYTES,
     filename: str = "meituan_sample.xlsx",
     column_map_json: str | None = None,
+    path: str = IMPORT_PATH,
 ) -> Any:
+    """同一份 multipart 表单同时喂给 `:import` 与 `:import:preview`（参数签名一致）。"""
+
     files = {"file": (filename, data, XLSX_MIME)}
     form: dict[str, str] = {}
     if column_map_json is not None:
         form["column_map_json"] = column_map_json
-    return client.post(IMPORT_PATH, headers=_auth(token), files=files, data=form)
+    return client.post(path, headers=_auth(token), files=files, data=form)
+
+
+def _preview(
+    client: TestClient,
+    token: str,
+    data: bytes = MEITUAN_BYTES,
+    filename: str = "meituan_sample.xlsx",
+    column_map_json: str | None = None,
+) -> Any:
+    """选文件即预览：走 `:import:preview`，不建任务。"""
+
+    return _upload(
+        client,
+        token,
+        data=data,
+        filename=filename,
+        column_map_json=column_map_json,
+        path=PREVIEW_PATH,
+    )
+
+
+def _workbook_bytes(headers: list[str], *, with_data_row: bool = True) -> bytes:
+    """造一份 .xlsx：只有表头，或表头 + 一行。
+
+    `with_data_row=False` 用来构造「表头正常、但没有任何数据行」的文件——它与
+    「表头定位不到」共用 `IMPORT_EMPTY_SHEET` 这个码，两者的处置方式完全不同。
+    """
+
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(headers)
+    if with_data_row:
+        sheet.append([f"v{index}" for index in range(len(headers))])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _headers_of(data: bytes) -> list[str]:
+    """读样本 Excel 的首行表头，避免在测试里硬编码 13 个中文字段名。"""
+
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(BytesIO(data), read_only=True)
+    try:
+        first_row = next(workbook.worksheets[0].iter_rows(min_row=1, max_row=1))
+        return ["" if cell.value is None else str(cell.value) for cell in first_row]
+    finally:
+        workbook.close()
+
+
+def _job_count(engine: Any) -> int:
+    with Session(engine) as db:
+        return int(db.exec(select(func.count()).select_from(OtaReviewImportJob)).one() or 0)
+
+
+def _row_count(engine: Any) -> int:
+    with Session(engine) as db:
+        return int(db.exec(select(func.count()).select_from(OtaReviewImportRow)).one() or 0)
 
 
 @pytest.fixture()
@@ -156,6 +222,7 @@ def _rows(engine: Any, job_id: str) -> list[OtaReviewImportRow]:
     ("method", "path", "kwargs"),
     [
         ("post", IMPORT_PATH, {"files": {"file": ("a.xlsx", MEITUAN_BYTES, XLSX_MIME)}}),
+        ("post", PREVIEW_PATH, {"files": {"file": ("a.xlsx", MEITUAN_BYTES, XLSX_MIME)}}),
         ("get", JOBS_PATH, {}),
         ("get", f"{JOBS_PATH}:ojob_any", {}),
         ("post", f"{JOBS_PATH}:ojob_any:retry", {"json": {"only_failed": True}}),
@@ -270,6 +337,191 @@ def test_manual_column_map_import(harness: Harness) -> None:
     assert response.status_code == 200, response.text
     assert response.json()["profile"]["id"] == "manual"
     assert response.json()["job"]["metadata_json"]["column_map"]["rating"] == "评分"
+
+
+# ---------------------------------------------------------------- 预览：只解析不建单
+
+
+def test_preview_returns_stats_without_creating_job(harness: Harness) -> None:
+    """选文件只预览：回识别结果 + 行数统计，任务表与行表都不能多出一行。"""
+
+    token = _token("user_a", TENANT_A)
+    baseline_total = harness.client.get(JOBS_PATH, headers=_auth(token)).json()["total"]
+    baseline_jobs = _job_count(harness.engine)
+
+    response = _preview(harness.client, token)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+
+    assert payload["profile"]["id"] == "meituan-dianping-v1"
+    assert payload["profile"]["name"]
+    assert payload["total_rows"] == 4
+    assert payload["headers"], "预览必须回识别到的表头"
+    assert payload["column_map"]
+    assert isinstance(payload["skipped_rows"], int)
+    assert isinstance(payload["warnings"], list)
+    # 建单响应才有 job；预览绝不带 job，免得前端误以为已经建好任务。
+    assert "job" not in payload
+
+    # 既没有新任务，也没有新行（预览不落库）。
+    after = harness.client.get(JOBS_PATH, headers=_auth(token)).json()
+    assert after["total"] == baseline_total
+    assert _job_count(harness.engine) == baseline_jobs
+    assert _row_count(harness.engine) == 0
+
+    # 预览与建单对同一个文件给出同一套识别结果（共用 `_parse_or_raise`）。
+    created = _upload(harness.client, token).json()
+    assert created["job"]["total_rows"] == payload["total_rows"]
+    assert created["job"]["metadata_json"]["profile_id"] == payload["profile"]["id"]
+
+
+def test_preview_unmatched_headers_returns_400(harness: Harness) -> None:
+    """能定位到表头行（含正文列「评价」），但缺 `评分`/`门店` → 识别失败 400。"""
+
+    data = _workbook_bytes(["评价", "用户昵称", "城市"])
+    response = _preview(harness.client, _token("user_a", TENANT_A), data=data, filename="unknown.xlsx")
+
+    assert response.status_code == 400, response.text
+    assert response.headers["X-Error-Code"] == "IMPORT_PROFILE_NOT_MATCHED"
+    assert set(response.json()) == {"detail"}
+    assert _job_count(harness.engine) == 0
+
+
+def test_preview_malformed_column_map_is_422_without_error_code(harness: Harness) -> None:
+    """结构不合法走框架口径 422：没有 X-Error-Code（与 create 的既有约定一致）。"""
+
+    response = _preview(
+        harness.client,
+        _token("user_a", TENANT_A),
+        column_map_json='{"content": "评价", "extra": 1}',
+    )
+    assert response.status_code == 422, response.text
+    assert "X-Error-Code" not in response.headers
+    assert _job_count(harness.engine) == 0
+
+
+def test_preview_header_only_file_surfaces_empty_sheet_with_rows_message(
+    harness: Harness,
+) -> None:
+    """表头正常、一行数据都没有 → 也是 `IMPORT_EMPTY_SHEET`，但 detail 是「没有有效数据行」。
+
+    `IMPORT_EMPTY_SHEET` 这一个码在后端其实对应 4 种不同成因（表头定位不到 / 工作簿
+    无可解析工作表 / 注册表异常 / 表头正常但零数据行），本用例把第 4 种钉住：前端若把
+    这个码统一按「未定位到表头、正文列可能选错」引导，用户会拿到错误的方向。要彻底
+    分开只能靠新错误码，见本文件与 team-lead 的方案 B 讨论。
+    """
+
+    data = _workbook_bytes(_headers_of(MEITUAN_BYTES), with_data_row=False)
+    response = _preview(harness.client, _token("user_a", TENANT_A), data=data, filename="header_only.xlsx")
+
+    assert response.status_code == 400, response.text
+    assert response.headers["X-Error-Code"] == "IMPORT_EMPTY_SHEET"
+    # 与「未在前 5 行找到表头行」不是同一句：表头其实定位到了，只是没有数据行。
+    assert "没有有效数据行" in response.json()["detail"]
+    assert _job_count(harness.engine) == 0
+
+
+def test_preview_column_map_header_missing_returns_400(harness: Harness) -> None:
+    """手工映射里的可选列（`rating`）不存在 → 400 `IMPORT_COLUMN_MAP_INVALID`（带错误码头）。
+
+    前端靠这个 `X-Error-Code` 打开手工映射下拉，所以预览路径也必须发头。
+    注意 stimulus：正文列「评价」必须真实存在，表头行才定位得到，`_match_manual`
+    才会跑到「表头不存在」这步；若连正文列都不存在，错误会在更早的表头定位阶段
+    变成 `IMPORT_EMPTY_SHEET`（见下一个用例，与 `:import` 行为一致）。
+    """
+
+    response = _preview(
+        harness.client,
+        _token("user_a", TENANT_A),
+        column_map_json=json.dumps(
+            {"content": "评价", "rating": "不存在的列", "score_parser": "float_0_5"}
+        ),
+    )
+    assert response.status_code == 400, response.text
+    assert response.headers["X-Error-Code"] == "IMPORT_COLUMN_MAP_INVALID"
+    assert "不存在的列" in response.json()["detail"]
+    assert _job_count(harness.engine) == 0
+
+
+def test_preview_missing_content_header_surfaces_empty_sheet(harness: Harness) -> None:
+    """正文列本身不存在时，错误停在更早的「表头定位」阶段：`IMPORT_EMPTY_SHEET`。
+
+    这是**既有**行为（`_find_header_row` 的正文候选只来自 `override.content`），
+    `:import` 与预览完全一致，本用例只是把口径钉住，避免后续重构悄悄改成
+    `IMPORT_COLUMN_MAP_INVALID` 而让前端的手工映射入口判据失效。
+    """
+
+    response = _preview(
+        harness.client,
+        _token("user_a", TENANT_A),
+        column_map_json=json.dumps({"content": "不存在的列", "score_parser": "none"}),
+    )
+    assert response.status_code == 400, response.text
+    assert response.headers["X-Error-Code"] == "IMPORT_EMPTY_SHEET"
+
+    created = _upload(
+        harness.client,
+        _token("user_a", TENANT_A),
+        column_map_json=json.dumps({"content": "不存在的列", "score_parser": "none"}),
+    )
+    assert created.status_code == 400, created.text
+    assert created.headers["X-Error-Code"] == response.headers["X-Error-Code"]
+
+
+def test_preview_and_create_agree_on_manual_column_map(harness: Harness) -> None:
+    """同一份 `column_map_json` 先预览后建单，识别结果必须一致；且预览不留痕。"""
+
+    token = _token("user_a", TENANT_A)
+    column_map_json = json.dumps(
+        {"content": "评价", "rating": "评分", "score_parser": "float_0_5"}
+    )
+
+    preview = _preview(harness.client, token, column_map_json=column_map_json)
+    assert preview.status_code == 200, preview.text
+    preview_payload = preview.json()
+    assert preview_payload["profile"]["id"] == "manual"
+    # 前端按 `column_map.content` / `.rating` 读表头字符串来展示手工映射。
+    assert preview_payload["column_map"]["content"] == "评价"
+    assert preview_payload["column_map"]["rating"] == "评分"
+
+    created = _upload(harness.client, token, column_map_json=column_map_json)
+    assert created.status_code == 200, created.text
+    created_payload = created.json()
+    assert created_payload["profile"]["id"] == preview_payload["profile"]["id"]
+    assert (
+        created_payload["job"]["metadata_json"]["column_map"]
+        == preview_payload["column_map"]
+    )
+
+    # 「请求级覆盖不落租户配置」：再建一单不带 column_map_json，必须回到自动识别。
+    auto = _upload(harness.client, token)
+    assert auto.status_code == 200, auto.text
+    assert auto.json()["profile"]["id"] == "meituan-dianping-v1"
+
+
+def test_preview_does_not_consume_running_job_quota(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """预览不占并发名额：名额满了 create 被挡，preview 照样能预览。"""
+
+    settings = SimpleNamespace(
+        ota_review_import_max_bytes=20 * 1024 * 1024,
+        ota_review_import_max_rows=5000,
+        ota_review_import_max_running_per_tenant=1,
+        ota_review_max_batch=200,
+    )
+    monkeypatch.setattr(import_service, "get_settings", lambda: settings)
+    _seed_job(harness.engine, tenant_id=TENANT_A, status="queued", filename="busy.xlsx")
+
+    token = _token("user_a", TENANT_A)
+    blocked = _upload(harness.client, token)
+    assert blocked.status_code == 400, blocked.text
+    assert blocked.headers["X-Error-Code"] == "IMPORT_TOO_MANY_RUNNING_JOBS"
+
+    preview = _preview(harness.client, token)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["total_rows"] == 4
+    assert _job_count(harness.engine) == 1
 
 
 # ---------------------------------------------------------------- ③④ 租户隔离 / 重试
@@ -403,7 +655,7 @@ def test_new_routes_contain_no_polarity_logic() -> None:
         if isinstance(node, ast.FunctionDef)
         and node.name.startswith("ota_review_import")
     ]
-    assert len(new_routes) == 5, [node.name for node in new_routes]
+    assert len(new_routes) == 6, [node.name for node in new_routes]
     for node in new_routes:
         segment = ast.get_source_segment(source, node) or ""
         assert "POLARITY_" not in segment

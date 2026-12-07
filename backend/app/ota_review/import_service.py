@@ -40,15 +40,15 @@ from app.ota_review.import_schemas import (
     ERR_IMPORT_NO_RETRYABLE_ROWS,
     ERR_IMPORT_TOO_LARGE,
     ERR_IMPORT_TOO_MANY_RUNNING_JOBS,
-    JOB_STATUSES,
+    OtaReviewImportColumnMap,
     OtaReviewImportCreateResponse,
     OtaReviewImportJobDetailResponse,
     OtaReviewImportJobListResponse,
     OtaReviewImportJobView,
+    OtaReviewImportPreviewResponse,
     OtaReviewImportProfilesResponse,
     OtaReviewImportRowView,
     OtaReviewProfileView,
-    OtaReviewImportColumnMap,
 )
 from app.ota_review.model_profile import OtaReviewError
 
@@ -133,6 +133,28 @@ def _validate_upload(filename: str, data: bytes, settings: Any) -> None:
         )
 
 
+def _parse_or_raise(
+    data: bytes, override: OtaReviewImportColumnMap | None, settings: Any
+) -> ParsedWorkbook:
+    """解析工作簿并做行数校验；预览与建单两条路径共用，抛错顺序与文案逐字一致。
+
+    抽出来的唯一目的就是让 `preview_import()` 与 `create_import_job()` 对同一个
+    文件给出**完全相同**的识别结果与错误码：若各写一份，哪天改了上限文案，两条
+    路径就会对同一个文件给出不同的 400。
+    """
+
+    parsed = read_workbook(data, override=override)
+    if not parsed.rows:
+        raise OtaReviewError(400, ERR_IMPORT_EMPTY_SHEET, "Excel 中没有有效数据行")
+    if len(parsed.rows) > settings.ota_review_import_max_rows:
+        raise OtaReviewError(
+            400,
+            ERR_IMPORT_FILE_INVALID,
+            f"Excel 数据行数 {len(parsed.rows)} 超过上限 {settings.ota_review_import_max_rows}",
+        )
+    return parsed
+
+
 def _metadata(parsed: ParsedWorkbook, settings: Any) -> dict[str, Any]:
     """任务摘要：原表字段逐行存 rows，这里只放列名与映射。"""
 
@@ -186,15 +208,7 @@ def create_import_job(
             f"该租户已有 {running_count} 个进行中的导入任务，请等待完成再上传",
         )
 
-    parsed = read_workbook(data, override=override)
-    if not parsed.rows:
-        raise OtaReviewError(400, ERR_IMPORT_EMPTY_SHEET, "Excel 中没有有效数据行")
-    if len(parsed.rows) > settings.ota_review_import_max_rows:
-        raise OtaReviewError(
-            400,
-            ERR_IMPORT_FILE_INVALID,
-            f"Excel 数据行数 {len(parsed.rows)} 超过上限 {settings.ota_review_import_max_rows}",
-        )
+    parsed = _parse_or_raise(data, override, settings)
 
     now = datetime.now(UTC).replace(tzinfo=None)
     job = OtaReviewImportJob(
@@ -241,6 +255,34 @@ def create_import_job(
         job=_job_view(job),
         profile=_profile_view(parsed.profile),
         preview=build_preview(parsed),
+        warnings=parsed.warnings,
+    )
+
+
+def preview_import(
+    *, filename: str, data: bytes, override: OtaReviewImportColumnMap | None
+) -> OtaReviewImportPreviewResponse:
+    """选文件后的解析预览：**只解析、不建任务、不落库、不调度**。
+
+    刻意不接收 `db` 参数——没有 Session 就不可能「顺手」写库；这也是本函数与
+    `create_import_job()` 在签名上的差别，一眼能看出谁碰数据库、谁不碰。
+
+    预览接口不建任务，所以也不校验租户并发上限——上限在真正建单时才生效
+    （否则用户只是选个文件就会被挡住，且并发名额也没被占用）。
+
+    上传前置校验（后缀/空文件/字节上限）与解析校验（空表/行数上限）仍照跑：
+    预览的价值就在于「点确认之前就知道会不会失败」。
+    """
+
+    settings = get_settings()
+    _validate_upload(filename, data, settings)
+    parsed = _parse_or_raise(data, override, settings)
+    return OtaReviewImportPreviewResponse(
+        profile=_profile_view(parsed.profile),
+        headers=parsed.headers,
+        column_map=parsed.column_map,
+        total_rows=len(parsed.rows),
+        skipped_rows=len(parsed.skipped),
         warnings=parsed.warnings,
     )
 

@@ -10,6 +10,11 @@
 
 错误码是**契约而不是文案**：企业端经 `_ota_http_error()` 放进 `X-Error-Code`
 响应头，前端 `parsed.code || headerCode` 分支。文案可以改，code 不能改。
+
+预览与建单的差别只有「是否落库 + 是否调度」：`OtaReviewImportPreviewResponse`
+（`POST /ota-review:import:preview`，选文件即解析）不建任务、不占租户并发名额；
+`OtaReviewImportCreateResponse`（`POST /ota-review:import`，用户点确认导入）才建
+job + rows 并交给调度器。两者共用同一套解析/校验代码，识别结果不会漂移。
 """
 
 from __future__ import annotations
@@ -222,6 +227,17 @@ class OtaReviewImportJobDetailResponse(BaseModel):
     total: int = 0
     row_offset: int = 0
     row_limit: int = 50
+
+
+class OtaReviewImportPreviewResponse(BaseModel):
+    """选文件后的解析预览：**不建任务、不落库**，只回识别结果与数量级统计。"""
+
+    profile: OtaReviewProfileView | None = None
+    headers: list[str] = Field(default_factory=list)
+    column_map: dict[str, Any] = Field(default_factory=dict)
+    total_rows: int = 0
+    skipped_rows: int = 0
+    warnings: list[str] = Field(default_factory=list)
 
 
 class OtaReviewImportCreateResponse(BaseModel):
