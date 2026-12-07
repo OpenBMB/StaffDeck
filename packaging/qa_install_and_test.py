@@ -4,6 +4,7 @@ import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,7 @@ def verify_installer(directory):
             run(installer, *quiet, *([] if use_default else [f"/DIR={location}"]))
         except subprocess.CalledProcessError:
             if log.is_file():
+                shutil.copyfile(log, OUT / "windows-setup-diagnostic.log")
                 print("Windows installer diagnostic tail:", flush=True)
                 lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 errors = [
@@ -101,7 +103,8 @@ def verify_installer(directory):
                     index for error in errors[-8:]
                     for index in range(max(0, error - 3), min(len(lines), error + 6))
                 })
-                print("\n".join(lines[index] for index in context), flush=True)
+                print("\n".join(lines[index] for index in context
+                                if "   Deleting " not in lines[index]), flush=True)
                 print("\n".join(lines[-15:]), flush=True)
             raise
         if not use_default:

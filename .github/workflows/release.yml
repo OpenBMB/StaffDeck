@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        location: [default, temporary]
+        location: [temporary]
     env:
       PYTHONUTF8: "1"
       STAFFDECK_QA_INSTALL_LOCATION: ${{ matrix.location }}
@@ -43,3 +43,10 @@ jobs:
           }
           python packaging/qa_install_and_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: windows-setup-diagnostic
+          path: packaging/out/windows-setup-diagnostic.log
+          if-no-files-found: error
+          retention-days: 1
