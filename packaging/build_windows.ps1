@@ -118,11 +118,11 @@ Pop-Location
 & $PY.Command @($PY.PrefixArgs) packaging\bundle_engine.py packaging\out\staffdeck\harness-engine
 Assert-NativeCommandSucceeded "Harness runtime staging"
 & packaging\out\staffdeck\staffdeck.exe --packaging-smoke
-& packaging\out\staffdeck\staffdeck-cli.exe --version
-if ($LASTEXITCODE -ne 0) { throw "CLI smoke check failed" }
-& packaging\out\staffdeck\staffdeck-cli.exe guide | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "CLI guide is missing" }
 Assert-NativeCommandSucceeded "Packaged Lark SDK smoke test"
+& packaging\out\staffdeck\staffdeck-cli.exe --version
+Assert-NativeCommandSucceeded "CLI version smoke test"
+& packaging\out\staffdeck\staffdeck-cli.exe guide | Out-Null
+Assert-NativeCommandSucceeded "CLI guide smoke test"
 
 $signingConfigured = Test-SigningConfigured
 if ($signingConfigured) {
@@ -167,6 +167,12 @@ if ($signingConfigured) {
 Assert-NativeCommandSucceeded "Final bundled Python runtime smoke test"
 
 Write-Host "==> [5/6] Build the Inno Setup installer"
+$payloadRoot = (Resolve-Path packaging\out\staffdeck).Path
+$pathLengths = Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Force | ForEach-Object {
+  $_.FullName.Length - $payloadRoot.Length - 1
+}
+$longestPath = ($pathLengths | Measure-Object -Maximum).Maximum
+$env:STAFFDECK_WINDOWS_PAYLOAD_PATH_LENGTH = [string][int]$longestPath
 $isccCandidates = @(
   $env:ISCC,
   "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",

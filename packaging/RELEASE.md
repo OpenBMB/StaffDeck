@@ -43,5 +43,6 @@ python3 packaging/source_release.py --version 0.6.0 --output oss-source-output
 原生构建分别使用 `packaging/build_macos.sh`、`packaging/build_linux.sh` 或
 `packaging/build_windows.ps1`，设置 `VERSION` 和 `SKIP_FRONTEND=1`。
 Windows 自行打包需要 Git 和 .NET 10 SDK，安装包自带运行时。
+Windows 安装器在复制文件前检查目标路径长度，并提示选择较短的安装目录。
 Linux 自行打包需要 `pkg-config`、C 编译器以及 X11、XComposite、XTest 和 xkbcommon 开发库。
 只能在对应系统和架构上验证原生产物。合并 PR 不会自动创建 tag 或发布 Release。

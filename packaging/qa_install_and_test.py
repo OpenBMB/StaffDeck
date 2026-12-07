@@ -89,9 +89,10 @@ def verify_installer(directory):
             run(installer, *quiet, f"/DIR={location}")
         except subprocess.CalledProcessError:
             if log.is_file():
-                print("Windows installer diagnostic tail:", flush=True)
-                print("\n".join(log.read_text(encoding="utf-8-sig", errors="replace")
-                                .splitlines()[-35:]), flush=True)
+                lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                end = next((i for i, line in enumerate(lines) if "Rolling back changes." in line), len(lines))
+                print("Windows installer diagnostic:", flush=True)
+                print("\n".join(lines[max(0, end - 24):end]), flush=True)
             raise
         payload = location / "computer-use"
         verify_computer_use_payload(payload)
@@ -113,5 +114,6 @@ def verify_installer(directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="staffdeck-installed-qa-") as tmp:
+    runner_temp = os.environ.get("RUNNER_TEMP") if sys.platform == "win32" else None
+    with tempfile.TemporaryDirectory(prefix="sd-qa-", dir=runner_temp) as tmp:
         verify_installer(Path(tmp))
