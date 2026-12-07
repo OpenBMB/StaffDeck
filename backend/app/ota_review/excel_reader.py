@@ -145,9 +145,11 @@ def _find_header_row(
 
     成本：override 路径是**整表扫描**（命中即返回，命中前的行都要读）。它的上限由
     文件字节数兜底——`_validate_upload()` 在解析前就按 `ota_review_import_max_bytes`
-    拒掉超大文件；行数上限 `ota_review_import_max_rows` 是在解析**之后**才校验的，
-    不构成扫描成本的前置约束。所以这里不需要额外的行数短路：一旦实测出现「大文件 +
-    手工映射」的耗时问题，应当先看字节上限，而不是怀疑本函数的窗。
+    拒掉超大文件。行数上限 `ota_review_import_max_rows` **不构成它的前置约束**：
+    `import_service._parse_or_raise()` 内部是「先 `read_workbook()` 解析、再比行数」，
+    也就是说走到读行这一步时，行数上限还一次都没检查过。所以这里不需要额外的行数
+    短路：一旦实测出现「大文件 + 手工映射」的耗时问题，应当先看字节上限，而不是怀疑
+    本函数的窗。
     """
 
     candidates = _content_candidates(registry, override)
