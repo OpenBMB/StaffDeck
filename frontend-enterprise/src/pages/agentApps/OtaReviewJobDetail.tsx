@@ -35,6 +35,27 @@ function analysisValue(row: OtaReviewImportRowView, key: string): string {
 }
 
 /**
+ * 同步状态的展示标记：用 ✅ / ❌ 代替英文枚举（`none`/`synced`/...）与「是/否」文案。
+ *
+ * - `none`（未同步）也用 ❌，但配灰色 `tone` —— 它表示「还没同步」，不是「同步失败」，
+ *   两者靠 `title` 区分（用户要求 ✅/❌ 表示是否，所以差异不能只体现在颜色上）。
+ * - `syncing` 保留 ⏳ 是刻意的：它是真实存在的进行中状态，标成 ❌ 等于撒谎；且它是一过
+ *   性状态，用户基本看不到。
+ * - ❌ 不用 emoji 变体（`❌️` / `✖️`），避免不同平台渲染成彩色方块。
+ */
+const SYNC_MARK: Record<string, { mark: string; label: string; tone: string }> = {
+  synced: { mark: '✅', label: '已同步', tone: 'text-[#2f7a4d]' },
+  syncing: { mark: '⏳', label: '同步中', tone: 'text-[#b45309]' },
+  failed: { mark: '❌', label: '同步失败', tone: 'text-[#c0392b]' },
+  none: { mark: '❌', label: '未同步', tone: 'text-[#9a9a9f]' },
+};
+
+/** 未知/缺省的同步状态一律按「未同步」展示，不把原始枚举漏到页面上。 */
+function syncMark(status?: string | null) {
+  return SYNC_MARK[status ?? 'none'] ?? SYNC_MARK.none;
+}
+
+/**
  * 任务详情：摘要 + 行明细（分页 / 只看失败）+ 失败行重试 + 同步入口。
  *
  * 明细只渲染 `content`（点评内容）与结果状态：原表字段留在
@@ -93,6 +114,7 @@ export default function OtaReviewJobDetail({
   }
 
   const percent = Math.round((job?.progress ?? 0) * 100);
+  const jobSyncMark = syncMark(job?.sync_status);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-[10px]">
@@ -129,7 +151,12 @@ export default function OtaReviewJobDetail({
           <div className="flex flex-wrap gap-[12px] text-[11px] text-[#4a4a4c]">
             <span>识别格式：{String(job.metadata_json?.profile_name ?? '—')}</span>
             <span>已同步：{job.synced_rows ?? 0}</span>
-            <span>同步状态：{job.sync_status ?? 'none'}</span>
+            <span className="flex items-center gap-[4px]">
+              同步状态：
+              <span data-testid="ota-job-sync-mark" className={jobSyncMark.tone} title={jobSyncMark.label}>
+                {jobSyncMark.mark}
+              </span>
+            </span>
           </div>
         </div>
       )}
@@ -183,32 +210,37 @@ export default function OtaReviewJobDetail({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={row.row_index} data-testid="ota-import-job-row" className="border-t-[0.5px] border-[#eef0f5]">
-                <td className="px-[8px] py-[6px] align-top text-[#9a9a9f]">{row.row_index}</td>
-                <td className="max-w-[320px] px-[8px] py-[6px] align-top text-[#4a4a4c]">
-                  <span className="line-clamp-2" title={row.content}>{row.content}</span>
-                  {row.analysis_status === 'failed' && (
-                    <span className="ml-[6px] text-[#c0392b]">{analysisValue(row, 'error') || '解析失败'}</span>
-                  )}
-                </td>
-                <td className="px-[8px] py-[6px] align-top text-[#4a4a4c]">
-                  {analysisValue(row, 'polarity') || row.analysis_status}
-                </td>
-                <td className="px-[8px] py-[6px] align-top text-[#6d6d72]">
-                  <span>{row.sync_status ?? 'none'}</span>
-                  {row.sync_status === 'failed' && (
-                    <button
-                      type="button"
-                      onClick={() => onSync(jobId, [row.row_index])}
-                      className="ml-[4px] text-[#c0392b] underline"
-                    >
-                      补同步
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+            {rows.map((row) => {
+              const rowSyncMark = syncMark(row.sync_status);
+              return (
+                <tr key={row.row_index} data-testid="ota-import-job-row" className="border-t-[0.5px] border-[#eef0f5]">
+                  <td className="px-[8px] py-[6px] align-top text-[#9a9a9f]">{row.row_index}</td>
+                  <td className="max-w-[320px] px-[8px] py-[6px] align-top text-[#4a4a4c]">
+                    <span className="line-clamp-2" title={row.content}>{row.content}</span>
+                    {row.analysis_status === 'failed' && (
+                      <span className="ml-[6px] text-[#c0392b]">{analysisValue(row, 'error') || '解析失败'}</span>
+                    )}
+                  </td>
+                  <td className="px-[8px] py-[6px] align-top text-[#4a4a4c]">
+                    {analysisValue(row, 'polarity') || row.analysis_status}
+                  </td>
+                  <td className="px-[8px] py-[6px] align-top text-[#6d6d72]">
+                    <span data-testid="ota-import-row-sync-mark" className={rowSyncMark.tone} title={rowSyncMark.label}>
+                      {rowSyncMark.mark}
+                    </span>
+                    {row.sync_status === 'failed' && (
+                      <button
+                        type="button"
+                        onClick={() => onSync(jobId, [row.row_index])}
+                        className="ml-[4px] text-[#c0392b] underline"
+                      >
+                        补同步
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {rows.length === 0 && (

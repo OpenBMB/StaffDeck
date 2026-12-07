@@ -50,6 +50,40 @@ const DETAIL_RUNNING = {
 
 const DETAIL_DONE = { ...DETAIL_RUNNING, job: JOB_DONE };
 
+/** 三种同步状态各一行：用于验证 ✅ / ❌ 标记与 `none` / `failed` 的 title 区分。 */
+const DETAIL_SYNC = {
+  job: { ...JOB_DONE, sync_status: 'synced', synced_rows: 1 },
+  total: 3,
+  row_offset: 0,
+  row_limit: 50,
+  rows: [
+    {
+      row_index: 1,
+      excel_row: 2,
+      content: '已同步的那一行',
+      analysis_status: 'succeeded',
+      analysis_json: { polarity: '正向' },
+      sync_status: 'synced',
+    },
+    {
+      row_index: 2,
+      excel_row: 3,
+      content: '同步失败的那一行',
+      analysis_status: 'succeeded',
+      analysis_json: { polarity: '负向' },
+      sync_status: 'failed',
+    },
+    {
+      row_index: 3,
+      excel_row: 4,
+      content: '还没同步的那一行',
+      analysis_status: 'succeeded',
+      analysis_json: { polarity: '中性' },
+      sync_status: 'none',
+    },
+  ],
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -112,6 +146,36 @@ describe('OtaReviewJobDetail', () => {
     expect(screen.getByText(/识别格式：抖音点评/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('图片内容');
     expect(document.body.textContent).not.toContain('https://example.com/x');
+    // 同步状态不再裸渲染英文枚举（这两行都是 sync_status: 'none'）
+    expect(screen.getAllByTestId('ota-import-row-sync-mark').map((node) => node.textContent)).toEqual(['❌', '❌']);
+    expect(screen.getAllByTestId('ota-import-row-sync-mark')[0].getAttribute('title')).toBe('未同步');
+    expect(document.body.textContent).not.toContain('none');
+  });
+
+  it('同步状态用 ✅ / ❌ 标记展示，none 与 failed 靠 title 区分且补同步按钮只出现在失败行', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(DETAIL_SYNC)));
+    renderDetail();
+    await flush();
+
+    // 任务头部：synced → ✅，title 带含义
+    const jobMark = screen.getByTestId('ota-job-sync-mark');
+    expect(jobMark.textContent).toBe('✅');
+    expect(jobMark.getAttribute('title')).toBe('已同步');
+
+    // 行明细：synced ✅ / failed ❌ / none ❌ —— 后两者颜色与 title 不同
+    const rowMarks = screen.getAllByTestId('ota-import-row-sync-mark');
+    expect(rowMarks.map((node) => node.textContent)).toEqual(['✅', '❌', '❌']);
+    expect(rowMarks.map((node) => node.getAttribute('title'))).toEqual(['已同步', '同步失败', '未同步']);
+
+    // 「补同步」只在 failed 行出现
+    expect(screen.getAllByRole('button', { name: '补同步' })).toHaveLength(1);
+    expect(screen.getAllByTestId('ota-import-job-row')[1].textContent).toContain('补同步');
+    expect(screen.getAllByTestId('ota-import-job-row')[0].textContent).not.toContain('补同步');
+
+    // 页面文本里不再出现裸枚举（注意 'succeeded' 是任务状态徽标，不等于 'synced'）
+    expect(document.body.textContent).not.toContain('synced');
+    expect(document.body.textContent).not.toContain('failed');
+    expect(document.body.textContent).not.toContain('none');
   });
 
   it('每 2s 轮询，终态后再拉一次停止；请求不重叠', async () => {
