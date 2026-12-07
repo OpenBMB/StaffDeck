@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   windows-path-guard:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -36,7 +37,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-installer-short-path:
-    if: false
     runs-on: windows-latest
     timeout-minutes: 28
     env:

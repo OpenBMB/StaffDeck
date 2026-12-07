@@ -63,6 +63,21 @@ def native_tools(payload):
         "backend/tests/test_computer_use_native.py", env=env)
 
 
+def wait_for_windows_helper(payload: Path) -> None:
+    # The per-user helper stays alive briefly after its last connection closes.
+    # Wait only for the process loaded from this test installation.
+    helper = payload / "windows/StaffDeck Computer Use.exe"
+    script = """
+$helpers = Get-Process -Name 'StaffDeck Computer Use' -ErrorAction SilentlyContinue |
+  Where-Object { $_.Path -eq $env:STAFFDECK_QA_HELPER_PATH }
+if ($helpers) {
+  $helpers | Wait-Process -Timeout 45 -ErrorAction Stop
+}
+"""
+    run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
+        env={**os.environ, "STAFFDECK_QA_HELPER_PATH": str(helper.resolve())}, timeout=55)
+
+
 def verify_installer(directory):
     if sys.platform == "darwin":
         image = OUT / f"StaffDeck-macos-{platform.machine()}.dmg"
@@ -97,7 +112,10 @@ def verify_installer(directory):
         payload = location / "computer-use"
         verify_computer_use_payload(payload)
         smoke(location / "staffdeck.exe", location / "staffdeck-cli.exe")
-        native_tools(payload)
+        try:
+            native_tools(payload)
+        finally:
+            wait_for_windows_helper(payload)
         return
 
     deb = directory / "deb"
