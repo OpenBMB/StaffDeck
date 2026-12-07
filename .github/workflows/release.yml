@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version label for the Windows installer check"
+        description: "Version label for the Windows installer checks"
         required: true
         default: "1.0.0-preview"
 
@@ -13,16 +13,33 @@ permissions:
   actions: read
 
 jobs:
-  windows-installer-check:
+  windows-path-guard:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Check the installer script and its path validation
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path packaging/build_windows.ps1).Path, [ref]$tokens, [ref]$errors
+          ) | Out-Null
+          if ($errors) { throw ($errors | Out-String) }
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/qa_windows_path_guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-installer-short-path:
     runs-on: windows-latest
     timeout-minutes: 28
-    strategy:
-      fail-fast: false
-      matrix:
-        location: [temporary]
     env:
       PYTHONUTF8: "1"
-      STAFFDECK_QA_INSTALL_LOCATION: ${{ matrix.location }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -34,19 +51,10 @@ jobs:
           run-id: 47764712355
           github-token: ${{ github.token }}
           path: packaging/out
-      - name: Test the already-built Windows installer
+      - name: Reuse the exact installer with the isolated QA path
         shell: pwsh
         run: |
-          if ($env:STAFFDECK_QA_INSTALL_LOCATION -eq "default") {
-            python -m pip install -e 'backend[dev]' pillow
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          python -m pip install -e 'backend[dev]' pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/qa_install_and_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: windows-setup-diagnostic
-          path: packaging/out/windows-setup-diagnostic.log
-          if-no-files-found: error
-          retention-days: 1

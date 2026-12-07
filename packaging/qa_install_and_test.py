@@ -3,8 +3,6 @@
 import os
 import platform
 import plistlib
-import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -83,33 +81,19 @@ def verify_installer(directory):
         return
 
     if sys.platform == "win32":
-        use_default = os.environ.get("STAFFDECK_QA_INSTALL_LOCATION") == "default"
-        location = Path(os.environ["LOCALAPPDATA"]) / "Programs/StaffDeck" if use_default else directory / "StaffDeck"
+        location = directory / "StaffDeck"
         log = directory / "staffdeck-setup.log"
         installer = OUT / "StaffDeck-windows-x64-setup.exe"
         quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/LOG={log}"]
         try:
-            run(installer, *quiet, *([] if use_default else [f"/DIR={location}"]))
+            run(installer, *quiet, f"/DIR={location}")
         except subprocess.CalledProcessError:
             if log.is_file():
-                shutil.copyfile(log, OUT / "windows-setup-diagnostic.log")
-                print("Windows installer diagnostic tail:", flush=True)
                 lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-                errors = [
-                    index for index, line in enumerate(lines)
-                    if re.search(r"message box|failed to |exception|error code|error opening|error creating|rolling back", line, re.I)
-                ]
-                context = sorted({
-                    index for error in errors[-8:]
-                    for index in range(max(0, error - 3), min(len(lines), error + 6))
-                })
-                print("\n".join(lines[index] for index in context
-                                if "   Deleting " not in lines[index]), flush=True)
-                print("\n".join(lines[-15:]), flush=True)
+                end = next((i for i, line in enumerate(lines) if "Rolling back changes." in line), len(lines))
+                print("Windows installer diagnostic:", flush=True)
+                print("\n".join(lines[max(0, end - 24):end]), flush=True)
             raise
-        if not use_default:
-            print("The installer completed at the original temporary path.", flush=True)
-            return
         payload = location / "computer-use"
         verify_computer_use_payload(payload)
         smoke(location / "staffdeck.exe", location / "staffdeck-cli.exe")
@@ -130,5 +114,6 @@ def verify_installer(directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="staffdeck-installed-qa-") as tmp:
+    runner_temp = os.environ.get("RUNNER_TEMP") if sys.platform == "win32" else None
+    with tempfile.TemporaryDirectory(prefix="sd-qa-", dir=runner_temp) as tmp:
         verify_installer(Path(tmp))
