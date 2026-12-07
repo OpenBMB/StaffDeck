@@ -840,7 +840,11 @@ def test_cache_is_shared_across_requests(
     client = StubClient(response={"polarity": "正向", "tags": []}, prompt_tokens=321)
     monkeypatch.setattr(service_module, "_build_client", lambda _cfg: client)
 
-    request = OtaReviewBatchRequest.model_validate({"reviews": [{"text": "跨请求缓存验证"}]})
+    # 显式 id 必须两次都原样回显（热缓存路径曾误用序号 r1，import job 按 id
+    # 回填会整批「结果缺失」）。
+    request = OtaReviewBatchRequest.model_validate(
+        {"reviews": [{"id": "seg-1", "text": "跨请求缓存验证"}]}
+    )
 
     first = execute_ota_review(
         request,
@@ -857,6 +861,8 @@ def test_cache_is_shared_across_requests(
         bump_counter=RecordingBump(),
     )
 
+    assert [result.id for result in first.results] == ["seg-1"]
+    assert [result.id for result in second.results] == ["seg-1"]
     assert first.usage.prompt_tokens == 321
     assert second.usage.prompt_tokens == 0, "第二次应命中缓存，配置/缓存挂载点回归了"
     assert client.call_count == 1

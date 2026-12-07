@@ -19,6 +19,19 @@
 10. 批量路径的 sink 同样要在执行单元线程内 bind（ContextVar 不跨线程）；
 11. 单条超长按 `max_chars` 先截断再拼批（§10）。
 
+回归补充（2026-12-07 实测缺陷）：
+
+12. **热缓存必须回显显式 `id` / `channel` / `store_id`**：缓存预查曾误用序号
+    `r1/r2…`，import job 按 `{job.id}:{row_index}` 回填会整批「结果缺失」；
+    `batch_size=1` 同样中招；
+13. **批量契约必须随 user message 上行**（`output_contract`）：只发 `items` 时
+    真模型按 system prompt 回单条对象，每批白烧一次调用再回退；
+14. **零可用结果必须回退**：`results: []` / 全部缺 index / 全部越界 → 按解析层
+    整批失败回退逐条，而不是整批落「结果缺失」；
+15. **结果乱序按显式 index 对齐**：不能按数组位置映射；
+16. **真模型批量契约**（`@real_model`，本机有 `model_profiles.json` 才跑）：
+    一次调用即返回 `results`，不发生回退。
+
 统一使用 fake LLM client（§11）：批量行为依赖动态拼批内容，录制 fixture
 无法覆盖 index 组合变化。
 """
@@ -34,11 +47,35 @@ from typing import Any
 import pytest
 
 from app.observability.spans import emit_span_event
-from app.ota_review import POLARITY_NEGATIVE, POLARITY_NEUTRAL, POLARITY_POSITIVE
+from app.ota_review import (
+    FEATURE_KEY,
+    POLARITY_NEGATIVE,
+    POLARITY_NEUTRAL,
+    POLARITY_POSITIVE,
+)
 from app.ota_review.catalog import DEFAULT_CATALOG_PATH, TagCatalog
+from app.ota_review.model_profile import CONFIG_PATH
 from app.ota_review.tagger import (
+    BATCH_OUTPUT_CONTRACT,
     MISSING_RESULT_MESSAGE,
+    ResponseCache,
     Tagger,
+    build_tagger,
+)
+
+#: 真模型批量契约是否可跑：有 `model_profiles.json` 且配置了 `ota-review`。
+_REAL_MODEL_READY = False
+if CONFIG_PATH.exists():
+    try:
+        _REAL_MODEL_READY = FEATURE_KEY in (
+            json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("features") or {}
+        )
+    except (json.JSONDecodeError, OSError):
+        _REAL_MODEL_READY = False
+
+real_model = pytest.mark.skipif(
+    not _REAL_MODEL_READY,
+    reason="本机没有可用的 backend/config/model_profiles.json（真调模型的用例跳过）",
 )
 
 # ---------------------------------------------------------------- fixture
@@ -284,7 +321,7 @@ def test_whole_batch_garbage_falls_back_to_single_retry_once(catalog: TagCatalog
     outcomes = tagger.tag_many(["上菜太慢", "菜品很新鲜"], concurrency=1)
 
     assert client.call_count == 3  # 1 批 + 2 条各重试一次
-    assert client.calls[0][1].keys() == {"items"}  # 第 1 次是批量契约
+    assert set(client.calls[0][1].keys()) == {"items", "output_contract"}  # 第 1 次是批量契约
     for index, text in enumerate(("上菜太慢", "菜品很新鲜")):
         _system_prompt, payload = client.calls[index + 1]
         assert payload == {"text": text}  # 回退走单条分支（§9 同一路径）
@@ -333,6 +370,110 @@ def test_batch_output_without_results_field_falls_back(catalog: TagCatalog) -> N
         POLARITY_NEGATIVE,
         POLARITY_POSITIVE,
     ]
+
+
+def test_empty_results_falls_back_to_per_item(catalog: TagCatalog) -> None:
+    """`results: []` 是解析层面的整批失败 → 回退逐条，不能把整批判成「结果缺失」。"""
+    client = ScriptedClient(
+        [
+            {"results": []},  # 合法 JSON 但一条结果都没有
+            {"polarity": "负向", "reason": "上菜慢", "tags": [{"detail": "上菜慢"}]},
+            {"polarity": "正向", "reason": "不错", "tags": []},
+        ]
+    )
+    tagger = _tagger(catalog, client)
+    outcomes = tagger.tag_many(["上菜太慢", "菜品很新鲜"], concurrency=1)
+
+    assert client.call_count == 3  # 1 批 + 2 条各重试一次
+    assert [outcome.result.polarity for outcome in outcomes] == [
+        POLARITY_NEGATIVE,
+        POLARITY_POSITIVE,
+    ]
+    assert all(outcome.result.error is None for outcome in outcomes)
+
+
+def test_results_without_index_falls_back_to_per_item(catalog: TagCatalog) -> None:
+    """模型回了 `results` 数组但漏了 index → 零可用结果 → 回退逐条，而不是整批失败。
+
+    这是「只会单条形状 / 半适配」的模型最可能给出的输出（`prompts/tagger.md`
+    从未要求过 index，契约写在 user message 的 output_contract 里）。如果按 §3
+    逐条降级，整批会全部落「结果缺失」且不重试；整批零可用必须按 §4 回退。
+    """
+    client = ScriptedClient(
+        [
+            {
+                "results": [
+                    {"polarity": "负向", "tags": [{"detail": "上菜慢"}]},
+                    {"polarity": "正向", "tags": []},
+                ]
+            },
+            {"polarity": "负向", "reason": "上菜慢", "tags": [{"detail": "上菜慢"}]},
+            {"polarity": "正向", "reason": "不错", "tags": []},
+        ]
+    )
+    tagger = _tagger(catalog, client)
+    outcomes = tagger.tag_many(["上菜太慢", "菜品很新鲜"], concurrency=1)
+
+    assert client.call_count == 3
+    assert [outcome.result.polarity for outcome in outcomes] == [
+        POLARITY_NEGATIVE,
+        POLARITY_POSITIVE,
+    ]
+    assert all(outcome.result.error is None for outcome in outcomes)
+
+
+def test_results_are_aligned_by_explicit_index_not_array_order(
+    catalog: TagCatalog,
+) -> None:
+    """`results` 乱序返回也必须按显式 index 对齐（§2 选显式 index 的全部意义）。"""
+    client = ScriptedClient(
+        [
+            {
+                "results": [
+                    {"index": 2, "polarity": "正向", "reason": "第三条", "tags": []},
+                    {
+                        "index": 0,
+                        "polarity": "负向",
+                        "reason": "第一条",
+                        "tags": [{"detail": "上菜慢"}],
+                    },
+                    {"index": 1, "polarity": "中性", "reason": "第二条", "tags": []},
+                ]
+            }
+        ]
+    )
+    tagger = _tagger(catalog, client)
+    outcomes = tagger.tag_many(["上菜太慢", "餐厅在二楼", "菜品很新鲜"], concurrency=1)
+
+    assert client.call_count == 1
+    assert [outcome.result.reason for outcome in outcomes] == [
+        "第一条",
+        "第二条",
+        "第三条",
+    ]
+    assert [outcome.result.polarity for outcome in outcomes] == [
+        POLARITY_NEGATIVE,
+        POLARITY_NEUTRAL,
+        POLARITY_POSITIVE,
+    ]
+    assert [tag.detail for tag in outcomes[0].result.tags] == ["上菜慢"]
+
+
+def test_batch_payload_carries_output_contract(catalog: TagCatalog) -> None:
+    """批量契约必须随 user message 上行：system prompt 不能改，契约只能放这里。
+
+    没有这段契约时，真模型按 `prompts/tagger.md` 回单条对象，每批都白烧一次
+    调用再回退（2026-12-07 实测）。
+    """
+    client = AutoBatchClient()
+    tagger = _tagger(catalog, client, batch_size=2)
+    tagger.tag_many(["菜很新鲜", "服务很好"], concurrency=1)
+
+    _system_prompt, payload = client.calls[0]
+    assert set(payload.keys()) == {"items", "output_contract"}
+    assert payload["output_contract"] == BATCH_OUTPUT_CONTRACT
+    assert "results" in payload["output_contract"]
+    assert "index" in payload["output_contract"]
 
 
 # ---------------------------------------------------------------- §9 等价性护栏
@@ -399,7 +540,7 @@ def test_batch_chars_cap_splits_batch_early(catalog: TagCatalog) -> None:
 
     assert client.call_count == 2
     _prompt, batch_payload = client.calls[0]
-    assert set(batch_payload.keys()) == {"items"}
+    assert set(batch_payload.keys()) == {"items", "output_contract"}
     assert [entry["text"] for entry in batch_payload["items"]] == texts[:2]
     _prompt, single_payload = client.calls[1]
     assert single_payload == {"text": texts[2]}  # 独占单元走单条分支
@@ -464,6 +605,36 @@ def test_batch_results_are_written_back_to_cache_per_item(catalog: TagCatalog) -
     replay_second = tagger.tag_one_detail("菜品很新鲜")
     assert replay_second.cached is True
     assert client.call_count == 1
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_cache_hit_preserves_explicit_id_and_passthrough(
+    catalog: TagCatalog, batch_size: int
+) -> None:
+    """热缓存必须回显**本条自己的** `id` / `channel` / `store_id`（`ReviewItem` 契约）。
+
+    缓存预查曾在命中时误用序号 `identifiers[index]`（`r1/r2…`）：import job 用
+    `{job.id}:{row_index}` 作 id 并按它回填，第二次分析同一批行时会整批
+    「结果缺失：模型未返回该行」判失败。`batch_size=1` 也走同一段预查，所以
+    「配置拨回 1」并不能绕过这个回归。
+    """
+    client = AutoBatchClient()
+    tagger = _tagger(catalog, client, batch_size=batch_size)
+    items = [
+        {"id": "job1:7", "text": "上菜太慢", "channel": "美团", "store_id": "s1"},
+        {"id": "job1:8", "text": "菜品很新鲜", "channel": "携程", "store_id": "s2"},
+    ]
+
+    cold = tagger.tag_many(items, concurrency=1)
+    assert [outcome.result.id for outcome in cold] == ["job1:7", "job1:8"]
+    calls_after_cold = client.call_count
+
+    warm = tagger.tag_many(items, concurrency=1)
+    assert [outcome.result.id for outcome in warm] == ["job1:7", "job1:8"]
+    assert [outcome.result.channel for outcome in warm] == ["美团", "携程"]
+    assert [outcome.result.store_id for outcome in warm] == ["s1", "s2"]
+    assert all(outcome.cached for outcome in warm)
+    assert client.call_count == calls_after_cold  # 全部命中，不再调模型
 
 
 # ---------------------------------------------------------------- §6 替身去重
@@ -569,3 +740,59 @@ def test_neutral_batch_results_clear_tags_via_postprocess(catalog: TagCatalog) -
     assert outcomes[0].result.reason == "仅客观陈述"
     assert outcomes[1].result.polarity == POLARITY_NEGATIVE
     assert [tag.detail for tag in outcomes[1].result.tags] == ["上菜慢"]
+
+
+# ---------------------------------------------------------------- 真模型（批量契约）
+
+
+class _RecordingClient:
+    """把真实 `LLMClient` 包一层，记录每次调用入参（用于断言「没有回退」）。"""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.model = getattr(inner, "model", "")
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def generate_json(
+        self,
+        system_prompt: str,
+        user_payload: dict[str, Any],
+        cancellation: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        self.calls.append((system_prompt, dict(user_payload)))
+        return self.inner.generate_json(system_prompt, user_payload, cancellation, **kwargs)
+
+
+@real_model
+def test_real_model_returns_batch_results_contract(catalog: TagCatalog) -> None:
+    """真模型必须按 `output_contract` 回 `{"results": [...]}`，**不能回退**。
+
+    这条守的是 2026-12-07 实测到的缺陷：`prompts/tagger.md` 只描述单条契约，
+    只发 `{"items":...}` 时真模型回单条对象（拿不到 `results` 数组 → 整批回退，
+    每批白烧一次调用）。契约写进 user message 后应为 **1 次**批量调用。
+    """
+    from app.llm.client import LLMClient
+    from app.ota_review.model_profile import resolve_feature_model
+
+    recorder = _RecordingClient(LLMClient(resolve_feature_model(FEATURE_KEY)))
+    tagger = build_tagger(
+        catalog=catalog,
+        client=recorder,
+        cache=ResponseCache(maxsize=8),
+        batch_size=2,
+    )
+
+    outcomes = tagger.tag_many(
+        ["菜有点凉，上菜也慢", "服务员很热情，下次还来"], concurrency=1
+    )
+
+    assert len(recorder.calls) == 1, "批量契约未兑现：发生了逐条回退"
+    assert set(recorder.calls[0][1].keys()) == {"items", "output_contract"}
+    assert [outcome.called_model for outcome in outcomes] == [True, True]
+    assert all(outcome.cached is False for outcome in outcomes)
+    assert all(outcome.result.error is None for outcome in outcomes), [
+        outcome.result.error for outcome in outcomes
+    ]
+    assert outcomes[0].result.polarity == POLARITY_NEGATIVE
+    assert outcomes[1].result.polarity == POLARITY_POSITIVE

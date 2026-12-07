@@ -762,7 +762,7 @@ def test_tag_many_preserves_input_order(catalog: TagCatalog) -> None:
     # 12 条 → 1 次批量调用（省 N-1 次往返）
     assert client.call_count == 1
     _system_prompt, payload = client.calls[0]
-    assert set(payload.keys()) == {"items"}
+    assert set(payload.keys()) == {"items", "output_contract"}
     # 批内 index 从 0 起连续编号，与全局行号解耦
     assert [entry["index"] for entry in payload["items"]] == list(range(12))
     assert [entry["text"] for entry in payload["items"]] == texts

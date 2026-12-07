@@ -68,11 +68,13 @@ key = `tagger_version|catalog_content_sha1|model|sha1(text)|max_tags`。
 ## 批量送评（ARCH-batch-prompt）
 
 `tag_many()` 把未命中缓存且去重后的替身按 `batch_size` 切批、`batch_chars`
-累计超限提前切批，每批一次调用：user message 为 `{"items": [...]}`，返回
-`{"results": [...]}`，按**显式 index** 对齐解析（缺项失败 / 重号保首次 /
-越界丢弃，均不整批作废）；整批解析失败才回退逐条各重试一次。
+累计超限提前切批，每批一次调用：user message 为
+`{"items": [...], "output_contract": ...}`，返回 `{"results": [...]}`，按**显式
+index** 对齐解析（缺项失败 / 重号保首次 / 越界丢弃，均不整批作废）；整批解析
+失败（含「一条可用结果都没有」）才回退逐条各重试一次。
 `prompts/tagger.md` 逐字不变——这是 provider prefix cache 命中的前提，
-也是 batch_size=1 等价性护栏的同一根红线。批量成功后逐条按原文回写缓存，
+也是 batch_size=1 等价性护栏的同一根红线；批量契约因此只能写在 user message 的
+`output_contract` 里（见 `BATCH_OUTPUT_CONTRACT`）。批量成功后逐条按原文回写缓存，
 缓存键构成与单条路径完全一致。
 """
 
@@ -164,6 +166,22 @@ DEFAULT_PROMPT_BATCH_CHARS = 6000
 
 #: 批量解析缺项时该条的失败文案（§3，服务层与测试都按它识别「模型漏回」）。
 MISSING_RESULT_MESSAGE = "结果缺失：模型未返回该行"
+
+#: 批量 user message 里的**输出契约**。
+#:
+#: 为什么契约必须写在 user message 而不是 system prompt：`prompts/tagger.md`
+#: 只描述单条契约（输出 `{"polarity":...}`），逐字不改是 provider prefix cache
+#: 命中的前提（见文件头「批量送评」）。真模型收到 `{"items":[...]}` 却没有契约时，
+#: 会按 system prompt 回一个单条对象——`_run_batch` 拿不到 `results` 数组，整批
+#: 回退逐条，每批白烧一次调用（2026-12-07 用现网模型实测：2 条 / 20 条批量请求
+#: 均只回单条对象）。把契约放进 user message 后同一模型稳定返回 `results` 数组。
+BATCH_OUTPUT_CONTRACT = (
+    "这是多条评价的批量标注任务。请只输出一个 JSON 对象，格式为 "
+    '{"results":[{"index":0,"polarity":"正向|负向|中性","reason":"一句话依据",'
+    '"tags":[{"detail":"明细名"}]}]}。'
+    "results 必须与 items 一一对应、条数相同；每条都要带回它在 items 里的整数 index，"
+    "不要漏项、不要合并，也不要把多条评价并成一条结论。"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -438,11 +456,16 @@ class Tagger:
     def _call_model_batch(
         self, client: Any, texts: Sequence[str], *, sink: SpanSink | None = None
     ) -> Any:
-        """批量调用（§2）：user message 为 `{"items": [{"index": 0, "text": ...}, ...]}`。
+        """批量调用（§2）：user message 为
+        `{"items": [{"index": 0, "text": ...}, ...], "output_contract": ...}`。
 
         system prompt 仍逐字用 `prompts/tagger.md` 原文——这是 provider prefix cache
         命中的前提，**绝不为批量模式改写一个字**。批内 index 从 0 起连续编号
         （与全局行号解耦，避免模型见到大数字出错）。
+
+        `output_contract` 是批量契约的唯一载体（见 `BATCH_OUTPUT_CONTRACT`）：
+        system prompt 只描述单条输出，不把「回 `results` 数组」写进 user message
+        的话，真模型会按 system prompt 回单条对象，整批走回退。
         """
         from app.observability.spans import llm_operation
 
@@ -450,7 +473,8 @@ class Tagger:
             "items": [
                 {"index": position, "text": text}
                 for position, text in enumerate(texts)
-            ]
+            ],
+            "output_contract": BATCH_OUTPUT_CONTRACT,
         }
         with _bind_sink(sink), llm_operation(LLM_OPERATION):
             return client.generate_json(self.system_prompt, payload)
@@ -480,9 +504,9 @@ class Tagger:
         **批量送评（ARCH-batch-prompt）**：替身里缓存命中的条目直接取缓存结果、
         不参与拼批（不占 index、不占 chars 配额，§6）；其余条目按 `batch_size`
         切批、按 `batch_chars` 累计超限提前切批，每批一次调用返回 `results` 数组，
-        显式 index 对齐解析（缺项/重号/越界逐条降级，§3），整批解析失败才回退
-        逐条各重试一次（§4）。`batch_size=1` 时所有单元都是单条单元，
-        逐字走既有单条分支（§9 等价性护栏）。
+        显式 index 对齐解析（缺项/重号/越界逐条降级，§3），整批解析失败或
+        「零可用结果」才回退逐条各重试一次（§4）。`batch_size=1` 时所有单元都是
+        单条单元，逐字走既有单条分支（§9 等价性护栏）。
         """
         identifiers = [_identifier_at(index, review_id_prefix) for index in range(len(items))]
         outcomes: list[TagOneOutcome | None] = [None] * len(items)
@@ -522,7 +546,10 @@ class Tagger:
             # ① 缓存命中的替身直接取结果，不参与拼批（§6：不占 index / chars 配额）
             to_run: list[_PendingItem] = []
             for index in representatives:
-                _identifier, raw_text, channel, store_id = _unpack_item(
+                # 缓存命中也要用**本条自己的 id**（`ReviewItem.id` 原样回显契约）：
+                # 这里曾误用序号 `identifiers[index]`，热缓存下导入任务按
+                # `{job.id}:{row_index}` 回填会全部查不到 → 整批行被标失败。
+                identifier, raw_text, channel, store_id = _unpack_item(
                     items[index], identifiers[index]
                 )
                 text = normalize_text(raw_text)
@@ -533,7 +560,7 @@ class Tagger:
                     outcomes[index] = TagOneOutcome(
                         result=_clone_result(
                             cached.result,
-                            identifier=identifiers[index],
+                            identifier=identifier,
                             text=text,
                             channel=channel,
                             store_id=store_id,
@@ -620,7 +647,8 @@ class Tagger:
         """跑一个批量单元：一次调用 + 显式 index 对齐解析 + 逐条缓存回写（§3/§6）。
 
         返回 `{全局下标: outcome}`。单条失败（缺项）不触发回退；只有解析层面的
-        整批失败——模型调用异常 / 返回不是 JSON 对象 / 没有 `results` 数组——
+        整批失败——模型调用异常 / 返回不是 JSON 对象 / 没有 `results` 数组 /
+        `results` 里**一条可用结果都没有**（空数组、全部缺 index 或越界）——
         才回退逐条路径各重试一次（§4）。
         """
         texts = [entry.text for entry in unit.entries]
@@ -672,6 +700,18 @@ class Tagger:
                 )
                 continue
             mapped[position] = entry
+
+        # 一条可用结果都没有 = 解析层面的整批失败（§4）：`results: []`、模型忘了
+        # 回 index、或 index 全是字符串/越界。此时若按 §3 逐条降级，整批会全部落
+        # 「结果缺失」且**不重试**——对「只会单条形状」的模型本来回退一次就能救回
+        # 全部条目。部分可用时仍按 §3 逐条降级，不回退。
+        if not mapped:
+            logger.warning(
+                "ota review batch produced no usable result, falling back to "
+                "per-item (size=%d)",
+                len(texts),
+            )
+            return self._fallback_single(unit, items, identifiers, sink=sink)
 
         produced: dict[int, TagOneOutcome] = {}
         for position, entry_item in enumerate(unit.entries):
