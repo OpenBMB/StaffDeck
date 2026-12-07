@@ -435,35 +435,34 @@ def test_preview_header_only_file_surfaces_empty_sheet_with_rows_message(
     assert _job_count(harness.engine) == 0
 
 
-def test_header_row_beyond_scan_window_is_not_rescued_by_manual_map(
+def test_header_row_beyond_scan_window_is_rescued_by_manual_map(
     harness: Harness,
 ) -> None:
-    """**已知功能缺口**：表头行在第 5 行之后时，手工映射也救不了——请连读本 docstring。
+    """表头在第 7 行：自动识别仍只扫前 5 行，手工映射则扫整表——两侧边界都在本用例里。
 
-    `_find_header_row` 的扫描窗是硬上限（`min(MAX_HEADER_SCAN_ROWS=5, max_row)`），
-    而 `override` 只影响**正文候选列**（`_content_candidates`），**不影响扫描窗**。
-    所以「表头行在第 7 行」这类文件：不带映射 → `EMPTY_SHEET`；手工指定 content 后
-    重试 → **同一个 `EMPTY_SHEET`、同一句 detail**。前端引导语里的「可手工指定各列
-    后重试」在该场景下是**空承诺**，弹窗内没有任何自救路径。
+    分界线在 `_find_header_row`：`override is None` 时扫描窗是
+    `min(MAX_HEADER_SCAN_ROWS=5, max_row)`；`override is not None` 时扫整表。放宽只对
+    手工映射生效，因为列名已由用户明确指定、候选取集只有一个归一化表头，**不存在
+    「把多级标题/前置说明行误认成表头」的风险**；自动识别必须维持 5 行窗，否则标题行
+    照样布满文字、`MIN_HEADER_FILL_RATIO` 挡不住。
 
-    本用例的作用是把缺口钉成可执行证据（而不是让它在 issue 里靠口头描述）：
-    * 现在两条路径必须给出**完全相同**的码，说明「改列」不改变结果；
-    * 将来若做了「override 存在时按需扩大扫描窗」，本用例会红——那是**预期内的红**，
-      届时把第 2 段断言改成正向成功，并把 detail 断言换成对新行为的描述即可；
-    * 修法方向（供 ticket 参考）：`override is not None` 时把窗口放到首个非空行之后
-      若干行、或整表扫到第一个含该表头的行。`override` 场景下扩大窗口是安全的，
-      因为用户已明确指定列名，不存在「误选一行当表头」的风险；无 override 时则应
-      保持 5 行窗口以免误判。
+    因此本用例有两半，缺一不可：
+    * 前半：同一文件**不带映射**仍然 400 `IMPORT_EMPTY_SHEET` + detail 含「未在前 5 行」
+      —— 钉死「放宽没有漏到自动识别路径」，这是回归护栏；
+    * 后半：带 `column_map_json` 预览 → 200，识别结果与真实数据行数都对 —— 证明手工
+      映射确实拿到了自救路径。
     """
 
     data = _workbook_bytes(_headers_of(MEITUAN_BYTES), blank_rows_before=6)  # 表头在第 7 行
     token = _token("user_a", TENANT_A)
 
+    # 前半：自动识别仍是 5 行窗（放宽绝不能漏到这条路径）。
     auto = _preview(harness.client, token, data=data, filename="preamble.xlsx")
     assert auto.status_code == 400, auto.text
     assert auto.headers["X-Error-Code"] == "IMPORT_EMPTY_SHEET"
-    assert "未在前" in auto.json()["detail"]
+    assert "未在前 5 行" in auto.json()["detail"]
 
+    # 后半：手工映射扫整表，表头在第 7 行也能救回来。
     manual = _preview(
         harness.client,
         token,
@@ -471,11 +470,45 @@ def test_header_row_beyond_scan_window_is_not_rescued_by_manual_map(
         filename="preamble.xlsx",
         column_map_json=json.dumps({"content": "评价", "score_parser": "float_0_5"}),
     )
-    assert manual.status_code == 400, manual.text
-    assert manual.headers["X-Error-Code"] == auto.headers["X-Error-Code"]
-    # 关键断言：手工指定正文列后连 detail 都一模一样，证明「重试」是空转。
-    assert manual.json()["detail"] == auto.json()["detail"]
+    assert manual.status_code == 200, manual.text
+    payload = manual.json()
+    assert payload["profile"]["id"] == "manual"
+    assert payload["column_map"]["content"] == "评价"
+    # 表头在 7 行、数据从第 8 行起共 1 行：证明定位到的是真表头而非别的行。
+    assert payload["total_rows"] == 1
+    assert payload["headers"] and payload["headers"][0] == "评价ID"
+
+    # 预览仍不建单。
     assert _job_count(harness.engine) == 0
+
+
+def test_import_rescues_header_beyond_scan_window_with_manual_map(
+    harness: Harness,
+) -> None:
+    """建单路径与预览同构：表头在第 7 行 + 手工映射 → 真能建出任务与行。
+
+    预览成功只证明「能解析」，建单要证明「能落地」：job 与 rows 都得写进库。
+    """
+
+    data = _workbook_bytes(_headers_of(MEITUAN_BYTES), blank_rows_before=6)
+    column_map_json = json.dumps({"content": "评价", "score_parser": "float_0_5"})
+    response = _upload(
+        harness.client,
+        _token("user_a", TENANT_A),
+        data=data,
+        filename="preamble.xlsx",
+        column_map_json=column_map_json,
+    )
+    assert response.status_code == 200, response.text
+    job = response.json()["job"]
+    assert job["total_rows"] == 1
+    assert job["status"] == "queued"
+    assert job["metadata_json"]["profile_id"] == "manual"
+    assert job["metadata_json"]["column_map"]["content"] == "评价"
+    # 行确实落库了，不只是计数：excel_row 是第 8 行（表头第 7 行下一行）。
+    rows = _rows(harness.engine, job["id"])
+    assert len(rows) == 1
+    assert rows[0].excel_row == 8
 
 
 def test_preview_column_map_header_missing_returns_400(harness: Harness) -> None:

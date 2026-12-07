@@ -130,10 +130,24 @@ def _find_header_row(
     registry: Any,
     override: OtaReviewImportColumnMap | None = None,
 ) -> tuple[int, list[str]]:
-    """在前 5 行找表头行，返回 ``(物理行号, 原表头列表)``。
+    """找表头行，返回 ``(物理行号, 原表头列表)``。扫描窗按路径分界：
+
+    * **自动识别**（`override is None`）：只扫前 ``MAX_HEADER_SCAN_ROWS`` 行。表头必然
+      在开头几行，往下扫会把「多级标题 / 前置说明行」误认成表头——那些行往往也布满
+      文字，`MIN_HEADER_FILL_RATIO` 挡不住它们。
+    * **手工映射**（`override is not None`）：扫整表。列名已由用户明确指定，候选取集
+      只有一个归一化表头，**不存在误判风险**：只要某个填充率合格的行里出现了这个列名，
+      它就是表头。带前置说明行/多级表头的导出很常见，5 行窗会让这类文件「导不进来，
+      而且手工映射也救不了」。
 
     `registry` 只需要提供 `.profiles`；第三个参数是 T14 为 P1 手工映射追加的
     可选入参，不传时行为与架构 §3.7 的两参数签名一致。
+
+    成本：override 路径是**整表扫描**（命中即返回，命中前的行都要读）。它的上限由
+    文件字节数兜底——`_validate_upload()` 在解析前就按 `ota_review_import_max_bytes`
+    拒掉超大文件；行数上限 `ota_review_import_max_rows` 是在解析**之后**才校验的，
+    不构成扫描成本的前置约束。所以这里不需要额外的行数短路：一旦实测出现「大文件 +
+    手工映射」的耗时问题，应当先看字节上限，而不是怀疑本函数的窗。
     """
 
     candidates = _content_candidates(registry, override)
@@ -142,10 +156,15 @@ def _find_header_row(
             400, ERR_IMPORT_EMPTY_SHEET, "无法定位表头：列映射注册表没有正文表头"
         )
 
-    max_row = ws.max_row or MAX_HEADER_SCAN_ROWS
-    for row_no, row in enumerate(
-        ws.iter_rows(min_row=1, max_row=min(MAX_HEADER_SCAN_ROWS, max_row)), start=1
-    ):
+    # 无 override 时逐字保持原语义（`min(常量, max_row or 常量)`），不得放宽；
+    # 有 override 时按 `ws.max_row` 扫到表尾；`max_row` 为 None（read_only 且缺
+    # dimension 信息）就交给迭代器自然结束，否则又会退回 5 行窗、让放宽失效。
+    if override is not None:
+        scan_limit = ws.max_row
+    else:
+        scan_limit = min(MAX_HEADER_SCAN_ROWS, ws.max_row or MAX_HEADER_SCAN_ROWS)
+
+    for row_no, row in enumerate(ws.iter_rows(min_row=1, max_row=scan_limit), start=1):
         values = [_cell_to_text(cell) for cell in row]
         last = max((index for index, value in enumerate(values) if value.strip()), default=-1)
         if last < 0:
@@ -157,6 +176,13 @@ def _find_header_row(
         if any(normalize_header(value) in candidates for value in headers if value.strip()):
             return row_no, headers
 
+    # 手工映射已经扫过整表，再说「未在前 N 行」就是假话，文案要如实。
+    if override is not None:
+        raise OtaReviewError(
+            400,
+            ERR_IMPORT_EMPTY_SHEET,
+            f"整表未找到表头行：手工指定的正文列「{override.content}」在任何一行都没有出现",
+        )
     raise OtaReviewError(
         400,
         ERR_IMPORT_EMPTY_SHEET,
