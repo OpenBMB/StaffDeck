@@ -10,13 +10,14 @@
 - 非草稿 PR 还会构建四个平台的未签名安装包；草稿仅跑 OSS 检查，不读取签名凭据。
 - 原 `release` 工作流继续接受 `v*` 或数字开头的 tag，以及 `workflow_dispatch`。
 - 发布前先通过同一套 OSS 检查，再分别构建 macOS arm64/x86_64、Windows x64、Linux x64。
-- Node 构建工具和随安装包提供的 Node 均为 22.19.0，满足 Harness 的运行时要求。
+- 构建工具和主执行服务使用 Node 22.19.0。macOS 和 Windows 的电脑工具使用独立的 Node 24，Linux 使用 X11 原生助手。
+- 手工构建和 tag 构建都从各自的安装包验收平台专用组件、登录、CLI、个人分身与本地资料问答。Linux 同时检查 DEB 和 AppImage。
 - macOS 先读取文件头筛选原生代码候选，再执行完整的 `file` / `lipo` 架构校验，
   避免为 Node 依赖中的每个普通资源启动子进程；签名仍处理所有真实 Mach-O 文件。
 - 每个平台先执行 `prepare.py --without-backend` 构建前端和运行时，原生脚本再安装
   后端及本地 SDK，使用 `SKIP_FRONTEND=1` 复用已验证的前端产物。
 - 原生包同时携带桌面入口和 `staffdeck-cli`。发布检查会执行 CLI 帮助、员工列表及登录验收。
-- macOS 和 Windows x64 安装包默认附带 StaffDeck Computer Use，底层使用固定版本的 DeepSeek Harness。
+- macOS 和 Windows x64 安装包默认附带 StaffDeck Computer Use。
   在本机的个人聊天中选择「操作电脑」，然后授权目标应用。macOS 首次使用还要为 StaffDeck Computer Use
   开启辅助功能和屏幕录制。
 - Linux x64 的 DEB 和 AppImage 自带 X11 窗口助手。授权窗口后可截图、点击以及输入当前键盘布局支持的文字。

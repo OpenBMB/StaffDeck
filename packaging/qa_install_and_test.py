@@ -2,6 +2,7 @@
 
 import os
 import platform
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,34 @@ def smoke(server, cli):
     assert server.is_file() and cli.is_file()
     run(sys.executable, ROOT / "packaging/smoke_oss.py", "--server", server, "--cli", cli,
         "--restart-with-cli", "--qa-features", timeout=1000)
+
+
+def verify_computer_use_payload(payload: Path) -> None:
+    platform_files = {
+        "darwin": ("node", "staffdeck-cua.patch.yml", "StaffDeck Computer Use.app/Contents/Info.plist"),
+        "win32": ("node.exe", "staffdeck-cua-windows.patch.yml", "windows/StaffDeck Computer Use.exe"),
+        "linux": ("staffdeck-computer-use",),
+    }
+    required = platform_files[sys.platform]
+    foreign = {
+        name.split("/")[0]
+        for system, paths in platform_files.items()
+        if system != sys.platform
+        for name in paths
+    }
+    missing = [name for name in required if not (payload / name).is_file()]
+    unexpected = sorted(name for name in foreign if (payload / name).exists())
+    if missing or unexpected:
+        raise RuntimeError(
+            f"Invalid desktop payload for {sys.platform}: missing={missing}, unexpected={unexpected}"
+        )
+    if sys.platform == "darwin":
+        bundle = payload / "StaffDeck Computer Use.app"
+        metadata = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        if metadata.get("CFBundleIdentifier") != "ai.staffdeck.desktop.computer-use":
+            raise RuntimeError("The macOS installer has the wrong desktop helper identity.")
+        run("codesign", "--verify", "--deep", "--strict", bundle)
+    print(f"Verified StaffDeck Computer Use payload for {sys.platform}/{platform.machine()}", flush=True)
 
 
 def native_tools(payload):
@@ -46,6 +75,7 @@ def verify_installer(directory):
         finally:
             run("hdiutil", "detach", mount)
         run("codesign", "--verify", "--deep", "--strict", app)
+        verify_computer_use_payload(app / "Contents/Resources/computer-use")
         native = app / "Contents" / "MacOS"
         smoke(native / "staffdeck", native / "staffdeck-cli")
         return
@@ -62,29 +92,24 @@ def verify_installer(directory):
                 print("Windows installer diagnostic tail:", flush=True)
                 print("\n".join(log.read_text(encoding="utf-8-sig", errors="replace")
                                 .splitlines()[-35:]), flush=True)
-            if os.environ.get("STAFFDECK_QA_DIAGNOSE_WINDOWS") != "1":
-                raise
-            location = Path(os.environ["LOCALAPPDATA"]) / "Programs/StaffDeck"
-            print("Retrying the same installer at its default per-user location.", flush=True)
-            try:
-                run(installer, *quiet)
-            except subprocess.CalledProcessError:
-                if log.is_file():
-                    print("\n".join(log.read_text(encoding="utf-8-sig", errors="replace")
-                                    .splitlines()[-35:]), flush=True)
-                raise
+            raise
+        payload = location / "computer-use"
+        verify_computer_use_payload(payload)
         smoke(location / "staffdeck.exe", location / "staffdeck-cli.exe")
-        native_tools(location / "computer-use")
+        native_tools(payload)
         return
 
     deb = directory / "deb"
     run("dpkg-deb", "-x", OUT / "StaffDeck-linux-x86_64.deb", deb)
     binary = deb / "opt/staffdeck"
+    verify_computer_use_payload(binary / "computer-use")
     smoke(binary / "staffdeck", binary / "staffdeck-cli")
     run(OUT / "StaffDeck-linux-x86_64.AppImage", "--appimage-extract", cwd=directory)
     image = directory / "squashfs-root"
+    payload = image / "usr/lib/staffdeck/computer-use"
+    verify_computer_use_payload(payload)
     smoke(image / "AppRun", image / "usr/bin/staffdeck-cli")
-    native_tools(image / "usr/lib/staffdeck/computer-use")
+    native_tools(payload)
 
 
 if __name__ == "__main__":
