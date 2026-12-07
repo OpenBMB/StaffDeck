@@ -63,19 +63,23 @@ def native_tools(payload):
         "backend/tests/test_computer_use_native.py", env=env)
 
 
-def wait_for_windows_helper(payload: Path) -> None:
-    # The per-user helper stays alive briefly after its last connection closes.
-    # Wait only for the process loaded from this test installation.
+def stop_windows_test_helper(payload: Path) -> None:
+    # The shared helper can outlive its last client and hold the test DLLs open.
+    # Stop only the executable from this disposable installation.
     helper = payload / "windows/StaffDeck Computer Use.exe"
     script = """
 $helpers = Get-Process -Name 'StaffDeck Computer Use' -ErrorAction SilentlyContinue |
   Where-Object { $_.Path -eq $env:STAFFDECK_QA_HELPER_PATH }
-if ($helpers) {
-  $helpers | Wait-Process -Timeout 45 -ErrorAction Stop
+foreach ($helper in $helpers) {
+  if ($helper.HasExited) { continue }
+  $helper.Kill()
+  if (-not $helper.WaitForExit(10000)) {
+    throw 'The Windows test helper is still running.'
+  }
 }
 """
     run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
-        env={**os.environ, "STAFFDECK_QA_HELPER_PATH": str(helper.resolve())}, timeout=55)
+        env={**os.environ, "STAFFDECK_QA_HELPER_PATH": str(helper.resolve())}, timeout=25)
 
 
 def verify_installer(directory):
@@ -115,7 +119,7 @@ def verify_installer(directory):
         try:
             native_tools(payload)
         finally:
-            wait_for_windows_helper(payload)
+            stop_windows_test_helper(payload)
         return
 
     deb = directory / "deb"
