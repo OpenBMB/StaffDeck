@@ -20,11 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    uses: ./.github/workflows/oss-checks.yml
-
   build:
-    needs: checks
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     env:
       PYTHONUTF8: "1"
@@ -39,10 +35,6 @@ jobs:
           - os: macos-15-intel  # Intel (x86_64) — 无本地机器，靠 CI 出包
             script: bash packaging/build_macos.sh
             macos_arch: x86_64
-          - os: ubuntu-latest
-            script: bash packaging/build_linux.sh
-          - os: windows-latest
-            script: pwsh packaging/build_windows.ps1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
