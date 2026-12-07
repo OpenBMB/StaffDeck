@@ -46,6 +46,8 @@ def require_agent_scope_viewer(
     row = db.get(AgentProfile, agent_id)
     if not row or row.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Agent not found")
+    if row.is_personal_twin and not agent_owned_by_user(row, current_user):
+        raise HTTPException(status_code=403, detail="Cannot access this staff's private resources")
     if (
         is_admin_user(current_user)
         or row.is_overall
@@ -96,3 +98,11 @@ def ensure_agent_scope_manager(
 def agent_owned_by_user(row: AgentProfile, user: User) -> bool:
     metadata = row.metadata_json or {}
     return metadata.get("owner_user_id") == user.id
+
+
+def personal_twin_shared_with(row: AgentProfile, user_id: str) -> bool:
+    metadata = row.metadata_json or {}
+    return (
+        row.is_personal_twin and metadata.get("owner_user_id") != user_id
+        and user_id in (metadata.get("shared_user_ids") or ())
+    )

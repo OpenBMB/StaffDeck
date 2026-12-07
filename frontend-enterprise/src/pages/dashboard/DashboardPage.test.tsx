@@ -51,7 +51,7 @@ beforeEach(() => {
 it('lets the twin owner refresh the saved sources and review the profile before syncing', async () => {
   const owner = { id: 'user-1', tenant_id: 'tenant_demo', username: 'demo', role: 'member' as const };
   const link = 'https://example.feishu.cn/wiki/Abc12345';
-  const sources = [{ kind: 'feishu', title: '交接手册', url: link }];
+  const sources = [{ kind: 'feishu', title: '交接手册', url: link, revision: '1' }];
   const twin = {
     ...agent,
     metadata: { owner_user_id: owner.id, personal_twin: true, personal_twin_learning: { sources } },
@@ -62,6 +62,10 @@ it('lets the twin owner refresh the saved sources and review the profile before 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/api/enterprise/agents?')) return jsonResponse([twin]);
+    if (url.includes('/personal-twin/feishu?')) return jsonResponse({
+      connected: true, can_connect: true, name: 'Demo',
+      cloud: { enabled: true, documents: { [link]: { revision: '2', available: true } } },
+    });
     if (url.endsWith(`/personal-twin/prepare?agent_id=${twin.id}`)) {
       preparations.push(JSON.parse(String(init?.body)));
       return jsonResponse({
@@ -84,12 +88,14 @@ it('lets the twin owner refresh the saved sources and review the profile before 
     <DashboardPage currentUser={owner} />
   </MemoryRouter></TooltipProvider></I18nProvider>);
   fireEvent.click(await screen.findByRole('button', { name: '同步自己' }));
-  expect(screen.getByLabelText<HTMLTextAreaElement>(/飞书文档链接/).value).toBe(link);
+  expect(screen.getByText('交接手册')).toBeTruthy();
+  expect(await screen.findByText('云端有更新')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '读取工作资料' }));
   const habits = await screen.findByLabelText<HTMLTextAreaElement>('做事和沟通习惯');
   expect(habits.value).toBe('先列风险');
   expect(preparations).toEqual([{
-    tenant_id: twin.tenant_id, files: [], feishu_urls: [link], locale: 'zh-CN',
+    tenant_id: twin.tenant_id, files: [], feishu_urls: [link],
+    retained_local_titles: [], auto_sync_cloud: true, locale: 'zh-CN',
   }]);
   expect(saves).toEqual([]);
   fireEvent.change(habits, { target: { value: '先列风险，再写接手人。' } });

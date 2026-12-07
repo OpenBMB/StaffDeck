@@ -10,19 +10,23 @@ from app.agents.branching import (
     ensure_agent_private_knowledge_branch, ensure_knowledge_base_version, knowledge_version_for_upload,
     visible_knowledge_base_versions, visible_published_skills,
 )
-from app.agents import twin_learning
+from app.agents import twin_cloud, twin_learning
 from app.agents.schema import AgentProfileCreateRequest, AgentProfileUpdateRequest
-from app.agents.twin_schema import TwinLearningRequest, TwinSyncRequest
+from app.agents.twin_schema import (
+    TwinCloudSyncRequest, TwinLearningRequest, TwinSharingRequest, TwinSyncRequest,
+)
 from app.api import agents, knowledge, scheduled_tasks
 from app.db.models import (
     AgentProfile, AgentResourceBinding, GeneralSkill, KnowledgeBase, KnowledgeIngestJob,
-    ModelConfig, ScheduledTaskRun, Tenant, User, utc_now,
+    ModelConfig, PersonalTwinCloudSync, ScheduledTaskRun, Tenant, User, utc_now,
 )
 from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
-from app.lark_cli import documents
+from app.lark_cli import documents, personal
 from app.lark_cli.runner import LarkCliResult, LarkCliRunError
 from app.scheduled_tasks.schema import ScheduledTaskCreateRequest
 from staffdeck_harness.composition.projection import agent_ref
+from staffdeck_harness.composition.local_sources import LocalStaffSource, LocalSopSource
+from staffdeck_harness.contracts.sources import SourceContext
 from staffdeck_harness.security.oss_local import LocalIdentity, LocalPep
 
 
@@ -88,6 +92,163 @@ def test_personal_twin_reuses_staff_profile_and_is_owner_only(db: Session):
     assert updated.persona_prompt == "Lead with open risks"
     assert updated.metadata["personal_twin"] is True
     assert updated.metadata["published_to_gallery"] is False
+
+
+def test_twin_sharing_grants_only_chat_and_can_be_revoked(db: Session):
+    twin = create_twin(db)
+    owner = db.get(User, "owner")
+    reader = db.get(User, "reader")
+    admin = db.get(User, "admin")
+    sharing = TwinSharingRequest(tenant_id=twin.tenant_id, user_ids=[reader.id])
+    with pytest.raises(HTTPException) as forbidden:
+        agents.set_personal_twin_sharing(twin.id, sharing, db, admin)
+    assert forbidden.value.status_code == 403
+    row = db.get(AgentProfile, twin.id)
+    row.metadata_json = {**row.metadata_json, "personal_twin_learning": {"sources": [
+        {"kind": "feishu", "url": "https://example.feishu.cn/wiki/Abc12345", "title": "Private work"},
+    ]}}
+    db.add(row)
+    db.commit()
+    assert agents.set_personal_twin_sharing(twin.id, sharing, db, owner).metadata["shared_user_ids"] == [reader.id]
+
+    chat = agents.list_chat_agents(twin.tenant_id, reader, db)
+    assert [item.id for item in chat] == [twin.id]
+    assert chat[0].metadata["directory_access"]["can_manage"] is False
+    assert chat[0].metadata.get("personal_twin_learning") is None
+    assert chat[0].persona_prompt is None
+    assert not chat[0].resources
+    assert not agents.list_agents(twin.tenant_id, db, reader)
+    assert agents.use_chat_agent(twin.id, twin.tenant_id, reader, db).id == twin.id
+    with pytest.raises(HTTPException):
+        agents.get_agent(twin.id, twin.tenant_id, db, reader)
+
+    context = SourceContext(twin.tenant_id, twin.id, user_id=reader.id)
+    ref = LocalStaffSource(db).reference(context)
+    assert LocalPep().authorize(LocalIdentity().from_user(reader), "staff", "use", ref).allowed
+    composition = LocalStaffSource(db).resolve(context)
+    assert composition.persona and "Lead with completed work" in composition.persona
+    assert not composition.metadata
+    assert not composition.capabilities and not composition.channels
+    assert LocalSopSource(db).resolve(context, composition) == ()
+
+    agents.set_personal_twin_sharing(twin.id, sharing.model_copy(update={"user_ids": []}), db, owner)
+    with pytest.raises(HTTPException):
+        agents.use_chat_agent(twin.id, twin.tenant_id, reader, db)
+    assert not agents.list_chat_agents(twin.tenant_id, reader, db)
+
+
+def test_twin_batches_more_than_four_documents_without_dropping_any(db: Session, monkeypatch):
+    db.add(ModelConfig(
+        tenant_id="tenant_demo", name="Default", model="test-model",
+        api_key_encrypted="test", is_default=True,
+    ))
+    db.commit()
+    sent = []
+
+    class Model:
+        def __init__(self, _config):
+            pass
+
+        def generate_json(self, _prompt, payload):
+            sent.append(payload)
+            return {"profile": {"focus": "Review handoffs"}, "workflows": [], "skills": []}
+
+    monkeypatch.setattr(twin_learning, "LLMClient", Model)
+    monkeypatch.setattr(twin_learning, "MATERIAL_BATCH_CHARACTERS", 100)
+    files = [{"name": f"{i}.txt", "text": str(i) * 34} for i in range(6)]
+    draft = agents.prepare_personal_twin(
+        TwinLearningRequest(tenant_id="tenant_demo", files=files), None, db, db.get(User, "owner"),
+    )
+    assert len(sent) == 3
+    assert sent[1]["draft_from_earlier_materials"]["profile"]["focus"] == "Review handoffs"
+    pieces = [part for batch in sent for part in batch["work_materials"]]
+    for file in files:
+        assert "".join(part["text"] for part in pieces if part["title"] == file["name"]) == file["text"]
+    assert [item.title for item in draft.sources] == [file["name"] for file in files]
+
+
+def test_twin_cloud_worker_checks_selected_links_and_keeps_accepted_version(db: Session, monkeypatch):
+    twin = create_twin(db)
+    profile = (Path("fake-cli"), Path("owner-home"), "")
+    calls = []
+    queued = []
+    link = "https://example.feishu.cn/wiki/Abc12345"
+    row = db.get(AgentProfile, twin.id)
+    row.metadata_json = {**row.metadata_json, "personal_twin_learning": {"sources": [
+        {"kind": "local", "title": "notes.md"},
+        {"kind": "feishu", "title": "Current guide", "url": link, "revision": "6"},
+    ]}}
+    db.add(row)
+    db.commit()
+    monkeypatch.setattr(twin_cloud, "engine", db.get_bind())
+    monkeypatch.setattr(twin_cloud, "personal_cli", lambda _db, **kw: (calls.append(kw), profile)[1])
+    monkeypatch.setattr(twin_cloud, "personal_feishu_identity", lambda *_: personal.PersonalFeishuIdentity("pid", "Owner"))
+    monkeypatch.setattr(
+        twin_cloud, "read_feishu_revision", lambda *args: (calls.append(args[-1]), "7")[1],
+    )
+    monkeypatch.setattr(twin_cloud, "enqueue_async_job", lambda _, run, *args: queued.append((run, args)))
+    request = TwinCloudSyncRequest(tenant_id=twin.tenant_id, enabled=True)
+    owner = db.get(User, "owner")
+    agents.set_personal_twin_cloud_sync(twin.id, request, db, owner)
+
+    scheduled = db.get(PersonalTwinCloudSync, twin.id)
+    scheduled.next_check_at = utc_now()
+    db.add(scheduled)
+    db.commit()
+    before = db.get(AgentProfile, twin.id).updated_at
+    twin_cloud.enqueue_due_cloud_checks()
+    twin_cloud.enqueue_due_cloud_checks()
+    assert len(queued) == 1
+    run, args = queued.pop()
+    run(*args)
+    db.expire_all()
+    assert calls[-2:] == [
+        {"tenant_id": twin.tenant_id, "user_id": owner.id, "agent_id": twin.id}, link,
+    ]
+    assert twin_cloud.cloud_sync_state(db, twin.id)["documents"][link]["revision"] == "7"
+    assert db.get(AgentProfile, twin.id).updated_at == before
+    assert db.get(AgentProfile, twin.id).metadata_json["personal_twin_learning"]["sources"][1]["revision"] == "6"
+
+    scheduled = db.get(PersonalTwinCloudSync, twin.id)
+    scheduled.next_check_at = utc_now()
+    db.add(scheduled)
+    db.commit()
+    twin_cloud.enqueue_due_cloud_checks()
+    run, args = queued.pop()
+    monkeypatch.setattr(twin_cloud, "personal_feishu_identity", lambda *_: personal.PersonalFeishuIdentity("changed", "Other"))
+    count = calls.count(link)
+    run(*args)
+    db.expire_all()
+    assert twin_cloud.cloud_sync_state(db, twin.id)["needs_connection"]
+    assert calls.count(link) == count
+    agents.set_personal_twin_cloud_sync(twin.id, request.model_copy(update={"enabled": False}), db, owner)
+    assert not twin_cloud.cloud_sync_state(db, twin.id)["enabled"]
+
+
+def test_personal_feishu_device_login_uses_only_the_requesting_users_home(db: Session, monkeypatch):
+    monkeypatch.setattr(personal, "personal_cli", lambda _db, **kw: (Path("lark"), Path(kw["user_id"]), ""))
+    seen = []
+
+    def run(_binary, home, argv, **_options):
+        seen.append((home.name, argv))
+        if "--no-wait" in argv:
+            return LarkCliResult(0, "", "", {"ok": True, "data": {
+                "device_code": "proof", "verification_url": "https://accounts.feishu.cn/device",
+            }})
+        if "--device-code" in argv:
+            assert home == Path("owner") and argv[3] == "proof"
+            return LarkCliResult(0, "", "", {"ok": True})
+        return LarkCliResult(0, "", "", {"appId": "app", "identities": {"user": {
+            "available": True, "openId": "owner-feishu-id", "userName": "Owner",
+        }}})
+
+    monkeypatch.setattr(personal, "run_lark_cli", run)
+    url = personal.start_feishu_login(db, "tenant_demo", "owner")
+    with pytest.raises(LarkCliRunError):
+        personal.finish_feishu_login(db, "tenant_demo", "reader")
+    assert personal.finish_feishu_login(db, "tenant_demo", "owner").name == "Owner"
+    assert url == "https://accounts.feishu.cn/device"
+    assert {item[0] for item in seen} == {"owner"}
 
 
 def test_twin_creation_learns_profile_and_private_workflows_and_skills_before_save(

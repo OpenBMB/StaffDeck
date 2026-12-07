@@ -8,6 +8,7 @@ import PersonalTwinLearning, {
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, notify } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import type { AgentProfileRead } from '@/types';
+import PersonalTwinSharing from './PersonalTwinSharing';
 
 export default function PersonalTwinSync({
   agent, onSaved,
@@ -54,9 +55,12 @@ export default function PersonalTwinSync({
             </p>
           </div>
         </div>
-        <DialogTrigger asChild>
-          <Button className="bg-[#164a43] text-white hover:bg-[#226055]">{t('同步自己')}</Button>
-        </DialogTrigger>
+        <div className="flex flex-wrap gap-2">
+          <PersonalTwinSharing agent={agent} onSaved={onSaved} />
+          <DialogTrigger asChild>
+            <Button className="bg-[#164a43] text-white hover:bg-[#226055]">{t('同步自己')}</Button>
+          </DialogTrigger>
+        </div>
       </section>
       {open && (
         <DialogContent

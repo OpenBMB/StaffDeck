@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from html import unescape
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlmodel import Session
@@ -22,6 +23,7 @@ class FeishuDocument:
     markdown: str
     source_url: str
     token: str
+    revision: str | None = None
 
 
 def _document_url(url: str) -> tuple[str, str]:
@@ -44,18 +46,13 @@ def _document_url(url: str) -> tuple[str, str]:
     return f"https://{host}/{kind}/{token}", token
 
 
-def read_feishu_document(
-    db: Session, *, tenant_id: str, user_id: str, agent_id: str | None, url: str
-) -> FeishuDocument:
-    source_url, token = _document_url(url)
+def personal_cli(
+    db: Session, *, tenant_id: str, user_id: str, agent_id: str | None = None,
+) -> tuple[Path, Path, str]:
     if not get_settings().lark_cli_enabled:
         raise LarkCliRunError("LARK_CLI_DISABLED", "当前部署未启用飞书文档读取。")
-    try:
-        binary = ensure_lark_cli()
-    except LarkCliProvisionError as exc:
-        raise LarkCliRunError("LARK_CLI_NOT_INSTALLED", str(exc)) from exc
-
     home = user_home_dir(tenant_id, user_id)
+    app_id = ""
     app_secret = ""
     if not configured_app_ids(home):
         error, app_id, app_secret = _resolve_app_credentials(db, tenant_id, agent_id)
@@ -63,14 +60,28 @@ def read_feishu_document(
             raise LarkCliRunError(
                 "FEISHU_AUTH_REQUIRED", "请先在 StaffDeck 中配置飞书应用并以本人身份授权。"
             )
+    try:
+        binary = ensure_lark_cli()
+    except LarkCliProvisionError as exc:
+        raise LarkCliRunError("LARK_CLI_NOT_INSTALLED", str(exc)) from exc
+    if app_id:
         ensure_configured(binary, home, app_id=app_id, app_secret=app_secret)
+    return binary, home, app_secret
+
+
+def _fetch_document(
+    binary: Path, home: Path, source_url: str, secret: str, *, outline: bool = False,
+) -> dict:
+    argv = ["docs", "+fetch", "--doc", source_url, "--doc-format", "markdown", "--as", "user"]
+    if outline:
+        argv.extend(["--scope", "outline"])
 
     result = run_lark_cli(
         binary,
         home,
-        ["docs", "+fetch", "--doc", source_url, "--doc-format", "markdown", "--as", "user"],
+        argv,
         timeout_seconds=45,
-        redact=(app_secret,),
+        redact=(secret,),
     )
     envelope = result.envelope or {}
     if result.exit_code or envelope.get("ok") is not True:
@@ -80,7 +91,18 @@ def read_feishu_document(
         )
     data = envelope.get("data")
     document = data.get("document") if isinstance(data, dict) else None
-    content = document.get("content") if isinstance(document, dict) else None
+    if not isinstance(document, dict):
+        raise LarkCliRunError("FEISHU_INVALID_DOCUMENT", "飞书没有返回可读取的文档。")
+    return document
+
+
+def read_feishu_document(
+    db: Session, *, tenant_id: str, user_id: str, agent_id: str | None, url: str,
+) -> FeishuDocument:
+    source_url, token = _document_url(url)
+    binary, home, secret = personal_cli(db, tenant_id=tenant_id, user_id=user_id, agent_id=agent_id)
+    document = _fetch_document(binary, home, source_url, secret)
+    content = document.get("content")
     if not isinstance(content, str):
         raise LarkCliRunError("FEISHU_INVALID_DOCUMENT", "飞书没有返回可读取的文档正文。")
     markdown = content.strip()
@@ -91,4 +113,14 @@ def read_feishu_document(
         markdown = markdown[title_match.end():].strip()
     if not markdown:
         raise LarkCliRunError("FEISHU_EMPTY_DOCUMENT", "这篇飞书文档没有可入库的正文。")
-    return FeishuDocument(title[:200], markdown, source_url, token)
+    return FeishuDocument(title[:200], markdown, source_url, token, _revision(document))
+
+
+def read_feishu_revision(binary: Path, home: Path, secret: str, url: str) -> str | None:
+    source_url, _ = _document_url(url)
+    return _revision(_fetch_document(binary, home, source_url, secret, outline=True))
+
+
+def _revision(document: dict) -> str | None:
+    value = document.get("revision_id")
+    return str(value) if isinstance(value, (int, str)) else None

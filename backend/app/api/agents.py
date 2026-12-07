@@ -45,8 +45,11 @@ from app.agents.branching import (
     sync_branch_from_overall,
     visible_skill_rows,
 )
+from app.agents.twin_cloud import cloud_account_key, cloud_sync_state, require_cloud_account, save_cloud_sync
 from app.agents.twin_learning import TWIN_LEARNING_KEY, apply_twin_learning, learn_personal_twin
-from app.agents.twin_schema import TwinLearningDraft, TwinLearningRequest, TwinSyncRequest
+from app.agents.twin_schema import (
+    TwinCloudSyncRequest, TwinLearningDraft, TwinLearningRequest, TwinSharingRequest, TwinSyncRequest,
+)
 from app.api.skills import validate_published_sop
 from app.db import get_session
 from app.db.models import (
@@ -70,6 +73,7 @@ from app.db.models import (
     KnowledgeDocument,
     Message,
     ModelConfig,
+    PersonalTwinCloudSync,
     ScheduledTask,
     Skill,
     TeamMember,
@@ -78,6 +82,9 @@ from app.db.models import (
     User,
 )
 from app.public_api.auth import generate_api_key
+from app.lark_cli.documents import personal_cli
+from app.lark_cli.personal import finish_feishu_login, personal_feishu_identity, start_feishu_login
+from app.lark_cli.runner import LarkCliRunError
 from app.public_api.credential_profiles import (
     AGENT_KEY_ALLOWED_SCOPES,
     agent_access_for_scopes,
@@ -86,6 +93,7 @@ from app.public_api.credential_profiles import (
 from app.security.auth import get_current_user
 from app.security.permissions import agent_owned_by_user as _agent_owned_by_user
 from app.security.permissions import is_admin_user as _is_admin_user
+from app.security.permissions import personal_twin_shared_with
 from app.security.tenant import ensure_tenant
 from app.session.cleanup import (
     purge_chat_session_records,
@@ -199,6 +207,9 @@ def create_agent(
     metadata.pop(TWIN_LEARNING_KEY, None)
     if request.personal_twin:
         metadata = _personal_twin_metadata(metadata)
+    cloud_key = cloud_account_key(
+        db, request.tenant_id, user.id, request.personal_twin_learning,
+    ) if request.personal_twin_learning else None
     row = AgentProfile(
         tenant_id=request.tenant_id,
         name=name,
@@ -233,6 +244,7 @@ def create_agent(
                 _copy_agent_models_from_source(db, request.tenant_id, overall, row)
     if request.personal_twin_learning:
         _apply_reviewed_twin_learning(db, row, request.personal_twin_learning)
+        save_cloud_sync(db, row, cloud_key)
     db.commit()
     db.refresh(row)
     return agent_read(row, _bindings_by_agent(db, request.tenant_id).get(row.id, []))
@@ -248,6 +260,60 @@ def prepare_personal_twin(
     _ensure_request_tenant(request.tenant_id, current_user)
     row = _manageable_personal_twin(db, request.tenant_id, agent_id, current_user) if agent_id else None
     return learn_personal_twin(db, request, current_user.id, row)
+
+
+@enterprise_router.get("/personal-twin/feishu")
+def personal_twin_feishu(
+    tenant_id: str = Query(...),
+    agent_id: str | None = Query(default=None),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    _ensure_request_tenant(tenant_id, current_user)
+    if agent_id:
+        _manageable_personal_twin(db, tenant_id, agent_id, current_user)
+    cloud = cloud_sync_state(db, agent_id) if agent_id else None
+    try:
+        profile = personal_cli(db, tenant_id=tenant_id, user_id=current_user.id, agent_id=agent_id)
+        identity = personal_feishu_identity(*profile)
+    except LarkCliRunError as exc:
+        return {
+            "connected": False, "can_connect": False, "code": exc.code,
+            "message": exc.message, "cloud": cloud,
+        }
+    return {
+        "connected": identity is not None,
+        "name": identity.name if identity else None,
+        "can_connect": True,
+        "cloud": cloud,
+    }
+
+
+@enterprise_router.post("/personal-twin/feishu/connect")
+def connect_personal_twin_feishu(
+    tenant_id: str = Query(...),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    _ensure_request_tenant(tenant_id, current_user)
+    try:
+        return {"verification_url": start_feishu_login(db, tenant_id, current_user.id)}
+    except LarkCliRunError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+
+
+@enterprise_router.post("/personal-twin/feishu/confirm")
+def confirm_personal_twin_feishu(
+    tenant_id: str = Query(...),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    _ensure_request_tenant(tenant_id, current_user)
+    try:
+        identity = finish_feishu_login(db, tenant_id, current_user.id)
+    except LarkCliRunError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+    return {"connected": True, "can_connect": True, "name": identity.name}
 
 
 @enterprise_router.get("/{agent_id}", response_model=AgentProfileRead)
@@ -468,6 +534,7 @@ def update_agent(
     user = current_user
     _ensure_can_manage_agent(row, user)
     personal_twin = row.is_personal_twin
+    twin_shares = (row.metadata_json or {}).get("shared_user_ids") or []
     if request.name is not None:
         name = request.name.strip()
         if not name:
@@ -502,7 +569,7 @@ def update_agent(
             row.metadata_json or {}, without_directory_projection(incoming), user
         )
         if personal_twin:
-            row.metadata_json = _personal_twin_metadata(row.metadata_json)
+            row.metadata_json = _personal_twin_metadata(row.metadata_json, twin_shares)
         else:
             row.metadata_json.pop("personal_twin", None)
     row.updated_at = utc_now()
@@ -524,6 +591,7 @@ def sync_personal_twin(
     row = _manageable_personal_twin(db, request.tenant_id, agent_id, current_user)
     if request.draft.based_on != row.updated_at.isoformat():
         raise HTTPException(409, "PERSONAL_TWIN_CHANGED")
+    cloud_key = cloud_account_key(db, row.tenant_id, current_user.id, request.draft, row.id)
     result = db.exec(
         update(AgentProfile)
         .where(
@@ -536,9 +604,60 @@ def sync_personal_twin(
     if result.rowcount == 0:
         raise HTTPException(409, "PERSONAL_TWIN_CHANGED")
     _apply_reviewed_twin_learning(db, row, request.draft)
+    save_cloud_sync(db, row, cloud_key)
     db.commit()
     db.refresh(row)
     return agent_read(row, _bindings_by_agent(db, request.tenant_id).get(row.id, []))
+
+
+@enterprise_router.put("/{agent_id}/personal-twin/sharing", response_model=AgentProfileRead)
+def set_personal_twin_sharing(
+    agent_id: str,
+    request: TwinSharingRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> AgentProfileRead:
+    from app.security.module_policy import require_resource
+    from staffdeck_harness.composition.projection import agent_ref
+
+    row = _manageable_personal_twin(db, request.tenant_id, agent_id, current_user)
+    require_resource(current_user, agent_ref(row), "share", module="staff")
+    ids = set(request.user_ids) - {current_user.id}
+    if ids:
+        allowed = db.exec(select(User.id).where(
+            User.tenant_id == request.tenant_id, User.source == "web", User.id.in_(ids),
+        )).all()
+        if set(allowed) != ids:
+            raise HTTPException(422, "TWIN_SHARE_USER_UNAVAILABLE")
+    row.metadata_json = _personal_twin_metadata(dict(row.metadata_json or {}), sorted(ids))
+    row.updated_at = utc_now()
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return agent_read(row, _bindings_by_agent(db, request.tenant_id).get(row.id, []))
+
+
+@enterprise_router.put("/{agent_id}/personal-twin/cloud")
+def set_personal_twin_cloud_sync(
+    agent_id: str,
+    request: TwinCloudSyncRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    row = _manageable_personal_twin(db, request.tenant_id, agent_id, current_user)
+    learning = dict((row.metadata_json or {}).get(TWIN_LEARNING_KEY) or {})
+    account_key = None
+    if request.enabled:
+        if not any(source.get("url") for source in learning.get("sources", [])):
+            raise HTTPException(422, "TWIN_CLOUD_SOURCES_REQUIRED")
+        account_key = require_cloud_account(db, request.tenant_id, current_user.id, agent_id)
+    learning["auto_sync_cloud"] = request.enabled
+    row.metadata_json = {**(row.metadata_json or {}), TWIN_LEARNING_KEY: learning}
+    row.updated_at = utc_now()
+    db.add(row)
+    save_cloud_sync(db, row, account_key)
+    db.commit()
+    return cloud_sync_state(db, agent_id)
 
 
 def _manageable_personal_twin(
@@ -598,6 +717,9 @@ def delete_agent(
     _ensure_can_manage_agent(row, current_user)
     if row.is_overall:
         raise HTTPException(status_code=400, detail="Overall agent cannot be deleted")
+    cloud_sync = db.get(PersonalTwinCloudSync, row.id) if row.is_personal_twin else None
+    if cloud_sync:
+        db.delete(cloud_sync)
     bindings = db.exec(
         select(AgentResourceBinding).where(AgentResourceBinding.agent_id == row.id)
     ).all()
@@ -1024,6 +1146,10 @@ def use_chat_agent(
     ):
         raise HTTPException(status_code=403, detail="Cannot access this agent")
     _mark_agent_used(db, tenant_id, current_user, row.id)
+    if personal_twin_shared_with(row, current_user.id):
+        profile = shared_twin_read(row)
+        profile.metadata["used_by_current_user"] = True
+        return profile
     bindings = _bindings_by_agent(db, tenant_id)
     return agent_read(row, bindings.get(row.id, []), True)
 
@@ -1375,7 +1501,7 @@ def _chat_agent_selectable_to_user(row: AgentProfile, user: User, used_agent_ids
     if _agent_owned_by_user(row, user):
         return True
     if row.is_personal_twin:
-        return False
+        return personal_twin_shared_with(row, user.id)
     if _agent_published_to_gallery(row):
         return row.id in used_agent_ids
     return _is_admin_user(user)
@@ -1441,12 +1567,14 @@ def _ensure_admin_user(tenant_id: str, user: User) -> None:
         )
 
 
-def _personal_twin_metadata(metadata: dict[str, object]) -> dict[str, object]:
+def _personal_twin_metadata(
+    metadata: dict[str, object], shared_user_ids: list[str] | None = None,
+) -> dict[str, object]:
     return {
         **metadata,
         "personal_twin": True,
         "published_to_gallery": False,
-        "shared_user_ids": [],
+        "shared_user_ids": shared_user_ids or [],
         "blank_onboarding": False,
     }
 
@@ -1488,7 +1616,21 @@ def _metadata_preserving_creator(
 
 
 def _chat_agent_visible_to_user(row: AgentProfile, user: User) -> bool:
-    return _agent_visible_to_user(row, user)
+    return _agent_visible_to_user(row, user) or (
+        not _agent_hidden_from_staffdeck(row) and personal_twin_shared_with(row, user.id)
+    )
+
+
+def shared_twin_read(row: AgentProfile) -> AgentProfileRead:
+    profile = agent_read(row, [])
+    visible_keys = {
+        "personal_twin", "owner_user_id", "owner_username", "owner_display_name",
+        "avatar_image", "avatar_preset", "role_name", "created_by_username",
+    }
+    return profile.model_copy(update={
+        "persona_prompt": None,
+        "metadata": {key: value for key, value in profile.metadata.items() if key in visible_keys},
+    })
 
 
 def binding_read(row: AgentResourceBinding) -> AgentResourceBindingRead:

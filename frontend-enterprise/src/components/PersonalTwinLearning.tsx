@@ -1,14 +1,15 @@
-import { FileUp, Link2, LockKeyhole, UserRoundPen, X } from 'lucide-react';
+import { FileText, FileUp, Link2, UserRoundPen, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 
 import { api, ApiError, TENANT_ID } from '@/api/client';
-import { Button, Input, Textarea } from '@/components/ui';
+import { Button, Input, Switch, Textarea } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import type { AgentProfileRead } from '@/types';
+import TwinFeishuConnection, { type TwinFeishuStatus } from './TwinFeishuConnection';
 
 type LocalMaterial = { name: string; text: string };
-type TwinSource = { kind: 'local' | 'feishu'; title: string; url?: string | null };
+type TwinSource = { kind: 'local' | 'feishu'; title: string; url?: string | null; revision?: string | null };
 type TwinWorkflow = { name: string; purpose: string; steps: string[] };
 type TwinSkill = { name: string; purpose: string; instructions: string };
 export type TwinLearningDraft = {
@@ -17,14 +18,15 @@ export type TwinLearningDraft = {
   skills: TwinSkill[];
   sources: TwinSource[];
   based_on: string | null;
+  auto_sync_cloud?: boolean;
 };
 
-const MAX_FILES = 4;
-const MAX_FILE_CHARACTERS = 24_000;
+const MAX_FILE_CHARACTERS = 262_144;
 const LEARNING_ERRORS: Record<string, string> = {
   TWIN_MODEL_REQUIRED: '请在模型配置中启用默认模型，再读取资料。',
   TWIN_MATERIALS_REQUIRED: '请先选择本地资料或添加飞书链接。',
-  TWIN_MATERIALS_TOO_LONG: '这次选的资料太长。请减少文件或飞书文档，分次同步。',
+  TWIN_FEISHU_CONNECTION_REQUIRED: '请先连接个人飞书，再开启自动同步。',
+  TWIN_CLOUD_SOURCES_REQUIRED: '请先保存要同步的飞书文档。',
   TWIN_MATERIALS_INSUFFICIENT: '资料里还看不出你是怎么做事的。请再加一份你实际完成的工作。',
   TWIN_LEARNING_FAILED: '整理工作资料失败。请检查默认模型后重试。',
   PERSONAL_TWIN_CHANGED: '分身已在别处更新。请重新读取资料，再确认同步。',
@@ -39,10 +41,12 @@ export function twinLearningState(agent?: AgentProfileRead) {
   const state = agent?.metadata?.personal_twin_learning as {
     sources?: TwinSource[];
     synced_at?: string;
+    auto_sync_cloud?: boolean;
   } | undefined;
   return {
     sources: Array.isArray(state?.sources) ? state.sources : [],
     syncedAt: typeof state?.synced_at === 'string' ? state.synced_at : '',
+    autoSyncCloud: state?.auto_sync_cloud === true,
   };
 }
 
@@ -60,14 +64,18 @@ export default function PersonalTwinLearning({
   const [state] = useState(() => twinLearningState(agent));
   const [links, setLinks] = useState(() => state.sources.flatMap(
     (source) => source.kind === 'feishu' && source.url ? [source.url] : [],
-  ).join('\n'));
+  ));
+  const [retained, setRetained] = useState(() => state.sources.filter((source) => source.kind === 'local'));
+  const [feishu, setFeishu] = useState<TwinFeishuStatus | null>(null);
+  const [autoSyncCloud, setAutoSyncCloud] = useState(state.autoSyncCloud);
+  const [addingLinks, setAddingLinks] = useState(false);
+  const [linkInput, setLinkInput] = useState('');
   const [draft, setDraft] = useState<TwinLearningDraft | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'opening' | null>(null);
+  const [busy, setBusy] = useState<'reading' | 'opening' | 'cloud' | null>(null);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const generation = useRef<AbortController | null>(null);
-  const urls = links.split('\n').map((url) => url.trim()).filter(Boolean);
-  const canRead = files.length + urls.length > 0 && urls.length <= 4;
+  const canRead = files.length + links.length > 0;
   const validDraft = draft && draft.profile.focus.trim() && draft.workflows.every(
     (workflow) => workflow.name.trim() && workflow.purpose.trim()
       && workflow.steps.filter((step) => step.trim()).length >= 2
@@ -77,6 +85,9 @@ export default function PersonalTwinLearning({
   );
 
   useEffect(() => () => generation.current?.abort(), []);
+  useEffect(() => {
+    if (feishu?.cloud) setAutoSyncCloud(feishu.cloud.enabled);
+  }, [feishu?.cloud]);
 
   async function openFiles(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.currentTarget.files ?? []);
@@ -91,20 +102,64 @@ export default function PersonalTwinLearning({
           throw new Error('请选择 TXT 或 Markdown 文件。');
         }
         if (file.size > MAX_FILE_CHARACTERS * 4 + 3) {
-          throw new Error('每份本地资料最多 24,000 字，请选取代表性片段。');
+          throw new Error('这个文件太长，请拆成较小的文本文件。');
         }
         const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim();
         if (!text) throw new Error('选中的文件没有可读正文。');
         if (Array.from(text).length > MAX_FILE_CHARACTERS) {
-          throw new Error('每份本地资料最多 24,000 字，请选取代表性片段。');
+          throw new Error('这个文件太长，请拆成较小的文本文件。');
         }
         next.set(file.name, { name: file.name, text });
       }
-      if (next.size > MAX_FILES) throw new Error('一次最多选择 4 份本地资料。');
       setFiles(Array.from(next.values()));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '';
       setError(/^[\u3400-\u9fff]/.test(message) ? message : '读取失败，请选择 UTF-8 文本文件。');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function addLinks() {
+    setError('');
+    try {
+      const urls = linkInput.split(/\s+/).filter(Boolean).map((link) => {
+        const url = new URL(link);
+        if (url.protocol !== 'https:' || url.port || url.username || url.password
+            || !/(^|\.)(feishu\.cn|larksuite\.com)$/.test(url.hostname)
+            || !/^\/(docx|wiki)\/[a-z0-9]{8,128}\/?$/i.test(url.pathname)) {
+          throw new Error();
+        }
+        return url.origin + url.pathname.replace(/\/$/, '');
+      });
+      if (urls.length === 0) return;
+      setLinks((current) => Array.from(new Set([...current, ...urls])));
+      setLinkInput('');
+      setAddingLinks(false);
+    } catch {
+      setError('请添加飞书云文档或知识库链接。');
+    }
+  }
+
+  async function toggleCloudSync(next: boolean) {
+    setError('');
+    const savedUrls = state.sources.flatMap((source) => source.url ? [source.url] : []);
+    const usingSavedLinks = savedUrls.length === links.length
+      && links.every((url) => savedUrls.includes(url));
+    if (!agent || (next && !usingSavedLinks)) {
+      setAutoSyncCloud(next);
+      return;
+    }
+    setBusy('cloud');
+    try {
+      const cloud = await api.put<NonNullable<TwinFeishuStatus['cloud']>>(
+        `/api/enterprise/agents/${encodeURIComponent(agent.id)}/personal-twin/cloud`,
+        { tenant_id: agent.tenant_id, enabled: next },
+      );
+      setAutoSyncCloud(cloud.enabled);
+      setFeishu((current) => current ? { ...current, cloud } : current);
+    } catch (cause) {
+      setError(twinLearningError(cause, '保存云文档同步设置失败，请重试。'));
     } finally {
       setBusy(null);
     }
@@ -120,7 +175,14 @@ export default function PersonalTwinLearning({
       const query = agent ? `?agent_id=${encodeURIComponent(agent.id)}` : '';
       const result = await api.postWithSignal<TwinLearningDraft>(
         `/api/enterprise/agents/personal-twin/prepare${query}`,
-        { tenant_id: agent?.tenant_id ?? TENANT_ID, files, feishu_urls: urls, locale },
+        {
+          tenant_id: agent?.tenant_id ?? TENANT_ID,
+          files,
+          feishu_urls: links,
+          retained_local_titles: retained.map((source) => source.title),
+          auto_sync_cloud: autoSyncCloud,
+          locale,
+        },
         controller.signal,
       );
       if (!controller.signal.aborted) setDraft(result);
@@ -141,7 +203,32 @@ export default function PersonalTwinLearning({
     });
   }
 
-  const priorLocalSources = state.sources.filter((source) => source.kind === 'local');
+  const localNames = new Set(files.map((file) => file.name));
+  const savedCloudSources = new Map(state.sources.map((source) => [source.url, source]));
+  const rows = [
+    ...retained.filter((source) => !localNames.has(source.title)).map((source) => ({
+      key: `retained:${source.title}`, title: source.title,
+      hint: '已导入', cloud: false,
+      remove: () => setRetained((current) => current.filter((item) => item !== source)),
+    })),
+    ...files.map((file) => ({
+      key: `file:${file.name}`, title: file.name, hint: '', cloud: false,
+      remove: () => {
+        setFiles((current) => current.filter((item) => item !== file));
+        setRetained((current) => current.filter((item) => item.title !== file.name));
+      },
+    })),
+    ...links.map((url) => {
+      const saved = savedCloudSources.get(url);
+      const latest = feishu?.cloud?.documents[url];
+      const changed = latest?.revision && saved && latest.revision !== saved.revision;
+      return {
+        key: url, title: saved?.title ?? url, cloud: true,
+        hint: latest?.available === false ? '暂时无法读取' : changed ? '云端有更新' : '',
+        remove: () => setLinks((current) => current.filter((item) => item !== url)),
+      };
+    }),
+  ];
   return (
     <div className="grid min-w-0 gap-5">
       <div className="flex flex-wrap items-start gap-3 rounded-2xl border border-[#d7e8e3] bg-[#edf7f3] p-4">
@@ -158,12 +245,6 @@ export default function PersonalTwinLearning({
               : '选择你做过的项目文档、交付记录或工作手册，整理出工作画像、SOP 和技能。')}
           </p>
         </div>
-        {!agent && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-xs text-[#285a50]">
-            <LockKeyhole size={13} aria-hidden="true" />
-            {t('仅本人可用')}
-          </span>
-        )}
       </div>
 
       {draft ? (
@@ -178,12 +259,16 @@ export default function PersonalTwinLearning({
         </>
       ) : (
         <>
-          <div className="grid gap-3 rounded-xl border bg-background p-4">
+          <section aria-label={t('工作资料')} className="grid gap-3 rounded-xl border bg-background p-4">
+            <TwinFeishuConnection
+              tenantId={agent?.tenant_id ?? TENANT_ID}
+              agentId={agent?.id}
+              status={feishu}
+              onStatus={setFeishu}
+              disabled={!!busy}
+            />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="m-0 text-sm font-semibold">{t('本地文件')}</h4>
-                <p className="m-0 mt-1 text-xs text-muted-foreground">{t('TXT 或 Markdown，最多 4 份')}</p>
-              </div>
+              <h4 className="m-0 text-sm font-semibold">{t('工作资料')}</h4>
               <input
                 ref={fileInput}
                 type="file"
@@ -192,51 +277,70 @@ export default function PersonalTwinLearning({
                 onChange={(event) => void openFiles(event)}
                 hidden
               />
-              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => fileInput.current?.click()}>
-                <FileUp size={16} aria-hidden="true" />
-                {t('选择文件')}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" disabled={!!busy} onClick={() => fileInput.current?.click()}>
+                  <FileUp size={16} aria-hidden="true" />
+                  {t('添加文件')}
+                </Button>
+                <Button
+                  size="sm" variant="outline" disabled={!!busy} aria-expanded={addingLinks}
+                  onClick={() => setAddingLinks((open) => !open)}
+                >
+                  <Link2 size={16} aria-hidden="true" />
+                  {t('添加链接')}
+                </Button>
+              </div>
             </div>
-            {files.length > 0 && (
-              <ul className="m-0 grid list-none gap-1 p-0">
-                {files.map((file) => (
-                  <li key={file.name} className="flex min-w-0 items-center justify-between gap-2 rounded-lg bg-muted/70 px-3">
-                    <span className="truncate text-sm">{file.name}</span>
+            {addingLinks && (
+              <div className="grid gap-2 rounded-lg bg-muted/60 p-3">
+                <Textarea
+                  rows={2} aria-label={t('飞书文档链接')} value={linkInput}
+                  placeholder={t('粘贴飞书链接，一行一个')}
+                  onChange={(event) => setLinkInput(event.target.value)} autoFocus
+                />
+                <Button size="sm" variant="outline" className="justify-self-end" onClick={addLinks}>{t('添加资料')}</Button>
+              </div>
+            )}
+            {rows.length > 0 ? (
+              <ul className="m-0 list-none divide-y rounded-lg border p-0">
+                {rows.map((row) => (
+                  <li key={row.key} className="flex min-w-0 items-center gap-2 px-3 py-1.5">
+                    {row.cloud ? <Link2 size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                      : <FileText size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+                    <span className="min-w-0 flex-1 truncate text-sm" title={row.title}>{row.title}</span>
+                    {row.hint && <span className="text-xs text-muted-foreground">{t(row.hint)}</span>}
                     <Button
                       size="icon-sm"
                       variant="ghost"
                       disabled={!!busy}
-                      aria-label={`${t('移除')} ${file.name}`}
-                      onClick={() => setFiles((current) => current.filter((item) => item !== file))}
+                      aria-label={`${t('移除')} ${row.title}`}
+                      onClick={row.remove}
                     >
                       <X size={15} aria-hidden="true" />
                     </Button>
                   </li>
                 ))}
               </ul>
+            ) : (
+              <p className="m-0 py-2 text-xs text-muted-foreground">{t('添加 TXT、Markdown 或飞书文档链接。')}</p>
             )}
-            {files.length === 0 && priorLocalSources.length > 0 && (
-              <p className="m-0 text-xs leading-5 text-muted-foreground">
-                {t('如要同步本地资料，请选择更新后的文件。上次读取了')}
-                {priorLocalSources.map((source) => source.title).join(' · ')}
-              </p>
+            {(links.length > 0 || autoSyncCloud) && (
+              <div className="flex items-center justify-between gap-3 border-t pt-3">
+                <div className="min-w-0">
+                  <p className="m-0 text-sm font-medium">{t('自动同步云文档信息')}</p>
+                  <p className="m-0 mt-1 text-xs leading-5 text-muted-foreground">
+                    {t('每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
+                  </p>
+                </div>
+                <Switch
+                  checked={autoSyncCloud} onCheckedChange={(next) => void toggleCloudSync(next)}
+                  disabled={!!busy || (!autoSyncCloud && !feishu?.connected)}
+                  aria-label={t('自动同步云文档信息')}
+                />
+              </div>
             )}
-          </div>
-
-          <label className="grid gap-2 text-sm font-medium">
-            <span className="flex items-center gap-2"><Link2 size={16} aria-hidden="true" />{t('飞书文档链接')}</span>
-            <Textarea
-              rows={2}
-              value={links}
-              disabled={!!busy}
-              onChange={(event) => setLinks(event.target.value)}
-              placeholder={t('每行一个链接，最多 4 篇')}
-            />
-            <span className="text-xs font-normal text-muted-foreground">
-              {t('使用你在 StaffDeck 授权的飞书账号读取。生成时会用当前默认模型处理所选资料。')}
-            </span>
-          </label>
-          {urls.length > 4 && <p role="alert" className="m-0 text-sm text-destructive">{t('一次最多选择 4 篇飞书文档。')}</p>}
+            <p className="m-0 text-xs text-muted-foreground">{t('读取时会用当前默认模型处理选中的资料。')}</p>
+          </section>
         </>
       )}
       {error && <p role="alert" className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">{t(error)}</p>}
