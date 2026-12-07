@@ -215,9 +215,9 @@ rm -f "packaging/out/rw."*"StaffDeck-macos-${ARCH}.dmg" 2>/dev/null || true
 rm -rf "$DMG_ROOT"
 mkdir -p "$DMG_ROOT"
 ditto "$APP" "$DMG_ROOT/StaffDeck.app"
-python3 packaging/make_dmg_background.py "$DMG_BACKGROUND"
 
-if command -v create-dmg >/dev/null 2>&1; then
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && command -v create-dmg >/dev/null 2>&1; then
+  python3 packaging/make_dmg_background.py "$DMG_BACKGROUND"
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 create-dmg --volname "StaffDeck" \
     --window-pos 120 100 --window-size 840 360 \
     --background "$DMG_BACKGROUND" \

@@ -67,10 +67,6 @@ jobs:
           npm install --global pnpm@11.7.0
           python prepare.py --without-backend
 
-      - name: macOS tools
-        if: startsWith(matrix.os, 'macos')
-        run: brew install create-dmg
-
       - name: Configure macOS signing
         if: startsWith(matrix.os, 'macos') && github.event_name != 'pull_request'
         env:
