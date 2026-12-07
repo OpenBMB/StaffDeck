@@ -14,15 +14,14 @@
 
 ## 调度留口
 
-`schedule_import_job()` 目前是 no-op 占位；T15 会用 `rq_dispatch.enqueue_job()`
-+ `app.async_jobs` 兜底替换函数体（或改从 `import_jobs` 导入）。本模块只在 job
-**commit 之后**调用它，保证 worker 一定能看到已落库的行。
+`schedule_import_job()` 现在委托给 `import_jobs`（T15：rq 优先 + 进程内兜底）。
+本模块只在 job **commit 之后**调用它，保证 worker 一定能看到已落库的行；建单与
+重试共用同一入口，重试后的重新入队也走这里。
 """
 
 from __future__ import annotations
 
 import hashlib
-import logging
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -53,8 +52,6 @@ from app.ota_review.import_schemas import (
 )
 from app.ota_review.model_profile import OtaReviewError
 
-logger = logging.getLogger(__name__)
-
 #: metadata_json 只放摘要，不把 5000 行的 warning 全塞进去。
 MAX_METADATA_WARNINGS = 50
 
@@ -75,19 +72,16 @@ def _require_session(db: Session | None) -> Session:
 def schedule_import_job(
     job_id: str, *, tenant_id: str | None = None, filename: str | None = None
 ) -> bool:
-    """占位调度器：T15 接真实入队（rq_dispatch + async_jobs 兜底）。
+    """委托给 T15 的真实调度器（rq 优先、进程内兜底、双挂则 job failed）。
 
-    保留架构 §3.7 的三个参数，便于 T15 只替换函数体、不动调用点；返回 False
-    表示「本次没有真的入队」，调用方据此可以记录日志但不能让建单失败。
+    保留函数壳是为了让本模块保持「薄路由 / 厚服务」的边界：建单与重试只认
+    本模块的同名函数，真正的队列实现集中在 `import_jobs`。局部导入避免
+    `import_jobs` → `service` → 本模块的循环依赖。
     """
 
-    logger.info(
-        "import job %s created (tenant=%s, filename=%s); scheduling is a T15 placeholder",
-        job_id,
-        tenant_id or "-",
-        filename or "-",
-    )
-    return False
+    from app.ota_review.import_jobs import schedule_import_job as _schedule
+
+    return _schedule(job_id, tenant_id=tenant_id, filename=filename)
 
 
 def _job_view(job: OtaReviewImportJob) -> OtaReviewImportJobView:
