@@ -26,17 +26,23 @@ from typing import Any
 
 from sqlmodel import Session, select
 
+from app.config import get_settings
 from app.db.models import OtaReviewImportJob, OtaReviewImportRow, utc_now
 from app.ota_review.hearts_config import get_hearts_config
 from app.ota_review.import_schemas import (
     ERR_IMPORT_ANALYSIS_NOT_FINISHED,
+    ERR_IMPORT_INLINE_TOO_MANY_RESULTS,
     ERR_IMPORT_JOB_NOT_FOUND,
     ERR_IMPORT_SYNC_NO_RESULT,
     HEARTS_NOT_CONFIGURED_MESSAGE,
+    OtaReviewInlineAnalysisMeta,
+    OtaReviewSyncInlineRequest,
     OtaReviewSyncResponse,
     OtaReviewSyncRowView,
 )
 from app.ota_review.model_profile import OtaReviewError
+from app.ota_review.schemas import ReviewResult
+from app.ota_review.tagger import TAGGER_VERSION
 
 #: 保留命名空间：与任何原表头都不可能撞名。
 SCORE_NORMALIZED_KEY = "__score_normalized__"
@@ -54,6 +60,20 @@ _ANALYSIS_NOT_FINISHED_MESSAGE = "任务分析尚未完成，请稍后同步"
 _JOB_NOT_FOUND_MESSAGE = "导入任务不存在或无权访问"
 _SYNC_NO_RESULT_MESSAGE = "没有可同步的分析结果"
 _PUSH_STUB_DETAIL = "TODO: 真实 HTTP 推送待启用（P2-4）；配置校验已通过"
+
+#: 内联建单的标识：与 Excel job 共用表，只靠 metadata_json.source 区分来源。
+INLINE_SOURCE = "inline_paste"
+INLINE_FILENAME = "粘贴点评分析（内联）"
+#: 批量指纹只取「参与同步的语义字段」；溯源/渠道等非语义字段变化不产生新 job。
+INLINE_FINGERPRINT_FIELDS: tuple[str, ...] = (
+    "id",
+    "text",
+    "polarity",
+    "tags",
+    "reason",
+    "truncated",
+    "low_confidence",
+)
 
 
 @dataclass(frozen=True)
@@ -260,3 +280,248 @@ def sync_job(
         skipped=skipped,
         rows=row_views,
     )
+
+
+# ---------------------------------------------------------------------------
+# T18：粘贴点评路径的内联建单同步
+# ---------------------------------------------------------------------------
+#
+# 结果在浏览器里已经分析完，这里只做「落库 → 复用同一 sync_job」。全程禁止调用
+# execute_ota_review() / Tagger.tag_many() / resolve_feature_model()：重跑等于重复
+# 烧 token，且缺模型配置不应阻断同步。
+
+
+def inline_batch_fingerprint(results: list[ReviewResult]) -> str:
+    """语义字段规范化 JSON 后 SHA-256，得整批的稳定指纹。
+
+    只取 `INLINE_FINGERPRINT_FIELDS`；`error` / `channel` / `store_id` / 溯源字段
+    不参与——过滤后留下的都是已成功分析的结果，重复点击的 payload 完全一致。
+    列表顺序参与指纹（同一批结果换个顺序视为不同批）。
+    """
+
+    normalized = [
+        result.model_dump(mode="json", include=set(INLINE_FINGERPRINT_FIELDS))
+        for result in results
+    ]
+    canonical = json.dumps(
+        normalized,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _inline_analysis_json(
+    result: ReviewResult, analysis_meta: OtaReviewInlineAnalysisMeta | None
+) -> dict[str, Any]:
+    """把 v1 `ReviewResult` 全字段 + 溯源落进行级 `analysis_json`。
+
+    `build_payload()` 只读其中 6 个同步字段，其余字段留存便于详情回溯；缺省
+    `tagger_version` 取 v1 常量，其余溯源字段为空串（与 T15 的 None 口径不同，
+    内联路径没有真实批次响应可取，不能凭空造）。
+    """
+
+    meta = analysis_meta or OtaReviewInlineAnalysisMeta()
+    return {
+        "id": result.id,
+        "text": result.text,
+        "channel": result.channel,
+        "store_id": result.store_id,
+        "polarity": result.polarity,
+        "truncated": bool(result.truncated),
+        "tags": [tag.model_dump() for tag in result.tags],
+        "reason": result.reason,
+        "low_confidence": bool(result.low_confidence),
+        "error": result.error,
+        "tagger_version": meta.tagger_version or TAGGER_VERSION,
+        "catalog_version": meta.catalog_version or "",
+        "model_id": meta.model_id or "",
+        "model": meta.model or "",
+        "warnings": [],
+    }
+
+
+def create_or_reuse_inline_job(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    results: list[ReviewResult],
+    analysis_meta: OtaReviewInlineAnalysisMeta | None,
+    batch_sha256: str,
+) -> OtaReviewImportJob:
+    """按 `tenant_id + source_sha256` 查复用；未命中才建 succeeded job + rows。
+
+    Python 侧再校验 `metadata_json["source"] == INLINE_SOURCE`，避免误把同一份
+    SHA-256 的 Excel 任务当成本批的 job。只 `flush()` 不 `commit()`：由后续
+    `sync_job()` 统一提交；配置缺失导致同步失败时整批回滚，不留半成品任务。
+    """
+
+    session = _require_session(db)
+    existing = list(
+        session.exec(
+            select(OtaReviewImportJob)
+            .where(
+                OtaReviewImportJob.tenant_id == tenant_id,
+                OtaReviewImportJob.source_sha256 == batch_sha256,
+            )
+            .order_by(OtaReviewImportJob.created_at)
+        ).all()
+    )
+    for candidate in existing:
+        metadata = candidate.metadata_json if isinstance(candidate.metadata_json, dict) else {}
+        if metadata.get("source") == INLINE_SOURCE:
+            return candidate
+
+    now = utc_now()
+    row_count = len(results)
+    job = OtaReviewImportJob(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        filename=INLINE_FILENAME,
+        source_sha256=batch_sha256,
+        status="succeeded",
+        stage="done",
+        progress=1.0,
+        total_rows=row_count,
+        succeeded_rows=row_count,
+        failed_rows=0,
+        synced_rows=0,
+        sync_status="none",
+        error=None,
+        metadata_json={
+            "source": INLINE_SOURCE,
+            "profile_id": None,
+            "sheet_name": None,
+            "headers": [],
+            "column_map": None,
+            "row_count": row_count,
+            "max_batch": int(get_settings().ota_review_max_batch),
+            "inline_batch_sha256": batch_sha256,
+        },
+        created_at=now,
+        started_at=now,
+        finished_at=now,
+        updated_at=now,
+    )
+    session.add(job)
+    session.flush()
+
+    for index, result in enumerate(results, start=1):
+        session.add(
+            OtaReviewImportRow(
+                job_id=job.id,
+                row_index=index,
+                tenant_id=tenant_id,
+                excel_row=index,
+                source_fields_json={},
+                content=result.text,
+                rating_normalized=None,
+                analysis_status="succeeded",
+                analysis_json=_inline_analysis_json(result, analysis_meta),
+                sync_status="none",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    session.flush()
+    return job
+
+
+def _all_rows_synced(session: Session, *, tenant_id: str, job_id: str) -> list[OtaReviewImportRow]:
+    """复用 job 的所有行都已成功同步时返回这些行，否则返回空列表。"""
+
+    rows = list(
+        session.exec(
+            select(OtaReviewImportRow)
+            .where(
+                OtaReviewImportRow.job_id == job_id,
+                OtaReviewImportRow.tenant_id == tenant_id,
+            )
+            .order_by(OtaReviewImportRow.row_index)
+        ).all()
+    )
+    if rows and all(
+        row.analysis_status == "succeeded" and row.sync_status == "synced" for row in rows
+    ):
+        return rows
+    return []
+
+
+def _skipped_sync_response(job_id: str, rows: list[OtaReviewImportRow]) -> OtaReviewSyncResponse:
+    """重复点击的预期响应：`synced=0 / skipped=n`，前端仍按成功 toast 展示。"""
+
+    return OtaReviewSyncResponse(
+        job_id=job_id,
+        total=len(rows),
+        synced=0,
+        failed=0,
+        skipped=len(rows),
+        rows=[
+            OtaReviewSyncRowView(
+                row_index=row.row_index,
+                sync_status=str(row.sync_status),
+                sync_error=row.sync_error,
+                idempotency_key=row.idempotency_key,
+            )
+            for row in rows
+        ],
+    )
+
+
+def sync_inline(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    request: OtaReviewSyncInlineRequest,
+) -> OtaReviewSyncResponse:
+    """粘贴路径：校验 → 过滤 → 指纹去重 → 建/复用 job → 走同一 `sync_job()`。
+
+    顺序固定（ARCH §3.4.1），业务错误统一抛 `OtaReviewError` 由路由翻译。
+    重复点击复用旧 job 且全部行已 synced 时，`sync_job()` 会按 Excel 路径的
+    口径抛 `IMPORT_SYNC_NO_RESULT`；这里转成 `skipped=n, synced=0` 的成功响应，
+    与 §3.4.1 的注释一致，且不修改 T16 的 `sync_job()` 行为。
+    """
+
+    session = _require_session(db)
+    max_batch = max(1, int(get_settings().ota_review_max_batch))
+    if len(request.results) > max_batch:
+        raise OtaReviewError(
+            400,
+            ERR_IMPORT_INLINE_TOO_MANY_RESULTS,
+            f"单次同步的分析结果不能超过 {max_batch} 条",
+        )
+
+    valid = [
+        result
+        for result in request.results
+        if result.error is None and result.polarity is not None
+    ]
+    if not valid:
+        raise OtaReviewError(400, ERR_IMPORT_SYNC_NO_RESULT, _SYNC_NO_RESULT_MESSAGE)
+
+    batch_sha256 = inline_batch_fingerprint(valid)
+    job = create_or_reuse_inline_job(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        results=valid,
+        analysis_meta=request.analysis_meta,
+        batch_sha256=batch_sha256,
+    )
+
+    repeated_rows = _all_rows_synced(session, tenant_id=tenant_id, job_id=job.id)
+    try:
+        return sync_job(
+            session,
+            tenant_id=tenant_id,
+            job_id=job.id,
+            url_override=request.url,
+            row_indices=None,
+        )
+    except OtaReviewError as exc:
+        if exc.code == ERR_IMPORT_SYNC_NO_RESULT and repeated_rows:
+            return _skipped_sync_response(job.id, repeated_rows)
+        raise

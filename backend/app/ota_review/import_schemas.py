@@ -33,6 +33,7 @@ ERR_IMPORT_JOB_RUNNING = "IMPORT_JOB_RUNNING"
 ERR_IMPORT_NO_RETRYABLE_ROWS = "IMPORT_NO_RETRYABLE_ROWS"
 ERR_IMPORT_ANALYSIS_NOT_FINISHED = "IMPORT_ANALYSIS_NOT_FINISHED"
 ERR_IMPORT_SYNC_NO_RESULT = "IMPORT_SYNC_NO_RESULT"
+ERR_IMPORT_INLINE_TOO_MANY_RESULTS = "IMPORT_INLINE_TOO_MANY_RESULTS"
 ERR_HEARTS_NOT_CONFIGURED = "HEARTS_NOT_CONFIGURED"
 ERR_HEARTS_URL_OVERRIDE_DISABLED = "HEARTS_URL_OVERRIDE_DISABLED"
 
@@ -50,6 +51,7 @@ IMPORT_ERROR_CODES: frozenset[str] = frozenset(
         ERR_IMPORT_NO_RETRYABLE_ROWS,
         ERR_IMPORT_ANALYSIS_NOT_FINISHED,
         ERR_IMPORT_SYNC_NO_RESULT,
+        ERR_IMPORT_INLINE_TOO_MANY_RESULTS,
         ERR_HEARTS_NOT_CONFIGURED,
         ERR_HEARTS_URL_OVERRIDE_DISABLED,
     }
@@ -128,6 +130,35 @@ class OtaReviewSyncRequest(BaseModel):
     row_indices: list[int] | None = Field(
         default=None, description="指定行号补同步；缺省同步全部未成功行"
     )
+
+
+class OtaReviewInlineAnalysisMeta(BaseModel):
+    """粘贴路径的溯源信息，全部可选；缺省由后端按 tagger 常量/空串补齐。
+
+    直接复用前端 v1 响应的 `catalog_version` / `model` / `model_id`，不在同步时
+    查模型配置（缺配置也不阻断同步，且绝不重跑模型）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tagger_version: str | None = Field(default=None)
+    catalog_version: str | None = Field(default=None)
+    model_id: str | None = Field(default=None)
+    model: str | None = Field(default=None)
+
+
+class OtaReviewSyncInlineRequest(BaseModel):
+    """粘贴点评路径同步请求：复用 v1 `ReviewResult`，不修改 v1 schema。
+
+    结构不合法（如字段缺失/多了未知字段）由框架返回 422；数量/业务过滤在
+    `hearts.sync_inline()` 中按 §3.4.1 的固定顺序处理。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    results: list[ReviewResult] = Field(description="粘贴路径当前分析结果（上限见 settings）")
+    url: str | None = Field(default=None, description="临时同步地址（默认禁用）")
+    analysis_meta: OtaReviewInlineAnalysisMeta | None = Field(default=None)
 
 
 # ---------------------------------------------------------------- 视图模型

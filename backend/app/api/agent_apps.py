@@ -82,6 +82,7 @@ from app.ota_review.import_schemas import (
     OtaReviewImportJobView,
     OtaReviewImportProfilesResponse,
     OtaReviewRetryRequest,
+    OtaReviewSyncInlineRequest,
     OtaReviewSyncRequest,
     OtaReviewSyncResponse,
 )
@@ -92,7 +93,7 @@ from app.ota_review.import_service import (
     list_jobs,
     retry_job,
 )
-from app.ota_review.hearts import sync_job
+from app.ota_review.hearts import sync_inline, sync_job
 from app.ota_review.model_profile import OtaReviewError
 from app.ota_review.schemas import (
     OtaReviewApiAccessResponse,
@@ -904,6 +905,35 @@ def ota_review_sync(
             job_id=request.job_id,
             url_override=request.url,
             row_indices=request.row_indices,
+        )
+    except OtaReviewError as exc:
+        raise _ota_http_error(exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# T18：端点 7 —— 粘贴点评路径的内联建单同步
+# ---------------------------------------------------------------------------
+#
+# 与端点 5 同构的薄壳：tenant_id 取登录态，逻辑在 `hearts.sync_inline()`。
+# 结果区两条路径共用一个前端 handler，响应 schema 也完全一致。
+
+
+@router.post("/ota-review:sync-inline", response_model=OtaReviewSyncResponse)
+def ota_review_sync_inline(
+    request: OtaReviewSyncInlineRequest,
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> OtaReviewSyncResponse:
+    """复用粘贴路径已分析完的结果：就地建单后走同一个 `sync_job()`，不重跑模型。"""
+
+    tenant_id = current_user.tenant_id
+    ensure_tenant(db, tenant_id)
+    try:
+        return sync_inline(
+            db,
+            tenant_id=tenant_id,
+            user_id=current_user.id,
+            request=request,
         )
     except OtaReviewError as exc:
         raise _ota_http_error(exc) from exc

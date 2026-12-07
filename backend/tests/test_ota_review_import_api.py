@@ -10,6 +10,7 @@ import ast
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
@@ -21,13 +22,15 @@ from sqlmodel.pool import StaticPool
 from app.api import agent_apps
 from app.db import get_session
 from app.db.models import FeatureLLMUsage, OtaReviewImportJob, OtaReviewImportRow, Tenant, User
-from app.ota_review import import_service
+from app.ota_review import hearts_config, import_service
 from app.ota_review.excel_reader import PREVIEW_VALUE_CHARS
 from app.ota_review.import_service import _require_session
 from app.security.auth import create_access_token
 
 BASE = "/api/enterprise/agent-apps"
 IMPORT_PATH = f"{BASE}/ota-review:import"
+INLINE_PATH = f"{BASE}/ota-review:sync-inline"
+SYNC_PATH = f"{BASE}/ota-review:sync"
 JOBS_PATH = f"{BASE}/ota-review:jobs"
 PROFILES_PATH = f"{BASE}/ota-review:import-profiles"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -156,6 +159,8 @@ def _rows(engine: Any, job_id: str) -> list[OtaReviewImportRow]:
         ("get", JOBS_PATH, {}),
         ("get", f"{JOBS_PATH}:ojob_any", {}),
         ("post", f"{JOBS_PATH}:ojob_any:retry", {"json": {"only_failed": True}}),
+        ("post", SYNC_PATH, {"json": {"job_id": "ojob_any"}}),
+        ("post", INLINE_PATH, {"json": {"results": []}}),
         ("get", PROFILES_PATH, {}),
     ],
 )
@@ -423,3 +428,69 @@ def test_feature_usage_table_untouched(harness: Harness) -> None:
     with Session(harness.engine) as db:
         count = int(db.exec(select(func.count()).select_from(FeatureLLMUsage)).one())
     assert count == 0
+
+
+def test_inline_and_excel_sync_share_response_shape(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """④⑥：两条同步路径响应同构，且内联路径同样不产生模型记账行。"""
+
+    config_path = tmp_path / "integrations.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "hearts": {
+                    "enabled": True,
+                    "base_url": "https://hearts.example.com",
+                    "endpoint": "/api/reviews/sync",
+                    "api_key": "",
+                    "timeout_seconds": 10,
+                    "allow_url_override": False,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hearts_config,
+        "get_settings",
+        lambda: SimpleNamespace(ota_review_integrations_path=str(config_path)),
+    )
+    hearts_config.reset_cache()
+    try:
+        token = _token("user_a", TENANT_A)
+        job_id = _seed_job(
+            harness.engine,
+            tenant_id=TENANT_A,
+            rows=[{"row_index": 1, "analysis_json": {"polarity": "正向", "tags": []}}],
+        )
+        excel = harness.client.post(
+            SYNC_PATH, headers=_auth(token), json={"job_id": job_id}
+        )
+        inline = harness.client.post(
+            INLINE_PATH,
+            headers=_auth(token),
+            json={
+                "results": [
+                    {
+                        "id": "r1",
+                        "text": "原文",
+                        "polarity": "正向",
+                        "tags": [],
+                        "reason": "",
+                        "truncated": False,
+                        "low_confidence": False,
+                    }
+                ]
+            },
+        )
+        assert excel.status_code == 200, excel.text
+        assert inline.status_code == 200, inline.text
+        assert set(excel.json()) == set(inline.json())
+        assert set(excel.json()["rows"][0]) == set(inline.json()["rows"][0])
+        assert inline.json()["total"] == 1 and inline.json()["synced"] == 1
+    finally:
+        hearts_config.reset_cache()
+
+    with Session(harness.engine) as db:
+        assert int(db.exec(select(func.count()).select_from(FeatureLLMUsage)).one()) == 0

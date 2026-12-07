@@ -15,21 +15,34 @@ from pathlib import Path
 from typing import Any, Iterator
 from types import SimpleNamespace
 
+from unittest.mock import MagicMock
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, create_engine, func, select
 from sqlmodel.pool import StaticPool
 
 from app.api import agent_apps
 from app.db import get_session
-from app.db.models import OtaReviewImportJob, OtaReviewImportRow, Tenant, User
-from app.ota_review import hearts, hearts_config
-from app.ota_review.import_schemas import HEARTS_NOT_CONFIGURED_MESSAGE
+from app.db.models import (
+    FeatureLLMUsage,
+    OtaReviewImportJob,
+    OtaReviewImportRow,
+    Tenant,
+    User,
+)
+from app.ota_review import hearts, hearts_config, model_profile, service, tagger
+from app.ota_review.import_schemas import (
+    HEARTS_NOT_CONFIGURED_MESSAGE,
+    HEARTS_SUCCESS_MESSAGE,
+)
+from app.ota_review.schemas import ReviewResult, ReviewTag
 from app.security.auth import create_access_token
 
 BASE = "/api/enterprise/agent-apps"
 SYNC_PATH = f"{BASE}/ota-review:sync"
+INLINE_PATH = f"{BASE}/ota-review:sync-inline"
 TENANT_A = "tenant_a"
 SECRET_KEY_VALUE = "super-secret-hearts-token-do-not-log"
 
@@ -216,6 +229,71 @@ def _sync(
         headers=_auth(token or _token("user_a", TENANT_A)),
         json=body,
     )
+
+
+def _inline_results(count: int = 2, *, start: int = 1) -> list[ReviewResult]:
+    """构造粘贴路径的 v1 `ReviewResult`（标签为完整对象数组）。"""
+
+    return [
+        ReviewResult(
+            id=f"r{index}",
+            text=f"评价原文{index}",
+            polarity="正向",
+            tags=[ReviewTag(**tag) for tag in TAGS],
+            reason="整体满意",
+        )
+        for index in range(start, start + count)
+    ]
+
+
+def _inline_payload(
+    results: list[ReviewResult],
+    *,
+    analysis_meta: dict[str, Any] | None = None,
+    url: str | None = None,
+) -> dict[str, Any]:
+    """前端实际发出的 JSON body：`ReviewResult` 先转普通 dict。"""
+
+    body: dict[str, Any] = {"results": [result.model_dump(mode="json") for result in results]}
+    if analysis_meta is not None:
+        body["analysis_meta"] = analysis_meta
+    if url is not None:
+        body["url"] = url
+    return body
+
+
+def _inline_post(
+    harness: Harness,
+    results: list[ReviewResult],
+    *,
+    token: str | None = None,
+    analysis_meta: dict[str, Any] | None = None,
+    url: str | None = None,
+    raw_body: dict[str, Any] | None = None,
+) -> Any:
+    return harness.client.post(
+        INLINE_PATH,
+        headers=_auth(token or _token("user_a", TENANT_A)),
+        json=raw_body if raw_body is not None else _inline_payload(results, analysis_meta=analysis_meta, url=url),
+    )
+
+
+def _forbid_model_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
+    """三处模型入口全部装 spy；一旦被调用立即断言失败。"""
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("内联同步禁止重跑模型（会重复烧 token）")
+
+    guards = {
+        "execute_ota_review": MagicMock(side_effect=forbidden),
+        "tag_many": MagicMock(side_effect=forbidden),
+        "resolve_feature_model": MagicMock(side_effect=forbidden),
+    }
+    monkeypatch.setattr(service, "execute_ota_review", guards["execute_ota_review"])
+    monkeypatch.setattr(agent_apps, "execute_ota_review", guards["execute_ota_review"])
+    monkeypatch.setattr(tagger.Tagger, "tag_many", guards["tag_many"])
+    monkeypatch.setattr(model_profile, "resolve_feature_model", guards["resolve_feature_model"])
+    return guards
 
 
 # ---------------------------------------------------------------- ① payload 结构
@@ -491,4 +569,258 @@ def test_api_key_never_appears_in_logs_or_responses(
 
 def test_sync_requires_login(harness: Harness) -> None:
     response = harness.client.post(SYNC_PATH, json={"job_id": "ojob_any"})
+    assert response.status_code == 401
+
+
+# ---------------------------------------------------------------- T18 内联建单同步
+
+
+def test_inline_creates_succeeded_job_and_rows_without_model_calls(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """①②：建单/建行口径正确，payload 与 Excel 同源，且模型入口一次都没被碰。"""
+
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path)
+    guards = _forbid_model_calls(monkeypatch)
+    results = _inline_results(2)
+    meta = {
+        "tagger_version": "v-inline-test",
+        "catalog_version": "1203",
+        "model_id": "deepseek",
+        "model": "deepseek-v4.1-flash-1017",
+    }
+
+    with Session(harness.engine) as db:
+        usage_before = int(db.exec(select(func.count()).select_from(FeatureLLMUsage)).one())
+
+    response = _inline_post(harness, results, analysis_meta=meta)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["total"], body["synced"], body["failed"], body["skipped"]) == (2, 2, 0, 0)
+
+    with Session(harness.engine) as db:
+        job = db.get(OtaReviewImportJob, body["job_id"])
+        rows = list(
+            db.exec(
+                select(OtaReviewImportRow)
+                .where(OtaReviewImportRow.job_id == body["job_id"])
+                .order_by(OtaReviewImportRow.row_index)
+            ).all()
+        )
+        usage_after = int(db.exec(select(func.count()).select_from(FeatureLLMUsage)).one())
+
+    assert job is not None
+    assert job.source_sha256 == hearts.inline_batch_fingerprint(results)
+    assert job.metadata_json["source"] == "inline_paste"
+    assert job.metadata_json["profile_id"] is None
+    assert job.metadata_json["inline_batch_sha256"] == job.source_sha256
+    assert job.metadata_json["row_count"] == 2
+    assert job.status == "succeeded" and job.stage == "done" and job.progress == 1.0
+    assert job.started_at is not None and job.finished_at is not None
+
+    assert [row.row_index for row in rows] == [1, 2]
+    assert [row.excel_row for row in rows] == [1, 2]
+    for row, result in zip(rows, results):
+        assert row.source_fields_json == {}, "内联行绝不伪造原表格字段"
+        assert row.content == result.text
+        assert row.rating_normalized is None
+        assert row.analysis_status == "succeeded"
+        assert row.analysis_json["tags"] == TAGS
+        assert row.analysis_json["tagger_version"] == "v-inline-test"
+        assert row.analysis_json["catalog_version"] == "1203"
+        assert row.analysis_json["model_id"] == "deepseek"
+
+    payload = hearts.build_payload(job, rows[0])
+    assert set(payload) == {"job_id", "content", "source_fields", "analysis"}
+    assert payload["source_fields"] == {}
+    assert payload["content"] == results[0].text
+    assert payload["analysis"]["tags"] == TAGS
+    assert payload["analysis"]["tagger_version"] == "v-inline-test"
+
+    assert all(guard.call_count == 0 for guard in guards.values()), guards
+    assert usage_after == usage_before, "内联同步不能新增 feature_llm_usage 记账行"
+
+
+def test_inline_missing_meta_defaults_to_tagger_version(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path)
+    response = _inline_post(harness, _inline_results(1), analysis_meta={})
+    assert response.status_code == 200, response.text
+
+    with Session(harness.engine) as db:
+        row = db.get(OtaReviewImportRow, (response.json()["job_id"], 1))
+        assert row is not None
+    assert row.analysis_json["tagger_version"] == tagger.TAGGER_VERSION
+    assert row.analysis_json["catalog_version"] == ""
+    assert row.analysis_json["model_id"] == ""
+    assert row.analysis_json["model"] == ""
+
+
+def test_inline_repeated_click_reuses_job_and_skips_sync(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """③：同一批结果连点两次复用同一个 job，第二次 synced=0/skipped=n。"""
+
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path)
+    results = _inline_results(2)
+    push_calls: list[dict[str, Any]] = []
+    real_push = hearts.push_payload
+
+    def recording_push(url: str, payload: dict[str, Any], api_key: str | None, timeout: int) -> Any:
+        push_calls.append(dict(payload))
+        return real_push(url, payload, api_key, timeout)
+
+    monkeypatch.setattr(hearts, "push_payload", recording_push)
+
+    first = _inline_post(harness, results)
+    assert first.status_code == 200, first.text
+    assert first.json()["synced"] == 2
+    assert len(push_calls) == 2
+    assert all(set(call) == {"job_id", "content", "source_fields", "analysis", "idempotency_key"} for call in push_calls)
+    assert all(call["source_fields"] == {} for call in push_calls)
+
+    second = _inline_post(harness, results)
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["job_id"] == first.json()["job_id"]
+    assert (body["total"], body["synced"], body["failed"], body["skipped"]) == (2, 0, 0, 2)
+    assert [row["sync_status"] for row in body["rows"]] == ["synced", "synced"]
+    assert len(push_calls) == 2, "重复点击不得再次推送"
+    # 前端两条路径共用成功文案，skipped 也按成功 toast 展示。
+    assert HEARTS_SUCCESS_MESSAGE == "已同步至 HEARTS 系统"
+
+    with Session(harness.engine) as db:
+        jobs = list(db.exec(select(OtaReviewImportJob)).all())
+        rows = list(db.exec(select(OtaReviewImportRow)).all())
+    assert len(jobs) == 1 and len(rows) == 2
+
+
+def test_inline_filters_failed_results_and_fingerprints_semantic_fields_only(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """②：error/无极性结果被丢弃；③：溯源字段变化不影响指纹复用。"""
+
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path)
+    valid = _inline_results(1)[0]
+    failed = ReviewResult(id="bad", text="模型失败", polarity=None, error="boom")
+
+    first = _inline_post(harness, [valid, failed])
+    assert first.status_code == 200, first.text
+    job_id = first.json()["job_id"]
+    with Session(harness.engine) as db:
+        rows = list(db.exec(select(OtaReviewImportRow)).all())
+    assert len(rows) == 1 and rows[0].content == valid.text
+
+    second = _inline_post(harness, [valid], analysis_meta={"catalog_version": "另一个版本"})
+    assert second.status_code == 200, second.text
+    assert second.json()["job_id"] == job_id
+
+    changed = valid.model_copy(update={"reason": "改过的理由"})
+    third = _inline_post(harness, [changed])
+    assert third.status_code == 200, third.text
+    assert third.json()["job_id"] != job_id, "语义字段变化应视为新批次"
+    with Session(harness.engine) as db:
+        assert len(list(db.exec(select(OtaReviewImportJob)).all())) == 2
+
+
+def test_inline_never_reuses_excel_job_with_same_fingerprint(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path)
+    results = _inline_results(1)
+    fingerprint = hearts.inline_batch_fingerprint(results)
+
+    with Session(harness.engine) as db:
+        excel_job = OtaReviewImportJob(
+            tenant_id=TENANT_A,
+            filename="sample.xlsx",
+            source_sha256=fingerprint,
+            status="succeeded",
+            metadata_json={"source": "excel_import"},
+        )
+        db.add(excel_job)
+        db.flush()
+        excel_id = str(excel_job.id)
+        db.add(
+            OtaReviewImportRow(
+                job_id=excel_id,
+                row_index=1,
+                tenant_id=TENANT_A,
+                excel_row=2,
+                source_fields_json={"评价": "原表字段"},
+                content="Excel 行",
+                analysis_status="succeeded",
+                analysis_json=ANALYSIS_JSON,
+            )
+        )
+        db.commit()
+
+    response = _inline_post(harness, results)
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] != excel_id
+    with Session(harness.engine) as db:
+        new_job = db.get(OtaReviewImportJob, response.json()["job_id"])
+        assert new_job is not None
+        assert new_job.metadata_json["source"] == "inline_paste"
+
+
+def test_inline_error_codes_and_validation(
+    harness: Harness,
+) -> None:
+    """⑤：>200 / 全失败 / 空结果 / 结构不合法四类错误口径。"""
+
+    too_many = _inline_post(harness, _inline_results(201))
+    assert too_many.status_code == 400, too_many.text
+    assert too_many.headers["X-Error-Code"] == "IMPORT_INLINE_TOO_MANY_RESULTS"
+
+    failed = ReviewResult(id="bad", text="x", polarity=None, error="boom")
+    no_result = _inline_post(harness, [failed])
+    assert no_result.status_code == 400, no_result.text
+    assert no_result.headers["X-Error-Code"] == "IMPORT_SYNC_NO_RESULT"
+
+    empty = _inline_post(harness, [])
+    assert empty.status_code == 400, empty.text
+    assert empty.headers["X-Error-Code"] == "IMPORT_SYNC_NO_RESULT"
+
+    malformed = _inline_post(
+        harness, [],
+        raw_body={"results": [{"id": "x", "text": "y", "polarity": "正面"}]},
+    )
+    assert malformed.status_code == 422, malformed.text
+    assert "X-Error-Code" not in malformed.headers
+
+    with Session(harness.engine) as db:
+        assert len(list(db.exec(select(OtaReviewImportJob)).all())) == 0, "错误请求不应建单"
+
+
+def test_inline_not_configured_returns_exact_503_message(harness: Harness) -> None:
+    assert not harness.config_path.exists()
+    response = _inline_post(harness, _inline_results(1))
+    assert response.status_code == 503, response.text
+    assert response.headers["X-Error-Code"] == "HEARTS_NOT_CONFIGURED"
+    assert response.json() == {"detail": HEARTS_NOT_CONFIGURED_MESSAGE}
+    assert HEARTS_NOT_CONFIGURED_MESSAGE == "HEARTS 系统地址尚未配置，请联系管理员"
+
+    with Session(harness.engine) as db:
+        assert len(list(db.exec(select(OtaReviewImportJob)).all())) == 0
+
+
+def test_inline_url_override_disabled(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTS_TEST_TOKEN", SECRET_KEY_VALUE)
+    _write_config(harness.config_path, allow_url_override=False)
+    response = _inline_post(harness, _inline_results(1), url="https://attacker.example.com/sync")
+    assert response.status_code == 400, response.text
+    assert response.headers["X-Error-Code"] == "HEARTS_URL_OVERRIDE_DISABLED"
+
+
+def test_inline_requires_login(harness: Harness) -> None:
+    response = harness.client.post(INLINE_PATH, json={"results": []})
     assert response.status_code == 401
