@@ -410,9 +410,11 @@ def test_preview_header_only_file_surfaces_empty_sheet_with_rows_message(
     这个码统一按「未定位到表头、正文列可能选错」引导，这类用户会拿到**相反**的方向
     （他该查的是文件为什么没有数据，而不是重选正文列）。
 
-    口径决策记录：team-lead 已定「本版不改契约」，即不新增 `IMPORT_HEADER_NOT_FOUND`，
-    前端引导语只描述**结果**（「未能定位表头，或表中没有数据行」）、不指认单一成因，
-    成因区分继续由后端这 4 句不同 `detail` 承担。将来若批准拆分语义，划分是
+    口径决策记录：team-lead 已定「本版不改契约」，即不新增 `IMPORT_HEADER_NOT_FOUND`。
+    前端引导语只描述**结果**、不指认单一成因，当前 UI 原文（逐字，改动须先动 team-lead
+    的措辞决定）为：「未能定位表头，或表中没有数据行；可手工指定各列后重试」。
+    成因区分继续由后端这 4 句不同 `detail` 承担——那 4 句带的是后端已算出的诊断结论，
+    前端**不覆写**，分工是「引导语给方向、detail 给事实」。将来若批准拆分语义，划分是
     「成因 2/3 → 新码，成因 4 留在 EMPTY_SHEET」，届时要一并改的断言只有 3 处
     （本文件 2 处 + `test_ota_excel_reader.py::test_workbook_without_header_returns_empty_sheet`），
     其中**本用例断言不变**——它锁的正是「成因 4 不许漂移」。
