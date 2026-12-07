@@ -8,20 +8,24 @@ import {
   importOtaReviewExcel,
   otaReviewErrorCode,
   otaReviewErrorMessage,
+  previewOtaReviewExcel,
   type OtaReviewImportColumnMap,
-  type OtaReviewImportCreateResponse,
   type OtaReviewImportJobView,
+  type OtaReviewImportPreviewResponse,
   type OtaReviewProfileView,
   type ScoreParserId,
 } from '@/api/otaReview';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
 
 /**
- * Excel 导入弹窗。
+ * Excel 导入弹窗（两阶段）。
  *
- * 选择文件即上传：后端同步完成解析后当场返回 `profile`，弹窗据此展示
- * 「识别格式 / 关键列 / 数字统计」。只有识别失败
+ * 第 1 阶段「预览」：选择文件只打 `:import:preview`，后端解析完当场返回 `profile` /
+ * `column_map` / 行数统计，**不建单、不入队**。只有识别失败
  * （`IMPORT_PROFILE_NOT_MATCHED` / `IMPORT_COLUMN_MAP_INVALID`）才出现手工映射下拉。
+ *
+ * 第 2 阶段「建单」：用户点「确认导入」才打 `:import` 真正建单入队；手工映射过的话
+ * 把当次 `column_map` 一并带上，避免后端二次识别出不同结果。
  *
  * 页面上**不铺原表的 13/20 列**，也**不渲染点评正文预览**：长点评会把弹窗撑破，
  * 且用户只需要数量级信息。原表字段与分析结果都在任务详情里按行查看。
@@ -29,7 +33,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 export type OtaReviewImportDialogProps = {
   open: boolean;
   onClose: () => void;
-  /** 建单成功并点「确认导入」后回调：工作台负责 toast + 切到任务 tab。 */
+  /** 点「确认导入」建单成功后回调：工作台负责 toast + 切到任务 tab。 */
   onImported?: (job: OtaReviewImportJobView) => void;
 };
 
@@ -60,24 +64,53 @@ const SCORE_PARSERS: { id: ScoreParserId; label: string }[] = [
   { id: 'star_cn_1_5', label: '中文星级（如 5星）' },
 ];
 
-const CONTENT_KEYS = ['content', 'text', 'review', '文本内容', '评价内容', '评价'];
-const RATING_KEYS = ['rating', 'score', '评分', '推荐等级', '星级'];
+/**
+ * 会打开手工映射入口的错误码。
+ *
+ * 前两个是常规口径；`IMPORT_EMPTY_SHEET` 必须一起挂上——后端表头定位在手工映射
+ * 校验**之前**，`_find_header_row` 只拿 `override.content` 当正文候选，用户把
+ * 「正文列」选错一次就会得到 EMPTY_SHEET（detail 是「Excel 中没有有效数据行」）。
+ * 只有两个码时用户看到的是「文件没数据」且没有任何自救入口，实际是死路。
+ * 真正空表也会命中这个码，此时手工映射同样无效，但至少给了用户改列再试的机会。
+ */
+const MANUAL_MAP_TRIGGER_CODES: readonly string[] = [
+  OTA_IMPORT_ERROR_CODES.IMPORT_PROFILE_NOT_MATCHED,
+  OTA_IMPORT_ERROR_CODES.IMPORT_COLUMN_MAP_INVALID,
+  OTA_IMPORT_ERROR_CODES.IMPORT_EMPTY_SHEET,
+];
 
-function metadataColumnMap(job: OtaReviewImportJobView | undefined): OtaReviewImportColumnMap | null {
-  const raw = job?.metadata_json?.column_map;
-  if (!raw || typeof raw !== 'object') return null;
-  return raw as OtaReviewImportColumnMap;
-}
+/**
+ * 手工映射引导语。
+ *
+ * `IMPORT_EMPTY_SHEET` 在后端对应 4 种成因（同码不同 detail）：注册表无正文候选、
+ * 前 5 行找不到表头行（正文列选错 / 表头行不在前 5 行 / 陌生渠道）、工作簿无可解析
+ * 工作表、**以及表头定位成功但零数据行**。前三种要改列映射，最后一种改列永远修不好
+ * （运营里筛选条件不匹配时导出的就是空表）。
+ *
+ * 因此这句只描述「结果」不指认「原因」：Naming 某一种成因（如「正文列可能选错」）
+ * 会让零数据行那类用户反复调列映射。真正的成因由上方透出的后端 detail 区分，用户
+ * 两句话对照即可定位；手工映射入口保留，需要改列的用户照样能自救。
+ */
+const MANUAL_HINT_HEADER = '未识别到必需表头，可手工调整列映射';
+const MANUAL_HINT_EMPTY_SHEET = '未能定位表头，或表中没有数据行；可手工指定各列后重试';
+
 
 export default function OtaReviewImportDialog({ open, onClose, onImported }: OtaReviewImportDialogProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [response, setResponse] = useState<OtaReviewImportCreateResponse | null>(null);
+  /** 第 1 阶段的解析结果（没有 job，只是预览）。 */
+  const [preview, setPreview] = useState<OtaReviewImportPreviewResponse | null>(null);
+  /** 第 2 阶段：正在建单。与 `uploading` 分开，文案与按钮禁用都要区分。 */
+  const [creating, setCreating] = useState(false);
+  /** 手工映射过的话记住它，点「确认导入」时原样带给建单接口。 */
+  const [lastColumnMap, setLastColumnMap] = useState<OtaReviewImportColumnMap | null>(null);
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [parsing, setParsing] = useState(false);
 
   const [manualMode, setManualMode] = useState(false);
+  /** 进入手工映射的触发码：只用于挑引导语文案（EMPTY_SHEET 的成因不同）。 */
+  const [manualCode, setManualCode] = useState<string>('');
   const [manualMap, setManualMap] = useState<ManualMap>(EMPTY_MANUAL_MAP);
   const [headerOptions, setHeaderOptions] = useState<string[]>(FALLBACK_HEADERS);
 
@@ -90,16 +123,19 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
     };
   }, []);
 
-  // 关闭后清空，下次打开不残留上一次的文件与识别结果。
+  // 关闭后清空，下次打开不残留上一次的文件、识别结果与建单状态。
   useEffect(() => {
     if (open) return;
     setFile(null);
-    setResponse(null);
+    setPreview(null);
+    setCreating(false);
+    setLastColumnMap(null);
     setError('');
     setUploading(false);
     setProgress(0);
     setParsing(false);
     setManualMode(false);
+    setManualCode('');
     setManualMap(EMPTY_MANUAL_MAP);
     setHeaderOptions(FALLBACK_HEADERS);
   }, [open]);
@@ -123,33 +159,36 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
     }
   }, []);
 
-  const doImport = useCallback(
+  /**
+   * 第 1 阶段：只预览，**绝不建单**。
+   *
+   * 手动映射重试也走这里（`columnMap` 有值时既是「预览」也是后续建单要用的映射）。
+   */
+  const doPreview = useCallback(
     async (target: File, columnMap?: OtaReviewImportColumnMap) => {
       setUploading(true);
       setParsing(false);
       setProgress(0);
       setError('');
-      setResponse(null);
+      setPreview(null);
       try {
-        const payload = await importOtaReviewExcel(target, columnMap, (percent, stage) => {
+        const payload = await previewOtaReviewExcel(target, columnMap, (percent, stage) => {
           if (!aliveRef.current) return;
           setProgress(percent);
           setParsing(stage === 'parsing');
         });
         if (!aliveRef.current) return;
-        setResponse(payload);
+        setPreview(payload);
         setManualMode(false);
       } catch (caught: unknown) {
         if (!aliveRef.current) return;
         const code = otaReviewErrorCode(caught);
-        if (
-          code === OTA_IMPORT_ERROR_CODES.IMPORT_PROFILE_NOT_MATCHED ||
-          code === OTA_IMPORT_ERROR_CODES.IMPORT_COLUMN_MAP_INVALID
-        ) {
+        if (code && MANUAL_MAP_TRIGGER_CODES.includes(code)) {
+          setManualCode(code);
           setManualMode(true);
           void loadProfiles();
         }
-        setError(otaReviewErrorMessage(caught, '导入失败，请稍后重试'));
+        setError(otaReviewErrorMessage(caught, '预览失败，请稍后重试'));
       } finally {
         if (aliveRef.current) setUploading(false);
       }
@@ -168,45 +207,45 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
         return;
       }
       setFile(candidate);
-      void doImport(candidate);
+      // 换文件即重置手工映射，避免把上一个文件的列映射带到这个文件。
+      setLastColumnMap(null);
+      void doPreview(candidate);
     },
-    [doImport],
+    [doPreview],
   );
 
   const profileName = useMemo(() => {
-    const name = response?.profile?.name;
-    if (typeof name === 'string' && name) return name;
-    const metadataName = response?.job?.metadata_json?.profile_name;
-    return typeof metadataName === 'string' && metadataName ? metadataName : '未识别';
-  }, [response]);
+    const name = preview?.profile?.name;
+    return typeof name === 'string' && name ? name : '未识别';
+  }, [preview]);
 
   const keyColumns = useMemo(() => {
-    const mapped = metadataColumnMap(response?.job);
-    const fields = response?.profile?.semantic_fields ?? {};
+    const mapped = preview?.column_map ?? null;
+    const fields = preview?.profile?.semantic_fields ?? {};
     return {
       content: mapped?.content || fields.content?.headers?.[0] || '—',
       rating: mapped?.rating || fields.rating?.headers?.[0] || '—',
     };
-  }, [response]);
+  }, [preview]);
 
   /**
-   * 导入后的数字统计（**不做正文预览**）。
+   * 预览的数字统计（**不做正文预览**）。
    *
    * 早先这里渲染前 5 行正文，长点评会把弹窗撑破——`truncate` 依赖父容器有确定
    * 宽度，弹窗宽度由内容撑开时它失效。用户明确要求「不要文字预览，只给数字
    * 统计」，因此只保留可量化指标：解析出的行数、跳过的空行数、告警条数。
    */
   const importStats = useMemo(() => {
-    if (!response) return [];
-    const skipped = Number(response.job?.metadata_json?.skipped_rows ?? 0);
-    const rows = Number(response.job?.total_rows ?? 0);
-    const warnings = (response.warnings ?? []).length;
+    if (!preview) return [];
+    const skipped = Number(preview.skipped_rows ?? 0);
+    const rows = Number(preview.total_rows ?? 0);
+    const warnings = (preview.warnings ?? []).length;
     return [
       { label: '解析行数', value: rows },
       { label: '跳过空行', value: skipped },
       { label: '告警', value: warnings },
     ];
-  }, [response]);
+  }, [preview]);
 
   function retryWithManualMap() {
     if (!file || !manualMap.content) {
@@ -222,21 +261,40 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
       review_time: manualMap.review_time || undefined,
       reply: [],
     };
-    void doImport(file, columnMap);
+    setLastColumnMap(columnMap);
+    void doPreview(file, columnMap);
   }
 
-  function confirmImport() {
-    if (!response?.job) return;
-    onImported?.(response.job);
-    onClose();
-  }
+  /**
+   * 第 2 阶段：确认导入才建单入队。
+   *
+   * 失败时**保持弹窗打开**（用户还能改映射重试或取消），成功才 `onClose()`。
+   */
+  const confirmImport = useCallback(async () => {
+    if (!preview || !file) return;
+    setCreating(true);
+    setError('');
+    try {
+      const payload = await importOtaReviewExcel(file, lastColumnMap ?? undefined);
+      if (!aliveRef.current) return;
+      if (payload.job) onImported?.(payload.job);
+      onClose();
+    } catch (caught: unknown) {
+      if (!aliveRef.current) return;
+      setError(otaReviewErrorMessage(caught, '创建任务失败，请稍后重试'));
+    } finally {
+      if (aliveRef.current) setCreating(false);
+    }
+  }, [preview, file, lastColumnMap, onImported, onClose]);
+
+  const busy = creating || uploading;
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent className="max-w-[640px]">
         <DialogHeader>
           <DialogTitle>导入 Excel</DialogTitle>
-          <DialogDescription>按表头识别格式，导入后可在「导入任务」查看进度。</DialogDescription>
+          <DialogDescription>按表头识别格式；确认导入后才创建任务，可在「导入任务」查看进度。</DialogDescription>
         </DialogHeader>
 
         <div
@@ -265,10 +323,10 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
             />
           </label>
           {file && <span className="text-[11px] text-[#6d6d72]">{file.name}</span>}
-          {uploading && (
+          {busy && (
             <span className="flex items-center gap-[5px] text-[11px] text-[#6d6d72]">
               <LoaderCircle className="size-[12px] animate-spin" />
-              {parsing ? '服务端解析中…' : `上传中 ${progress}%`}
+              {creating ? '创建任务中…' : parsing ? '服务端解析中…' : `上传中 ${progress}%`}
             </span>
           )}
         </div>
@@ -287,7 +345,7 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
           <div className="flex flex-col gap-[8px] rounded-[8px] border-[0.5px] border-[#f0d9a8] bg-[#fffaeb] px-[10px] py-[8px]">
             <div className="flex items-center gap-[6px] text-[11px] text-[#b45309]">
               <AlertTriangle className="size-[13px] shrink-0" />
-              未识别到必需表头，可手工调整列映射
+              {manualCode === OTA_IMPORT_ERROR_CODES.IMPORT_EMPTY_SHEET ? MANUAL_HINT_EMPTY_SHEET : MANUAL_HINT_HEADER}
             </div>
             <div className="grid grid-cols-2 gap-[8px]">
               {([
@@ -331,7 +389,7 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
             <button
               type="button"
               onClick={retryWithManualMap}
-              disabled={uploading || !file}
+              disabled={busy || !file}
               className="h-[28px] w-fit rounded-[8px] bg-[#18181a] px-[10px] text-[11px] text-white disabled:cursor-not-allowed disabled:opacity-40"
             >
               使用映射重试
@@ -339,7 +397,7 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
           </div>
         )}
 
-        {response && (
+        {preview && (
           <div className="flex flex-col gap-[8px]">
             <div className="flex flex-wrap items-center gap-[8px] text-[11px] text-[#4a4a4c]">
               <span className="rounded-[4px] bg-[#f2f4f8] px-[6px] py-[1px] text-[10px] text-[#6b7280]">自动识别</span>
@@ -348,7 +406,6 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
             <div className="flex flex-wrap gap-[12px] text-[11px] text-[#6d6d72]">
               <span className="flex gap-[4px]">正文列：<span className="text-[#18181a]">{keyColumns.content}</span></span>
               <span className="flex gap-[4px]">评分列：<span className="text-[#18181a]">{keyColumns.rating}</span></span>
-              <span className="flex gap-[4px]">行数：<span className="text-[#18181a]">{response.job?.total_rows ?? 0}</span></span>
             </div>
             <div className="flex gap-[8px]" data-testid="ota-import-stats">
               {importStats.map((stat) => (
@@ -361,9 +418,9 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
                 </div>
               ))}
             </div>
-            {(response.warnings ?? []).length > 0 && (
+            {(preview.warnings ?? []).length > 0 && (
               <div className="flex flex-col gap-[2px] rounded-[8px] bg-[#fffaeb] px-[10px] py-[6px] text-[11px] leading-[1.6] text-[#b45309]">
-                {response.warnings!.map((warning, index) => <span key={index}>{warning}</span>)}
+                {preview.warnings!.map((warning, index) => <span key={index}>{warning}</span>)}
               </div>
             )}
           </div>
@@ -379,11 +436,11 @@ export default function OtaReviewImportDialog({ open, onClose, onImported }: Ota
           </button>
           <button
             type="button"
-            onClick={confirmImport}
-            disabled={!response?.job || uploading}
+            onClick={() => { void confirmImport(); }}
+            disabled={!preview || uploading || creating}
             className="h-[30px] rounded-[8px] bg-[#18181a] px-[12px] text-[11px] text-white hover:bg-[#303030] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            确认导入
+            {creating ? '创建任务中…' : '确认导入'}
           </button>
         </DialogFooter>
       </DialogContent>

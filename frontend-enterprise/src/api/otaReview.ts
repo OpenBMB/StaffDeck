@@ -295,6 +295,12 @@ export function otaReviewErrorMessage(error: unknown, fallback: string): string 
   if (code === OTA_REVIEW_ERROR_CODES.MODEL_TIMEOUT) {
     return '模型调用超时，请稍后重试或减小批量';
   }
+  // 预览接口**不校验**租户并发上限（不占名额），所以「预览成功 → 点确认导入才 400
+  // IMPORT_TOO_MANY_RUNNING_JOBS」是正常路径，不是文件有问题。透出后端原文容易被
+  // 理解成「我的 Excel 有错」，这里固定成一句方向明确的话。
+  if (code === OTA_IMPORT_ERROR_CODES.IMPORT_TOO_MANY_RUNNING_JOBS) {
+    return '有进行中的导入任务，请等待完成后再试';
+  }
   if (
     code === OTA_REVIEW_ERROR_CODES.MODEL_UPSTREAM_ERROR ||
     code === OTA_REVIEW_ERROR_CODES.OTA_REVIEW_FAILED
@@ -373,6 +379,14 @@ export function fetchOtaReviewCatalog(): Promise<OtaReviewCatalog> {
  * ========================================================================== */
 
 export const OTA_REVIEW_IMPORT_PATH = '/api/enterprise/agent-apps/ota-review:import';
+/**
+ * 只解析、不建单的预览端点（两阶段导入的第 1 步）。
+ *
+ * 与 `:import` 同一个 multipart 契约、同一套错误码，但**不落库、不入队**：
+ * 用户点了「确认导入」才走 `:import` 真正建单。
+ */
+export const OTA_REVIEW_IMPORT_PREVIEW_PATH =
+  '/api/enterprise/agent-apps/ota-review:import:preview';
 export const OTA_REVIEW_JOBS_PATH = '/api/enterprise/agent-apps/ota-review:jobs';
 export const OTA_REVIEW_IMPORT_PROFILES_PATH =
   '/api/enterprise/agent-apps/ota-review:import-profiles';
@@ -501,6 +515,40 @@ export type OtaReviewImportCreateResponse = {
   warnings?: string[];
 };
 
+/**
+ * 预览响应里 `column_map` 的读口径。
+ *
+ * 与请求侧的 `OtaReviewImportColumnMap`（必填 `score_parser`/`content`）刻意分开：
+ * 后端返回的是「最终采用的映射」，**未映射的可选字段会显式给 `null`** 而不是不出现，
+ * `content` 在极端情况（如 profile 未识别但仍返回 200）也可能是 `null`。
+ * 用请求类型去读响应会让严格模式下的类型与实际 JSON 不符。
+ */
+export type OtaReviewImportPreviewColumnMap = {
+  score_parser?: ScoreParserId | null;
+  content?: string | null;
+  rating?: string | null;
+  store?: string | null;
+  city?: string | null;
+  review_time?: string | null;
+  reply?: string[] | null;
+};
+
+/**
+ * `:import:preview` 的响应：**只有解析结果，没有 job**。
+ *
+ * `profile` 允许 `null`（未识别到注册表格式时后端仍返回表头与列数）；
+ * `column_map` 是后端最终采用的映射（自动识别或请求里的 `column_map_json`），
+ * 自动识别时值是从文件里反查到的**原表头**。
+ */
+export type OtaReviewImportPreviewResponse = {
+  profile?: OtaReviewProfileView | null;
+  headers?: string[];
+  column_map?: OtaReviewImportPreviewColumnMap | null;
+  total_rows?: number;
+  skipped_rows?: number;
+  warnings?: string[];
+};
+
 export type OtaReviewImportProfilesResponse = {
   version?: string;
   normalization?: string;
@@ -558,6 +606,30 @@ export function importOtaReviewExcel(
   const fields = columnMap ? { column_map_json: JSON.stringify(columnMap) } : undefined;
   return api.uploadWithProgress<OtaReviewImportCreateResponse>(
     OTA_REVIEW_IMPORT_PATH,
+    file,
+    '',
+    onProgress,
+    signal,
+    fields,
+  );
+}
+
+/**
+ * 上传 Excel 并**只预览解析结果**（不建单、不入队）。
+ *
+ * 与 `importOtaReviewExcel` 完全同构：同一个 `api.uploadWithProgress`，只换 path 与
+ * 返回类型。两阶段导入的第一步——用户看完数字统计点「确认导入」才调 `:import`。
+ * 错误码与 `:import` 一致，全部走 `X-Error-Code`。
+ */
+export function previewOtaReviewExcel(
+  file: File,
+  columnMap?: OtaReviewImportColumnMap,
+  onProgress?: (percent: number, stage: UploadProgressStage) => void,
+  signal?: AbortSignal,
+): Promise<OtaReviewImportPreviewResponse> {
+  const fields = columnMap ? { column_map_json: JSON.stringify(columnMap) } : undefined;
+  return api.uploadWithProgress<OtaReviewImportPreviewResponse>(
+    OTA_REVIEW_IMPORT_PREVIEW_PATH,
     file,
     '',
     onProgress,
