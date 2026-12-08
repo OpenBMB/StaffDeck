@@ -75,7 +75,7 @@ const modelConfig = {
   enabled: true,
 };
 
-function stubAppFetch() {
+function stubAppFetch(employees = [agent]) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method || 'GET').toUpperCase();
@@ -83,7 +83,8 @@ function stubAppFetch() {
       return jsonResponse({ session_id: 'session-tl-1' });
     }
     if (url.includes('/api/auth/me')) return jsonResponse(authUser);
-    if (url.includes('/api/enterprise/agents')) return jsonResponse([agent]);
+    if (url.includes('/work-record?')) return jsonResponse({ events: [] });
+    if (url.includes('/api/enterprise/agents')) return jsonResponse(employees);
     if (/\/api\/enterprise\/teams\/team-1\/(tasks|blackboard|events)/.test(url)) {
       return jsonResponse([]);
     }
@@ -134,6 +135,50 @@ afterEach(() => {
   vi.unstubAllGlobals();
   window.localStorage.clear();
   window.history.pushState({}, '', '/');
+});
+
+describe('App personal twin creation', () => {
+  it('opens the existing owned twin in place of showing a second creation form', async () => {
+    const personalTwin = {
+      ...agent,
+      id: 'personal-twin',
+      name: '我的交接分身',
+      metadata: { personal_twin: true, owner_user_id: authUser.id },
+    };
+    const fetchMock = stubAppFetch([agent, personalTwin]);
+    window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, agent.id);
+    window.history.pushState({}, '', '/enterprise/agents');
+    const user = userEvent.setup();
+    render(<I18nProvider><App /></I18nProvider>);
+
+    await user.click(await screen.findByRole('button', { name: /创建新员工/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '个人分身' }));
+    const dialog = screen.getByRole('dialog', { name: '个人分身' });
+    expect(within(dialog).getByRole('heading', { name: personalTwin.name })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: '读取工作资料' })).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: '打开我的分身' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/enterprise/dashboard'));
+    expect(window.localStorage.getItem(ENTERPRISE_AGENT_STORAGE_KEY)).toBe(personalTwin.id);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/personal-twin/prepare'))).toBe(false);
+  });
+
+  it('still offers creation if the account only has someone else’s shared twin', async () => {
+    stubAppFetch([agent, {
+      ...agent,
+      id: 'shared-twin',
+      metadata: { personal_twin: true, owner_user_id: 'someone-else' },
+    }]);
+    window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, agent.id);
+    window.history.pushState({}, '', '/enterprise/agents');
+    const user = userEvent.setup();
+    render(<I18nProvider><App /></I18nProvider>);
+
+    await user.click(await screen.findByRole('button', { name: /创建新员工/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '个人分身' }));
+    const dialog = await screen.findByRole('dialog', { name: '创建个人分身' });
+    expect(within(dialog).getByRole('button', { name: '添加文件' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: '打开我的分身' })).toBeNull();
+  });
 });
 
 describe('App team scope selection', () => {

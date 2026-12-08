@@ -198,15 +198,17 @@ export default function EmployeeCard({
                 上线
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
-              className={MENU_ITEM_CLASS}
-              disabled={!canManage || busy}
-              onClick={(event) => event.stopPropagation()}
-              onSelect={() => onGallery(!galleryPublished)}
-            >
-              <IconPlatform className="size-[16px]" />
-              {galleryPublished ? '从广场下架' : '发布到广场'}
-            </DropdownMenuItem>
+            {employee.metadata?.personal_twin !== true && (
+              <DropdownMenuItem
+                className={MENU_ITEM_CLASS}
+                disabled={!canManage || busy}
+                onClick={(event) => event.stopPropagation()}
+                onSelect={() => onGallery(!galleryPublished)}
+              >
+                <IconPlatform className="size-[16px]" />
+                {galleryPublished ? '从广场下架' : '发布到广场'}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               className={MENU_ITEM_CLASS}
               disabled={!canManage || busy}

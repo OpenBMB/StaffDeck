@@ -1,42 +1,54 @@
 """lark-cli 二进制供给。
 
-**懒加载**：安装发生在首次真正执行 lark-cli 命令时（``service.invoke_lark_cli``
-调用 ``ensure_lark_cli``），不在服务启动、不在构建期；源码树里不含任何二进制。
-代价是首个用户的首次调用会同步等待安装（约 46MB，超时上限 600s）——换来的是
-从不使用飞书能力的部署完全不产生下载。
+**懒加载**：首次执行飞书能力时才下载对应平台的原生程序。已经配置或下载过的
+程序直接复用。
 
 解析顺序：
-1. ``lark_cli_binary_path``：管理员显式指定，不存在即报错（离线部署走这条）。
+1. ``lark_cli_binary_path``：管理员显式指定（离线部署走这条）。若路径指向官方
+   npm 启动脚本，使用同包内的原生二进制。
 2. 受管副本：``user_data_dir()/lark_cli/runtime/node_modules/@larksuite/cli/bin/``，
    存在即直接使用，无任何网络动作。
-3. 自动安装（``lark_cli_auto_install`` 为真时）：``npm install`` 官方包后，
-   显式执行包内 ``scripts/install.js`` 下载对应平台二进制。
+3. 自动安装（``lark_cli_auto_install`` 为真时）：下载官方原生发布资产并校验。
 
-安装的三个刻意选择：版本锁死在 ``PINNED_VERSION`` 且不自动升级（上游变更不得
-静默改变生产行为）；``--ignore-scripts`` 关掉 npm 生命周期脚本、改为显式调用官方
-安装器，使"下载二进制"是一次有意为之的动作而非装包副作用；二进制完整性由官方
-安装器自带的 checksums.txt SHA-256 校验保证，不重复实现。
+版本和 SHA-256 来自同一个官方发布。只提取预期的可执行文件，验证成功后
+再放入受管目录。
 
 并发安全：进程内 RLock + 跨进程文件锁，模式照抄 general_skills/runtime_env.py。
 """
 
 from __future__ import annotations
 
+import hashlib
+import platform
 import shutil
-import subprocess
 import sys
+import tarfile
 import threading
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import BinaryIO
+
+import requests
 
 from app import paths
 from app.config import get_settings
 
-PINNED_VERSION = "1.0.89"
-_INSTALL_TIMEOUT_SECONDS = 600.0
+PINNED_VERSION = "1.0.100"
+_BINARY_NAME = "lark-cli.exe" if sys.platform == "win32" else "lark-cli"
+_MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _PREPARE_LOCK = threading.RLock()
+_RELEASE_SHA256 = {
+    "darwin-amd64.tar.gz": "7f5d442e5da3ae62b03a5b552880b651637b16b2eed91b588afaca6d72a6643a",
+    "darwin-arm64.tar.gz": "d068a27f608335016a8a7fb1b3cd1fccfb96bda92075a027e2bf1c4c23134e30",
+    "linux-amd64.tar.gz": "cd7363f731c9e5dd2becd909837922cffea8aad229d581a84eb13c6aa0ce6808",
+    "linux-arm64.tar.gz": "166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d",
+    "linux-riscv64.tar.gz": "44ac87c24dab31c840abf0c7fe7cd7ad5b88b5b72b876c5fac866527b0d48022",
+    "windows-amd64.zip": "93118ca1992b4e5f1a40c14301f6fbde703d5e9160a9113099e409b4bd1c1d8d",
+    "windows-arm64.zip": "69bdaad4925567165086109b2ee02352dc81dc6b90e994095b14638e5cb8709e",
+}
 
 
 class LarkCliProvisionError(Exception):
@@ -48,8 +60,7 @@ def install_root() -> Path:
 
 
 def _managed_binary_path() -> Path:
-    name = "lark-cli.exe" if sys.platform == "win32" else "lark-cli"
-    return install_root() / "node_modules" / "@larksuite" / "cli" / "bin" / name
+    return install_root() / "node_modules" / "@larksuite" / "cli" / "bin" / _BINARY_NAME
 
 
 def ensure_lark_cli() -> Path:
@@ -62,6 +73,12 @@ def ensure_lark_cli() -> Path:
             raise LarkCliProvisionError(
                 f"lark_cli_binary_path 指向的文件不存在：{binary}"
             )
+        resolved = binary.resolve()
+        if resolved.parts[-4:] == ("@larksuite", "cli", "scripts", "run.js"):
+            native = resolved.parents[1] / "bin" / _BINARY_NAME
+            if not native.is_file():
+                raise LarkCliProvisionError("已配置 lark-cli 的 npm 启动脚本，但同包内缺少原生程序。")
+            return native
         return binary
     binary = _managed_binary_path()
     if binary.is_file():
@@ -80,56 +97,78 @@ def ensure_lark_cli() -> Path:
 
 
 def _install_managed_copy() -> None:
-    npm = shutil.which("npm")
-    node = shutil.which("node")
-    if not npm or not node:
-        raise LarkCliProvisionError(
-            "自动安装 lark-cli 需要 node/npm；请安装 Node.js 或手动配置 lark_cli_binary_path。"
-        )
-    root = install_root()
-    root.mkdir(parents=True, exist_ok=True)
-    _run_step(
-        [
-            npm,
-            "install",
-            f"@larksuite/cli@{PINNED_VERSION}",
-            "--prefix",
-            str(root),
-            "--no-audit",
-            "--no-fund",
-            # 关掉生命周期脚本：下载二进制改由下面显式调用官方安装器完成。
-            "--ignore-scripts",
-        ],
-        cwd=root,
-        step="npm install",
+    system = "windows" if sys.platform == "win32" else sys.platform
+    machine = platform.machine().lower()
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+    extension = "zip" if system == "windows" else "tar.gz"
+    variant = f"{system}-{arch}.{extension}"
+    expected = _RELEASE_SHA256.get(variant)
+    if expected is None:
+        raise LarkCliProvisionError(f"未提供适用于 {system}/{machine} 的 lark-cli 原生程序。")
+
+    filename = f"lark-cli-{PINNED_VERSION}-{variant}"
+    urls = (
+        f"https://github.com/larksuite/cli/releases/download/v{PINNED_VERSION}/{filename}",
+        f"https://registry.npmmirror.com/-/binary/lark-cli/v{PINNED_VERSION}/{filename}",
     )
-    package_dir = root / "node_modules" / "@larksuite" / "cli"
-    installer = package_dir / "scripts" / "install.js"
-    if not installer.is_file():
-        raise LarkCliProvisionError("npm 安装完成但官方包内缺少 scripts/install.js。")
-    # 官方 install.js 自带 checksums.txt SHA-256 校验，二进制完整性由它保证。
-    _run_step([node, str(installer)], cwd=package_dir, step="binary download")
-
-
-def _run_step(argv: list[str], *, cwd: Path, step: str) -> None:
+    binary = _managed_binary_path()
     try:
-        completed = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=_INSTALL_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise LarkCliProvisionError(f"lark-cli {step} 超时。") from exc
-    except OSError as exc:
-        raise LarkCliProvisionError(f"lark-cli {step} 启动失败：{exc}") from exc
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()[-2_000:]
-        raise LarkCliProvisionError(
-            f"lark-cli {step} 失败（exit {completed.returncode}）：{detail}"
-        )
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".lark-cli-", dir=binary.parent) as temporary:
+            archive = Path(temporary) / filename
+            for url in urls:
+                try:
+                    _download_verified_archive(url, archive, expected)
+                    break
+                except (OSError, requests.exceptions.RequestException, LarkCliProvisionError):
+                    continue
+            else:
+                raise LarkCliProvisionError("无法下载或校验官方 lark-cli 安装包。")
+            extracted = Path(temporary) / _BINARY_NAME
+            _extract_binary(archive, extracted, extension)
+            extracted.chmod(0o755)
+            extracted.replace(binary)
+    except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        raise LarkCliProvisionError("无法解包或安装 lark-cli 原生程序。") from exc
+
+
+def _download_verified_archive(url: str, archive: Path, expected: str) -> None:
+    sha256 = hashlib.sha256()
+    size = 0
+    with requests.get(url, stream=True, timeout=(15, 60)) as response, archive.open("wb") as output:
+        response.raise_for_status()
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            size += len(chunk)
+            if size > _MAX_ARCHIVE_BYTES:
+                raise LarkCliProvisionError("lark-cli 安装包大小超过限制。")
+            sha256.update(chunk)
+            output.write(chunk)
+    if sha256.hexdigest() != expected:
+        raise LarkCliProvisionError("lark-cli 安装包校验失败。")
+
+
+def _extract_binary(archive: Path, destination: Path, extension: str) -> None:
+    if extension == "zip":
+        with zipfile.ZipFile(archive) as bundle:
+            members = [
+                member for member in bundle.infolist()
+                if not member.is_dir() and PurePosixPath(member.filename).name == _BINARY_NAME
+            ]
+            if len(members) != 1:
+                raise LarkCliProvisionError("官方安装包中没有唯一的 lark-cli 可执行文件。")
+            with bundle.open(members[0]) as source, destination.open("wb") as output:
+                shutil.copyfileobj(source, output)
+        return
+    with tarfile.open(archive, "r:gz") as bundle:
+        members = [
+            member for member in bundle.getmembers()
+            if member.isfile() and PurePosixPath(member.name).name == _BINARY_NAME
+        ]
+        source = bundle.extractfile(members[0]) if len(members) == 1 else None
+        if source is None:
+            raise LarkCliProvisionError("官方安装包中没有唯一的 lark-cli 可执行文件。")
+        with source, destination.open("wb") as output:
+            shutil.copyfileobj(source, output)
 
 
 @contextmanager

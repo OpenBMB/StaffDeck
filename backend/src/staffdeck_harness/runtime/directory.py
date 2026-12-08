@@ -52,6 +52,10 @@ def _employee_directory(db, tenant_id, user, *, scope='visible', authorization='
         raise HTTPException(403 if isinstance(exc, PermissionDenied) else 503, exc.to_dict()) from exc
     except ValueError:
         raise HTTPException(503, {'code': 'DIRECTORY_CONTRACT_INVALID', 'message': '员工目录返回格式不符合统一契约'}) from None
+    if scope == "visible":
+        entries = [entry for entry in entries if not (
+            entry.shared and (entry.profile.get("metadata") or {}).get("personal_twin") is True
+        )]
     ids = [entry.profile['id'] for entry in entries]
     totals, used, stats_ok = {}, set(), True
     try:
@@ -74,7 +78,8 @@ def _employee_directory(db, tenant_id, user, *, scope='visible', authorization='
                               'can_view': 'view' in entry.allowed_actions, 'can_use': 'use' in entry.allowed_actions,
                               'can_manage': 'manage' in entry.allowed_actions},
             directory_statistics={'status': 'available' if stats_ok else 'unavailable',
-                                  'chat_count': totals.get(row['id'], 0) if stats_ok else None},
+                                  'chat_count': totals.get(row['id'], 0) if stats_ok
+                                  and not (entry.shared and metadata.get('personal_twin')) else None},
             used_by_current_user=True if entry.added else row['id'] in used if stats_ok else None)
         row['metadata'] = metadata
         if summary:
