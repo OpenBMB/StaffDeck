@@ -1,0 +1,170 @@
+/* ==========================================================================
+   分享对话页 · v2 独立表面
+   --------------------------------------------------------------------------
+   分享页不套管理端/站内侧栏，只保留「品牌 + 当前员工 + 会话 + 输入区」。
+   外层借用 `.chat-v2` 的令牌与字体，内部只写 share-v2__* 自有类。
+   ========================================================================== */
+
+.chat-v2.share-v2 {
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--cv2-bg);
+}
+
+.share-v2__head {
+  display: flex;
+  flex: 0 0 56px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--cv2-line-soft);
+  background: var(--cv2-surface);
+}
+
+.share-v2__logo {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.share-v2__divider {
+  width: 1px;
+  height: 20px;
+  flex: 0 0 1px;
+  background: var(--cv2-line);
+}
+
+.share-v2__agent {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+}
+
+.share-v2__agent-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.share-v2__agent-name {
+  overflow: hidden;
+  color: var(--cv2-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-v2__agent-sub {
+  overflow: hidden;
+  color: var(--cv2-ink-4);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-v2__avatar-empty {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--cv2-brand-soft);
+  color: var(--cv2-brand);
+}
+
+.share-v2__badge {
+  display: inline-flex;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--cv2-brand-soft);
+  color: var(--cv2-brand);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.share-v2__main {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.share-v2__fallback {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  place-items: center;
+  padding: 24px;
+}
+
+.share-v2__state {
+  width: min(380px, 100%);
+  padding: 28px 24px 26px;
+  border: 1px solid var(--cv2-line);
+  border-radius: 12px;
+  background: var(--cv2-surface);
+  box-shadow: var(--cv2-shadow);
+  text-align: center;
+}
+
+.share-v2__state-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  margin: 0 auto 14px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--cv2-surface-3);
+  color: var(--cv2-ink-3);
+}
+
+.share-v2__state-icon.is-loading {
+  background: var(--cv2-brand-soft);
+  color: var(--cv2-brand);
+}
+
+.share-v2__state-title {
+  display: block;
+  color: var(--cv2-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.share-v2__state-text {
+  margin-top: 6px;
+  color: var(--cv2-ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.share-v2__state-note {
+  margin-top: 14px;
+  color: var(--cv2-ink-4);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .share-v2__head {
+    padding: 0 16px;
+  }
+
+  .share-v2__badge {
+    display: none;
+  }
+}

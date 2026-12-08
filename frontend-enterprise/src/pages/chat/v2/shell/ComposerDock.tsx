@@ -19,9 +19,19 @@ export type ComposerDockProps = {
   /** 底部提示文案（可选）。不传时只有执行中才会有提示条。 */
   hint?: string;
   className?: string;
+  /** 分享访客场景：模型在创建分享时已锁定，隐藏选择器。 */
+  hideModelSelector?: boolean;
+  /** 分享访客场景：不允许通过分享链接创建定时任务。 */
+  hideScheduledTask?: boolean;
 };
 
-export default function ComposerDock({ chat, hint, className }: ComposerDockProps) {
+export default function ComposerDock({
+  chat,
+  hint,
+  className,
+  hideModelSelector = false,
+  hideScheduledTask = false,
+}: ComposerDockProps) {
   const running = Boolean(chat.currentSessionRunning);
 
   return (
@@ -37,7 +47,12 @@ export default function ComposerDock({ chat, hint, className }: ComposerDockProp
 
       {/* Composer 自带白卡与工具行（+ / 联网 / 模型 / 发送），这里只提供 dock 容器。 */}
       <div className="cv2-dock__surface">
-        <Composer chat={chat} modelLabelOverride="自动" />
+        <Composer
+          chat={chat}
+          modelLabelOverride="自动"
+          hideModelSelector={hideModelSelector}
+          hideScheduledTask={hideScheduledTask}
+        />
       </div>
 
       {hint && <p className="cv2-dock__hint">{hint}</p>}

@@ -4,19 +4,16 @@ import { Link2Off, LoaderCircle } from 'lucide-react';
 
 import { api } from '@/api/client';
 import { setEnterpriseAuthOverride, type EnterpriseAuthSession } from '@/auth';
+import BrandLogo from '@/components/BrandLogo';
 import EmployeeAvatar from '@/components/EmployeeAvatar';
-import { cn } from '@/lib/utils';
+import StaffdeckIcon from '@/components/StaffdeckIcon';
 import { formatClientMonthDayTime } from '@/lib/timezone';
 
-import {
-  CHAT_COLUMN_CLASS,
-  CHAT_HEADER_ACTIONS_CLASS,
-  CHAT_MAIN_CLASS,
-  CHAT_MESSAGE_SHELL_CLASS,
-} from './chat/chatPageStyles';
-import Composer from './chat/components/Composer';
-import MessageList from './chat/components/MessageList';
+import ChatDialogs from './chat/components/ChatDialogs';
 import { useChatSession } from './chat/useChatSession';
+import ComposerDock from './chat/v2/shell/ComposerDock';
+import ChatV2MessageList from './chat/v2/messages/ChatV2MessageList';
+import './shareChatV2.css';
 
 const VISITOR_KEY_PREFIX = 'ultrarag_share_visitor:';
 
@@ -66,6 +63,9 @@ function writeVisitorKey(token: string, visitorKey: string): void {
  * 访客身份只写进内存（`setEnterpriseAuthOverride`），不落 localStorage：
  * 否则会把同一个浏览器里已有的站内登录态冲掉。
  * 浏览器标识 `visitor_key` 存 localStorage，同一个浏览器重复打开会接续上下文。
+ *
+ * 视觉：独立 v2 表面，只保留品牌 / 当前员工 / 会话 / 输入区，不套站内侧栏与
+ * 右栏。数据和交互仍完全复用 `useChatSession({ anonymous: true, shareMode: true })`。
  */
 export default function ShareChatPage() {
   const { token = '' } = useParams<{ token: string }>();
@@ -120,12 +120,12 @@ export default function ShareChatPage() {
   if (error) {
     return (
       <ShareFallbackState>
-        <span className="grid size-[46px] place-items-center rounded-[16px] bg-[#f2f1ee] text-[#8a92a3]">
+        <span className="share-v2__state-icon">
           <Link2Off className="size-[20px]" />
         </span>
-        <strong className="mt-[16px] text-[15px] font-semibold text-[#18181a]">分享链接不可用</strong>
-        <p className="mt-[6px] max-w-[320px] text-center text-[12px] leading-[18px] text-[#6d6d72]">{error}</p>
-        <p className="mt-[14px] text-[11px] text-[#a0a7b6]">请联系发送链接的同事重新生成</p>
+        <strong className="share-v2__state-title">分享链接不可用</strong>
+        <p className="share-v2__state-text">{error}</p>
+        <p className="share-v2__state-note">请联系发送链接的同事重新生成</p>
       </ShareFallbackState>
     );
   }
@@ -133,8 +133,10 @@ export default function ShareChatPage() {
   if (!share) {
     return (
       <ShareFallbackState>
-        <LoaderCircle className="size-[22px] animate-spin text-[#8a92a3]" />
-        <p className="mt-[12px] text-[12px] text-[#6d6d72]">正在进入对话…</p>
+        <span className="share-v2__state-icon is-loading">
+          <LoaderCircle className="size-[20px] animate-spin" />
+        </span>
+        <p className="share-v2__state-text">正在进入对话…</p>
       </ShareFallbackState>
     );
   }
@@ -145,49 +147,57 @@ export default function ShareChatPage() {
 function ShareChatSurface({ share }: { share: SharePublicInfo }) {
   const chat = useChatSession({ anonymous: true, shareMode: true });
   const agent = chat.displayedAgent;
+  const expiry = share.expires_at
+    ? `分享链接将于 ${formatExpiry(share.expires_at)} 失效`
+    : '长期有效';
 
   return (
-    <div className="flex h-screen min-h-0 flex-col sd1-canvas text-[#18181a]">
-      <div className="flex h-[88px] shrink-0 items-center justify-between gap-[12px] border-b border-[#f2f1ee] pt-[32px] pl-[18px] pr-[24px]">
-        <div className="flex min-w-0 items-center gap-[10px]">
-          {agent && (
+    <div className="chat-v2 share-v2">
+      <header className="share-v2__head">
+        <BrandLogo markSize={20} className="share-v2__logo" />
+        <span className="share-v2__divider" aria-hidden="true" />
+        <div className="share-v2__agent">
+          {agent ? (
             <EmployeeAvatar
               agent={agent}
-              width={34}
-              height={34}
-              fit="contain"
-              objectPosition="center bottom"
-              className="shrink-0 overflow-visible! rounded-none! border-0! bg-transparent! bg-none! shadow-none! after:hidden!"
+              size={30}
+              radius={15}
             />
-          )}
-          <div className="flex min-w-0 flex-col">
-            <span className="truncate text-[14px] text-[#18181a]">{share.agent_name}</span>
-            <span className="truncate text-[10px] text-[#6d6d72]">
-              {share.expires_at ? `分享链接将于 ${formatExpiry(share.expires_at)} 失效` : '长期有效'}
+          ) : (
+            <span className="share-v2__avatar-empty" aria-hidden="true">
+              <StaffdeckIcon name="robot" size={15} />
             </span>
+          )}
+          <div className="share-v2__agent-meta">
+            <strong className="share-v2__agent-name">{share.agent_name}</strong>
+            <span className="share-v2__agent-sub">{expiry}</span>
           </div>
         </div>
-        <div className={CHAT_HEADER_ACTIONS_CLASS}>
-          <span className="rounded-full bg-[#f2f1ee] px-[9px] py-[4px] text-[10px] text-[#6d6d72]">免登录体验</span>
-        </div>
-      </div>
-      <main className={cn(CHAT_MAIN_CLASS, 'flex-1')}>
-        {/* 与对话端同一套上下双卡结构：分享页也该是一个「窗口」，不是裸文字。 */}
-        <div className={cn(CHAT_COLUMN_CLASS, 'px-[12px] pb-[12px] pt-[2px]')}>
-          <div className={CHAT_MESSAGE_SHELL_CLASS}>
-            <MessageList chat={chat} />
-          </div>
-          <Composer chat={chat} hideModelSelector hideScheduledTask />
-        </div>
+        <span className="share-v2__badge">免登录体验</span>
+      </header>
+
+      <main className="share-v2__main">
+        <ChatV2MessageList chat={chat} />
+        <ComposerDock chat={chat} hideModelSelector hideScheduledTask />
       </main>
+
+      {/* 引用详情、模型配置等既有弹窗；分享页只读不会触发重命名/删除。 */}
+      <ChatDialogs chat={chat} />
     </div>
   );
 }
 
 function ShareFallbackState({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-screen min-h-0 flex-col items-center justify-center bg-[#f7f7f6] px-[24px]">
-      {children}
+    <div className="chat-v2 share-v2">
+      <header className="share-v2__head">
+        <BrandLogo markSize={20} className="share-v2__logo" />
+        <span className="share-v2__divider" aria-hidden="true" />
+        <strong className="share-v2__agent-name">分享对话</strong>
+      </header>
+      <div className="share-v2__fallback">
+        <div className="share-v2__state">{children}</div>
+      </div>
     </div>
   );
 }
