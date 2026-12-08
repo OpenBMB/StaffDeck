@@ -73,7 +73,6 @@ from app.db.models import (
     KnowledgeDocument,
     Message,
     ModelConfig,
-    PersonalTwinCloudSync,
     PersonalTwinOwner,
     ScheduledTask,
     Skill,
@@ -293,6 +292,7 @@ def personal_twin_feishu(
     return {
         "connected": identity is not None,
         "name": identity.name if identity else None,
+        "can_discover": bool(identity and identity.can_discover),
         "can_connect": True,
         "cloud": cloud,
     }
@@ -301,12 +301,15 @@ def personal_twin_feishu(
 @enterprise_router.post("/personal-twin/feishu/connect")
 def connect_personal_twin_feishu(
     tenant_id: str = Query(...),
+    discover_documents: bool = Query(default=False),
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     _ensure_request_tenant(tenant_id, current_user)
     try:
-        return {"verification_url": start_feishu_login(db, tenant_id, current_user.id)}
+        return {"verification_url": start_feishu_login(
+            db, tenant_id, current_user.id, discover_documents=discover_documents,
+        )}
     except LarkCliRunError as exc:
         raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
 
@@ -334,7 +337,10 @@ def confirm_personal_twin_feishu(
         identity = finish_feishu_login(db, tenant_id, current_user.id)
     except LarkCliRunError as exc:
         raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
-    return {"connected": True, "can_connect": True, "name": identity.name}
+    return {
+        "connected": True, "can_connect": True, "name": identity.name,
+        "can_discover": identity.can_discover,
+    }
 
 
 @enterprise_router.get("/{agent_id}", response_model=AgentProfileRead)
@@ -671,7 +677,10 @@ def set_personal_twin_cloud_sync(
     if request.enabled:
         if not any(source.get("url") for source in learning.get("sources", [])):
             raise HTTPException(422, "TWIN_CLOUD_SOURCES_REQUIRED")
-        account_key = require_cloud_account(db, request.tenant_id, current_user.id, agent_id)
+        account_key = require_cloud_account(
+            db, request.tenant_id, current_user.id, agent_id,
+            discover=learning.get("discover_feishu") is True,
+        )
     learning["auto_sync_cloud"] = request.enabled
     row.metadata_json = {**(row.metadata_json or {}), TWIN_LEARNING_KEY: learning}
     row.updated_at = utc_now()
@@ -767,9 +776,8 @@ def delete_agent(
     _ensure_can_manage_agent(row, current_user)
     if row.is_overall:
         raise HTTPException(status_code=400, detail="Overall agent cannot be deleted")
-    cloud_sync = db.get(PersonalTwinCloudSync, row.id) if row.is_personal_twin else None
-    if cloud_sync:
-        db.delete(cloud_sync)
+    if row.is_personal_twin:
+        save_cloud_sync(db, row, None)
     if row.is_personal_twin:
         ownership = db.get(PersonalTwinOwner, (tenant_id, current_user.id))
         if ownership is not None and ownership.agent_id == row.id:

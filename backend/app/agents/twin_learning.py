@@ -19,7 +19,13 @@ from app.agents.branching import (
 from app.agents.twin_schema import TwinLearningContent, TwinLearningDraft, TwinLearningRequest
 from app.agents.twin_schema import TwinSkill, TwinSource, TwinWorkflow
 from app.db.models import AgentProfile, GeneralSkill, Skill, utc_now
-from app.lark_cli.documents import _document_url, read_feishu_document
+from app.lark_cli.documents import (
+    _document_url,
+    discover_recent_feishu_documents,
+    personal_cli,
+    read_feishu_document,
+)
+from app.lark_cli.personal import personal_feishu_identity
 from app.lark_cli.runner import LarkCliRunError
 from app.llm import LLMClient, LLMError
 from app.skills.skill_schema import SkillCard, SkillGraphEdge, SkillGraphNode
@@ -67,8 +73,9 @@ def _material_batches(documents: list[dict[str, str]]) -> Iterator[list[dict[str
 
 def learn_personal_twin(
     db: Session, request: TwinLearningRequest, user_id: str, agent: AgentProfile | None,
+    *, changed_feishu_urls: list[str] | None = None,
 ) -> TwinLearningDraft:
-    if not request.files and not request.feishu_urls:
+    if not request.files and not request.feishu_urls and not request.discover_feishu:
         raise HTTPException(422, "TWIN_MATERIALS_REQUIRED")
     agent_id = agent.id if agent else None
     revision = agent.updated_at.isoformat() if agent else None
@@ -87,21 +94,44 @@ def learn_personal_twin(
         sources.append(TwinSource(kind="local", title=file.name))
         documents.append({"title": file.name, "text": file.text})
     try:
-        urls = list(dict.fromkeys(_document_url(url)[0] for url in request.feishu_urls))
+        manual_urls = list(dict.fromkeys(_document_url(url)[0] for url in request.feishu_urls))
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
+    discovered = changed_feishu_urls or []
+    if request.discover_feishu and changed_feishu_urls is None:
+        try:
+            cli = personal_cli(db, tenant_id=request.tenant_id, user_id=user_id, agent_id=agent_id)
+            identity = personal_feishu_identity(*cli)
+            if identity is None or not identity.can_discover:
+                raise HTTPException(422, "TWIN_FEISHU_DISCOVERY_REQUIRED")
+            discovered = discover_recent_feishu_documents(*cli)
+        except LarkCliRunError as exc:
+            raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+    urls = list(dict.fromkeys([*manual_urls, *discovered]))
     for url in urls:
         try:
             document = read_feishu_document(
                 db, tenant_id=request.tenant_id, user_id=user_id, agent_id=agent_id, url=url,
             )
         except LarkCliRunError as exc:
-            raise HTTPException(422, detail=exc.message) from None
+            if url in manual_urls and not request.discover_feishu:
+                raise HTTPException(422, detail=exc.message) from None
+            continue
         sources.append(TwinSource(
             kind="feishu", title=document.title[:160], url=document.source_url,
             revision=document.revision,
         ))
         documents.append({"title": document.title, "text": document.markdown})
+
+    if not documents:
+        raise HTTPException(422, "TWIN_FEISHU_NO_WORK_DOCUMENTS")
+    if request.discover_feishu:
+        refreshed = {source.url for source in sources if source.url}
+        sources.extend(
+            TwinSource.model_validate(source)
+            for source in saved.get("sources", [])
+            if source.get("url") and source["url"] not in refreshed
+        )
 
     retained = request.retained_local_titles
     if retained is not None or not request.files:
@@ -137,7 +167,9 @@ def learn_personal_twin(
         raise HTTPException(422, "TWIN_MATERIALS_INSUFFICIENT")
     return TwinLearningDraft(
         **content.model_dump(), sources=sources, based_on=revision,
-        auto_sync_cloud=bool(urls and request.auto_sync_cloud),
+        auto_sync_cloud=request.auto_sync_cloud and any(source.url for source in sources),
+        discover_feishu=request.discover_feishu or saved.get("discover_feishu") is True,
+        locale=request.locale,
     )
 
 
@@ -157,6 +189,8 @@ def apply_twin_learning(db: Session, agent: AgentProfile, draft: TwinLearningDra
     now = utc_now()
     metadata[TWIN_LEARNING_KEY] = {
         "sources": sources,
+        "discover_feishu": draft.discover_feishu,
+        "locale": draft.locale,
         "auto_sync_cloud": bool(draft.auto_sync_cloud and any(item["url"] for item in sources)),
         "workflows": list(dict.fromkeys([*previous.get("workflows", []), *[w.name for w in draft.workflows]])),
         "skills": list(dict.fromkeys([*previous.get("skills", []), *[s.name for s in draft.skills]])),

@@ -1,4 +1,4 @@
-import { ArrowRight, Check, ChevronDown, FileText, FileUp, Link2, LoaderCircle, UserRoundPen, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, FileText, FileUp, Link2, LoaderCircle, UserRoundPen, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 
@@ -20,6 +20,7 @@ export type TwinLearningDraft = {
   sources: TwinSource[];
   based_on: string | null;
   auto_sync_cloud?: boolean;
+  discover_feishu?: boolean;
 };
 
 const MAX_FILE_CHARACTERS = 262_144;
@@ -27,6 +28,9 @@ const LEARNING_ERRORS: Record<string, string> = {
   TWIN_MODEL_REQUIRED: '请在模型配置中启用默认模型，再读取资料。',
   TWIN_MATERIALS_REQUIRED: '请先选择本地资料或添加飞书链接。',
   TWIN_FEISHU_CONNECTION_REQUIRED: '请先连接个人飞书，再开启自动同步。',
+  TWIN_FEISHU_DISCOVERY_REQUIRED: '请授权查找飞书文档后再自动学习。',
+  TWIN_FEISHU_DISCOVERY_FAILED: '暂时无法查找近期飞书文档，请重试。',
+  TWIN_FEISHU_NO_WORK_DOCUMENTS: '近 30 天没有找到可读取的自建飞书文档。也可以添加文件或指定链接。',
   TWIN_CLOUD_SOURCES_REQUIRED: '请先保存要同步的飞书文档。',
   TWIN_MATERIALS_INSUFFICIENT: '资料里还看不出你是怎么做事的。请再加一份你实际完成的工作。',
   TWIN_LEARNING_FAILED: '整理工作资料失败。请检查默认模型后重试。',
@@ -44,11 +48,13 @@ export function twinLearningState(agent?: AgentProfileRead) {
     sources?: TwinSource[];
     synced_at?: string;
     auto_sync_cloud?: boolean;
+    discover_feishu?: boolean;
   } | undefined;
   return {
     sources: Array.isArray(state?.sources) ? state.sources : [],
     syncedAt: typeof state?.synced_at === 'string' ? state.synced_at : '',
     autoSyncCloud: state?.auto_sync_cloud === true,
+    discoversFeishu: state?.discover_feishu === true,
   };
 }
 
@@ -87,14 +93,13 @@ export default function PersonalTwinLearning({
   const [retained, setRetained] = useState(() => state.sources.filter((source) => source.kind === 'local'));
   const [feishu, setFeishu] = useState<TwinFeishuStatus | null>(null);
   const [autoSyncCloud, setAutoSyncCloud] = useState(state.autoSyncCloud);
-  const [linkEditorOpen, setLinkEditorOpen] = useState<boolean | null>(null);
+  const [addingLinks, setLinkEditorOpen] = useState(false);
   const [linkInput, setLinkInput] = useState('');
   const [draft, setDraft] = useState<TwinLearningDraft | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'opening' | 'cloud' | null>(null);
+  const [busy, setBusy] = useState<'reading' | 'discovering' | 'opening' | 'cloud' | null>(null);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const generation = useRef<AbortController | null>(null);
-  const addingLinks = linkEditorOpen ?? Boolean(feishu?.connected && files.length + links.length === 0);
   const pendingLinks = addingLinks ? parseFeishuLinks(linkInput) : [];
   const canRead = pendingLinks !== null && files.length + links.length + pendingLinks.length > 0;
   const validDraft = draft && draft.profile.focus.trim() && draft.workflows.every(
@@ -173,17 +178,18 @@ export default function PersonalTwinLearning({
     }
   }
 
-  async function readMaterials() {
-    if (!canRead || !pendingLinks || busy) return;
-    const urls = Array.from(new Set([...links, ...pendingLinks]));
-    if (pendingLinks.length) {
+  async function readMaterials(discover = false) {
+    if (busy || (!discover && !canRead)) return;
+    const enteredLinks = discover ? [] : pendingLinks ?? [];
+    const urls = Array.from(new Set([...links, ...enteredLinks]));
+    if (enteredLinks.length) {
       setLinks(urls);
       setLinkInput('');
       setLinkEditorOpen(false);
     }
     const controller = new AbortController();
     generation.current = controller;
-    setBusy('reading');
+    setBusy(discover ? 'discovering' : 'reading');
     setError('');
     try {
       const query = agent ? `?agent_id=${encodeURIComponent(agent.id)}` : '';
@@ -194,7 +200,8 @@ export default function PersonalTwinLearning({
           files,
           feishu_urls: urls,
           retained_local_titles: retained.map((source) => source.title),
-          auto_sync_cloud: autoSyncCloud,
+          auto_sync_cloud: autoSyncCloud || (discover && !state.discoversFeishu),
+          ...(discover ? { discover_feishu: true } : {}),
           locale,
         },
         controller.signal,
@@ -248,33 +255,24 @@ export default function PersonalTwinLearning({
       };
     }),
   ];
+  const pendingUpdate = feishu?.cloud?.learning_draft;
   return (
     <div className="grid min-w-0 gap-4">
-      <div className="personal-twin-intro">
-        <span className="personal-twin-intro-mark">
+      <div className="personal-twin-learning-header">
+        <span className="personal-twin-learning-mark">
           <UserRoundPen size={20} aria-hidden="true" />
         </span>
         <div className="min-w-0">
           <h3>
-            {t(draft ? '核对分身学到的内容' : agent ? '更新你的工作方式' : '先选择你的工作资料')}
+            {t(draft ? '核对分身学到的内容' : '学习你的工作方式')}
           </h3>
           <p>
             {t(draft
               ? '确认分身需要接手的工作、做事习惯和流程。'
-              : '选择你做过的项目文档、交付记录或工作手册，整理出工作画像、SOP 和技能。')}
+              : '从飞书或本地资料提炼工作画像、SOP 和技能。')}
           </p>
         </div>
       </div>
-      <ol className="personal-twin-steps" aria-label={t('分身设置进度')}>
-        <li aria-current={draft ? undefined : 'step'}>
-          <span className="personal-twin-step-dot" aria-hidden="true">{draft ? <Check size={12} /> : '1'}</span>
-          {t('选择资料')}
-        </li>
-        <li aria-current={draft ? 'step' : undefined}>
-          <span className="personal-twin-step-dot" aria-hidden="true">2</span>
-          {t('核对学习内容')}
-        </li>
-      </ol>
 
       {draft ? (
         <>
@@ -285,6 +283,31 @@ export default function PersonalTwinLearning({
             </label>
           )}
           <LearningReview draft={draft} onChange={setDraft} />
+          <details className="personal-twin-artifact">
+            <summary className="text-sm font-medium">
+              <span>{t('资料来源')} <span className="personal-twin-source-count">{draft.sources.length}</span></span>
+              <ChevronDown className="personal-twin-artifact-chevron text-muted-foreground" size={15} aria-hidden="true" />
+            </summary>
+            <ul className="mt-2 grid max-h-40 list-none gap-1 overflow-y-auto p-0 text-xs text-muted-foreground">
+              {draft.sources.map((source, index) => (
+                <li key={`${source.url ?? source.title}:${index}`} className="break-words">{source.title}</li>
+              ))}
+            </ul>
+          </details>
+          {draft.discover_feishu && (
+            <div className="personal-twin-learning-setting">
+              <div>
+                <p className="m-0 font-medium">{t('自动学习飞书更新')}</p>
+                <p className="m-0 mt-1 text-xs text-muted-foreground">{t('有新内容时自动整理成待确认的更新。')}</p>
+              </div>
+              <Switch
+                checked={draft.auto_sync_cloud === true}
+                disabled={saving}
+                onCheckedChange={(enabled) => setDraft({ ...draft, auto_sync_cloud: enabled })}
+                aria-label={t('自动学习飞书更新')}
+              />
+            </div>
+          )}
         </>
       ) : (
         <>
@@ -303,16 +326,16 @@ export default function PersonalTwinLearning({
                 hidden
               />
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="outline" disabled={!!busy} onClick={() => fileInput.current?.click()}>
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => fileInput.current?.click()}>
                   <FileUp size={16} aria-hidden="true" />
                   {t('添加文件')}
                 </Button>
                 <Button
-                  size="sm" variant="outline" disabled={!!busy} aria-expanded={addingLinks}
+                  size="sm" variant="ghost" disabled={!!busy} aria-expanded={addingLinks}
                   onClick={() => setLinkEditorOpen(!addingLinks)}
                 >
                   <Link2 size={16} aria-hidden="true" />
-                  {t('添加飞书文档')}
+                  {t('指定链接')}
                 </Button>
               </div>
             </div>
@@ -323,9 +346,20 @@ export default function PersonalTwinLearning({
                 status={feishu}
                 onStatus={setFeishu}
                 disabled={!!busy}
+                onAutoLearn={() => void readMaterials(true)}
+                reading={busy === 'discovering'}
+                manualLinks={addingLinks || links.length > 0}
               />
+              {pendingUpdate && (
+                <div className="personal-twin-learning-setting">
+                  <span className="font-medium">{t('飞书资料有待确认的更新')}</span>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setDraft(pendingUpdate)}>
+                    {t('核对更新')}
+                  </Button>
+                </div>
+              )}
               {addingLinks && (
-                <div className="grid gap-2 rounded-lg bg-muted/60 p-3">
+                <div className="personal-twin-link-editor grid gap-2 p-3">
                   <Textarea
                     rows={2} aria-label={t('飞书文档链接')} value={linkInput}
                     aria-invalid={pendingLinks === null || undefined}
@@ -367,35 +401,33 @@ export default function PersonalTwinLearning({
                     </li>
                   ))}
                 </ul>
-              ) : !addingLinks && (
-                <p className="personal-twin-sources-empty">
-                  <FileText size={15} aria-hidden="true" />
-                  {t('添加 TXT、Markdown 或飞书文档链接。')}
-                </p>
-              )}
+              ) : null}
               {(links.length > 0 || autoSyncCloud) && (
                 <div className="flex items-center justify-between gap-3 border-t pt-3">
                   <div className="min-w-0">
-                    <p className="m-0 text-sm font-medium">{t('自动同步云文档信息')}</p>
+                    <p className="m-0 text-sm font-medium">
+                      {t(state.discoversFeishu ? '自动学习飞书更新' : '自动同步云文档信息')}
+                    </p>
                     <p className="m-0 mt-1 text-xs leading-5 text-muted-foreground">
-                      {t('每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
+                      {t(state.discoversFeishu
+                        ? '有新内容时自动整理成待确认的更新。'
+                        : '每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
                     </p>
                   </div>
                   <Switch
                     checked={autoSyncCloud} onCheckedChange={(next) => void toggleCloudSync(next)}
                     disabled={!!busy || (!autoSyncCloud && !feishu?.connected)}
-                    aria-label={t('自动同步云文档信息')}
+                    aria-label={t(state.discoversFeishu ? '自动学习飞书更新' : '自动同步云文档信息')}
                   />
                 </div>
               )}
-              <p className="m-0 text-xs text-muted-foreground">{t('读取时会用当前默认模型处理选中的资料。')}</p>
             </div>
           </section>
         </>
       )}
       {error && <p role="alert" className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">{t(error)}</p>}
       <div className="personal-twin-actions">
-        {!draft && !canRead && pendingLinks !== null && (
+        {!draft && addingLinks && !canRead && pendingLinks !== null && (
           <p id="twin-material-selection-hint" role="status" className="m-0 mr-auto text-xs text-muted-foreground">
             {t('添加飞书文档链接或上传文件后继续。')}
           </p>
@@ -416,7 +448,7 @@ export default function PersonalTwinLearning({
                 : <ArrowRight aria-hidden="true" />}
             </Button>
           </>
-        ) : (
+        ) : (canRead || addingLinks) && (
           <Button
             className="personal-twin-primary"
             disabled={!canRead || !!busy}

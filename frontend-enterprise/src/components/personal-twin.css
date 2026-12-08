@@ -61,55 +61,49 @@
   line-height: 1.65;
 }
 
-.personal-twin-steps {
+.personal-twin-learning-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 13px;
+  padding: 3px 1px;
+  color: #193c31;
+}
+
+.personal-twin-learning-header h3 {
   margin: 0;
-  padding: 0 4px;
-  color: #60746a;
-  font-size: 12px;
-  font-weight: 550;
-  list-style: none;
-}
-
-.personal-twin-steps li {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.personal-twin-steps [aria-current="step"] {
-  color: #174d40;
+  font-size: 20px;
   font-weight: 700;
+  line-height: 1.35;
 }
 
-.personal-twin-step-dot {
+.personal-twin-learning-header p {
+  margin: 4px 0 0;
+  color: #586d61;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.personal-twin-learning-mark {
   display: grid;
   place-items: center;
-  width: 19px;
-  height: 19px;
+  width: 42px;
+  height: 42px;
   flex: none;
-  border: 1px solid #c5d4cb;
-  border-radius: 50%;
-  color: #435f52;
-  background: #fff;
-  font-size: 10px;
+  border-radius: 12px;
+  background: #dceee3;
+  color: #215b49;
 }
 
-.personal-twin-steps [aria-current="step"] .personal-twin-step-dot {
-  border-color: #226557;
-  background: #226557;
-  color: white;
-}
-
-.personal-twin-steps li + li::before {
-  width: 26px;
-  height: 1px;
-  margin-right: 3px;
-  background: #cbd6ce;
-  content: "";
+.personal-twin-learning-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #dce7df;
+  border-radius: 11px;
+  padding: 12px 14px;
+  background: #f1f8f2;
+  font-size: 13px;
 }
 
 .personal-twin-sources {
@@ -172,18 +166,10 @@
   background: #f7faf8;
 }
 
-.personal-twin-sources-empty {
-  margin: 0;
-  min-height: 43px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border: 1px dashed #d6e3da;
-  border-radius: 9px;
-  background: #fbfcfa;
-  color: #546f60;
-  font-size: 12px;
+.personal-twin-link-editor {
+  border: 1px dashed #d8e2da;
+  border-radius: 10px;
+  background: #f9fbfa;
 }
 
 .personal-twin-account {

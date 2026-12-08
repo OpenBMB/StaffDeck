@@ -1,4 +1,4 @@
-"""Refresh metadata for the Feishu documents a personal twin owner selected."""
+"""Track a personal twin's Feishu sources and prepare updates for the owner to review."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ from fastapi import HTTPException
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from app.agents.twin_learning import TWIN_LEARNING_KEY
-from app.agents.twin_schema import TwinLearningDraft
+from app.agents.twin_learning import TWIN_LEARNING_KEY, learn_personal_twin
+from app.agents.twin_schema import TwinLearningDraft, TwinLearningRequest
 from app.async_jobs import enqueue_async_job
 from app.config import get_settings
 from app.db import engine
-from app.db.models import AgentProfile, PersonalTwinCloudSync, User, utc_now
-from app.lark_cli.documents import personal_cli, read_feishu_revision
+from app.db.models import AgentProfile, PersonalTwinCloudDraft, PersonalTwinCloudSync, User, utc_now
+from app.lark_cli.documents import discover_recent_feishu_documents, personal_cli, read_feishu_revision
 from app.lark_cli.personal import personal_feishu_identity
 from app.lark_cli.runner import LarkCliRunError
 
@@ -27,11 +27,12 @@ def cloud_account_key(
 ) -> str | None:
     if not draft.auto_sync_cloud or not any(source.url for source in draft.sources):
         return None
-    return require_cloud_account(db, tenant_id, owner_id, agent_id)
+    return require_cloud_account(db, tenant_id, owner_id, agent_id, discover=draft.discover_feishu)
 
 
 def require_cloud_account(
     db: Session, tenant_id: str, owner_id: str, agent_id: str | None = None,
+    *, discover: bool = False,
 ) -> str:
     try:
         profile = personal_cli(db, tenant_id=tenant_id, user_id=owner_id, agent_id=agent_id)
@@ -40,11 +41,16 @@ def require_cloud_account(
         raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
     if identity is None:
         raise HTTPException(422, "TWIN_FEISHU_CONNECTION_REQUIRED")
+    if discover and not identity.can_discover:
+        raise HTTPException(422, "TWIN_FEISHU_DISCOVERY_REQUIRED")
     return identity.key
 
 
 def save_cloud_sync(db: Session, agent: AgentProfile, account_key: str | None) -> None:
     row = db.get(PersonalTwinCloudSync, agent.id)
+    pending = db.get(PersonalTwinCloudDraft, agent.id)
+    if pending is not None:
+        db.delete(pending)
     if account_key is None:
         if row is not None:
             db.delete(row)
@@ -68,11 +74,19 @@ def save_cloud_sync(db: Session, agent: AgentProfile, account_key: str | None) -
 
 def cloud_sync_state(db: Session, agent_id: str) -> dict:
     row = db.get(PersonalTwinCloudSync, agent_id)
+    pending = db.get(PersonalTwinCloudDraft, agent_id) if row else None
+    agent = db.get(AgentProfile, agent_id) if pending else None
+    current_draft = bool(
+        pending and agent
+        and pending.tenant_id == agent.tenant_id
+        and pending.learning_json.get("based_on") == agent.updated_at.isoformat()
+    )
     return {
         "enabled": row is not None,
         "checked_at": row.checked_at.isoformat() + "Z" if row and row.checked_at else None,
         "needs_connection": bool(row and row.needs_connection),
         "documents": row.documents_json if row else {},
+        "learning_draft": pending.learning_json if pending and current_draft else None,
     }
 
 
@@ -113,8 +127,22 @@ def _refresh_cloud_metadata(agent_id: str, lease: datetime) -> None:
             return
         owner_id = agent.metadata_json.get("owner_user_id")
         owner = db.get(User, owner_id) if owner_id else None
-        urls = [source["url"] for source in agent.metadata_json[TWIN_LEARNING_KEY]["sources"]
-                if source.get("url")]
+        learning = agent.metadata_json[TWIN_LEARNING_KEY]
+        approved_revisions = {
+            source["url"]: source.get("revision")
+            for source in learning["sources"] if source.get("url")
+        }
+        urls = list(approved_revisions)
+        discover = learning.get("discover_feishu") is True
+        locale = "en-US" if learning.get("locale") == "en-US" else "zh-CN"
+        version = agent.updated_at.isoformat()
+        pending = db.get(PersonalTwinCloudDraft, agent_id) if discover else None
+        seen_revisions = approved_revisions
+        if pending and pending.learning_json.get("based_on") == version:
+            seen_revisions = {
+                source["url"]: source.get("revision")
+                for source in pending.learning_json.get("sources", []) if source.get("url")
+            }
         account_key = row.account_key
         previous = row.documents_json
         tenant_id = row.tenant_id
@@ -131,12 +159,20 @@ def _refresh_cloud_metadata(agent_id: str, lease: datetime) -> None:
             identity = personal_feishu_identity(*profile)
         except LarkCliRunError:
             pass
-    needs_connection = not identity or identity.key != account_key
+    needs_connection = (
+        not identity or identity.key != account_key or (discover and not identity.can_discover)
+    )
     records = previous
     if profile and not needs_connection:
         binary, home, secret = profile
+        if discover:
+            try:
+                found = discover_recent_feishu_documents(binary, home, secret)
+                urls = list(dict.fromkeys([*found, *urls]))
+            except LarkCliRunError as exc:
+                needs_connection = exc.code == "TWIN_FEISHU_DISCOVERY_REQUIRED"
         records = {}
-        for url in urls:
+        for url in urls if not needs_connection else ():
             with Session(engine) as check:
                 active = check.get(PersonalTwinCloudSync, agent_id)
                 if active is None or active.next_check_at != lease:
@@ -147,9 +183,41 @@ def _refresh_cloud_metadata(agent_id: str, lease: datetime) -> None:
             except (LarkCliRunError, ValueError):
                 records[url] = {"revision": None, "available": False}
 
+    proposal = None
+    if discover and not needs_connection and owner_id:
+        changed = {
+            url: info["revision"] for url, info in records.items()
+            if info["available"]
+            and (
+                url not in approved_revisions
+                or (info["revision"] is not None and info["revision"] != approved_revisions[url])
+            )
+        }
+        has_new_changes = any(
+            url not in seen_revisions or seen_revisions[url] != revision
+            for url, revision in changed.items()
+        )
+        if changed and has_new_changes:
+            with Session(engine) as db:
+                current = db.get(AgentProfile, agent_id)
+                sync = db.get(PersonalTwinCloudSync, agent_id)
+                if (
+                    sync and sync.next_check_at == lease and current
+                    and current.status == "active" and current.updated_at.isoformat() == version
+                ):
+                    try:
+                        proposal = learn_personal_twin(
+                            db, TwinLearningRequest(
+                                tenant_id=tenant_id, discover_feishu=True,
+                                auto_sync_cloud=True, locale=locale,
+                            ),
+                            owner_id, current, changed_feishu_urls=list(changed),
+                        )
+                    except HTTPException:
+                        pass
     with Session(engine) as db:
         checked_at = utc_now()
-        db.exec(
+        claimed = db.exec(
             update(PersonalTwinCloudSync)
             .where(
                 PersonalTwinCloudSync.agent_id == agent_id,
@@ -162,4 +230,13 @@ def _refresh_cloud_metadata(agent_id: str, lease: datetime) -> None:
                 needs_connection=needs_connection,
             )
         )
+        current = db.get(AgentProfile, agent_id)
+        if (
+            claimed.rowcount and proposal and current and current.status == "active"
+            and current.updated_at.isoformat() == proposal.based_on
+        ):
+            db.merge(PersonalTwinCloudDraft(
+                agent_id=agent_id, tenant_id=tenant_id,
+                learning_json=proposal.model_dump(mode="json"),
+            ))
         db.commit()

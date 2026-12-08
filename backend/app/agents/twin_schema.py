@@ -19,6 +19,7 @@ class TwinLearningRequest(BaseModel):
     files: list[TwinLocalMaterial] = Field(default_factory=list)
     feishu_urls: list[DocumentURL] = Field(default_factory=list)
     retained_local_titles: list[Label] | None = None
+    discover_feishu: bool = False
     auto_sync_cloud: bool = False
     locale: Literal["zh-CN", "en-US"] = "zh-CN"
 
@@ -71,6 +72,8 @@ class TwinLearningContent(BaseModel):
 class TwinLearningDraft(TwinLearningContent):
     sources: list[TwinSource] = Field(min_length=1)
     based_on: str | None = None
+    discover_feishu: bool = False
+    locale: Literal["zh-CN", "en-US"] = "zh-CN"
     auto_sync_cloud: bool = False
 
 

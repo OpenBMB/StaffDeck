@@ -15,7 +15,7 @@ from app.agents.branching import (
 from app.agents import twin_cloud, twin_learning
 from app.agents.schema import AgentProfileCreateRequest, AgentProfileUpdateRequest
 from app.agents.twin_schema import (
-    TwinCloudSyncRequest, TwinLearningRequest, TwinSharingRequest, TwinSyncRequest,
+    TwinCloudSyncRequest, TwinLearningDraft, TwinLearningRequest, TwinSharingRequest, TwinSyncRequest,
 )
 from app.api import agents, knowledge, scheduled_tasks
 from app.db.models import (
@@ -312,6 +312,80 @@ def test_twin_cloud_worker_checks_selected_links_and_keeps_accepted_version(db: 
     assert not twin_cloud.cloud_sync_state(db, twin.id)["enabled"]
 
 
+def test_twin_cloud_worker_distills_changes_once_and_waits_for_review(db: Session, monkeypatch):
+    twin = create_twin(db)
+    owner = db.get(User, "owner")
+    old_link = "https://example.feishu.cn/docx/Abc12345"
+    new_link = "https://example.feishu.cn/wiki/Def12345"
+    row = db.get(AgentProfile, twin.id)
+    row.metadata_json = {**row.metadata_json, "personal_twin_learning": {
+        "discover_feishu": True,
+        "sources": [{"kind": "feishu", "title": "Old handoff", "url": old_link, "revision": "6"}],
+    }}
+    db.add(row)
+    db.add(ModelConfig(
+        tenant_id="tenant_demo", name="Default", model="test-model",
+        api_key_encrypted="test", is_default=True,
+    ))
+    db.commit()
+    revisions = {old_link: "7", new_link: "1"}
+    calls = []
+    queued = []
+    monkeypatch.setattr(twin_cloud, "engine", db.get_bind())
+    monkeypatch.setattr(twin_cloud, "personal_cli", lambda *_args, **_kw: (Path("lark"), Path("owner"), ""))
+    monkeypatch.setattr(twin_cloud, "personal_feishu_identity",
+                        lambda *_: personal.PersonalFeishuIdentity("pid", "Owner", True))
+    monkeypatch.setattr(twin_cloud, "discover_recent_feishu_documents", lambda *_: list(revisions))
+    monkeypatch.setattr(twin_cloud, "read_feishu_revision", lambda *args: revisions[args[-1]])
+    monkeypatch.setattr(twin_cloud, "enqueue_async_job", lambda _, run, *args: queued.append((run, args)))
+
+    def read(_db, *, tenant_id, user_id, agent_id, url):
+        assert (tenant_id, user_id, agent_id) == (twin.tenant_id, owner.id, twin.id)
+        calls.append(url)
+        _, token = documents._document_url(url)
+        return documents.FeishuDocument("Updated handoff", "Check risk before sending", url, token, revisions[url])
+
+    class Model:
+        def __init__(self, _config):
+            pass
+
+        def generate_json(self, _prompt, payload):
+            assert payload["approved_work_profile"] == twin.persona_prompt
+            return {"profile": {"focus": "Review risk before handoff"}, "workflows": [], "skills": []}
+
+    monkeypatch.setattr(twin_learning, "read_feishu_document", read)
+    monkeypatch.setattr(twin_learning, "LLMClient", Model)
+    agents.set_personal_twin_cloud_sync(
+        twin.id, TwinCloudSyncRequest(tenant_id=twin.tenant_id, enabled=True), db, owner,
+    )
+
+    def check_cloud():
+        scheduled = db.get(PersonalTwinCloudSync, twin.id)
+        scheduled.next_check_at = utc_now()
+        db.add(scheduled)
+        db.commit()
+        twin_cloud.enqueue_due_cloud_checks()
+        run, args = queued.pop()
+        run(*args)
+        db.expire_all()
+
+    check_cloud()
+    pending = twin_cloud.cloud_sync_state(db, twin.id)["learning_draft"]
+    assert pending is not None
+    assert pending["profile"]["focus"] == "Review risk before handoff"
+    assert [source["url"] for source in pending["sources"]] == [old_link, new_link]
+    assert db.get(AgentProfile, twin.id).persona_prompt == twin.persona_prompt
+    check_cloud()
+    assert calls == [old_link, new_link]
+
+    updated = agents.sync_personal_twin(
+        twin.id, TwinSyncRequest(tenant_id=twin.tenant_id, draft=TwinLearningDraft.model_validate(pending)),
+        db, owner,
+    )
+    assert "Review risk before handoff" in updated.persona_prompt
+    assert twin_cloud.cloud_sync_state(db, twin.id)["learning_draft"] is None
+
+
 def test_personal_feishu_device_login_uses_only_the_requesting_users_home(db: Session, monkeypatch):
     monkeypatch.setattr(personal, "personal_cli", lambda _db, **kw: (Path("lark"), Path(kw["user_id"]), ""))
     seen = []
@@ -336,6 +410,72 @@ def test_personal_feishu_device_login_uses_only_the_requesting_users_home(db: Se
     assert personal.finish_feishu_login(db, "tenant_demo", "owner").name == "Owner"
     assert url == "https://accounts.feishu.cn/device"
     assert {item[0] for item in seen} == {"owner"}
+
+
+def test_feishu_discovery_searches_only_recent_personal_documents(monkeypatch):
+    calls = []
+    link = "https://example.feishu.cn/docx/Abc12345"
+
+    def search(_binary, _home, args, **_options):
+        calls.append(args)
+        return LarkCliResult(0, "", "", {"ok": True, "data": {
+            "has_more": len(calls) == 1, "page_token": "next",
+            "results": [
+                {"result_meta": {"url": link + "?from=search"}},
+                {"result_meta": {"url": "https://example.org/docx/Abc12345"}},
+            ],
+        }})
+
+    monkeypatch.setattr(documents, "run_lark_cli", search)
+    assert documents.discover_recent_feishu_documents(Path("lark"), Path("owner"), "") == [link]
+    assert "--created-by-me" in calls[0]
+    assert calls[0][calls[0].index("--as") + 1] == "user"
+    assert "--edited-since" in calls[0] and "--edited-until" in calls[0]
+    assert calls[1] == [*calls[0], "--page-token", "next"]
+
+
+def test_twin_learns_discovered_feishu_without_pasted_links(db: Session, monkeypatch):
+    db.add(ModelConfig(
+        tenant_id="tenant_demo", name="Default", model="test-model",
+        api_key_encrypted="test", is_default=True,
+    ))
+    db.commit()
+    owner = db.get(User, "owner")
+    link = "https://example.feishu.cn/docx/Abc12345"
+    sent = []
+    profile = (Path("lark"), Path("owner-home"), "")
+    monkeypatch.setattr(twin_learning, "personal_cli", lambda *_args, **_kw: profile)
+    monkeypatch.setattr(twin_learning, "personal_feishu_identity",
+                        lambda *_: personal.PersonalFeishuIdentity("owner-account", "Owner", True))
+    monkeypatch.setattr(twin_learning, "discover_recent_feishu_documents", lambda *_: [link])
+
+    def read(_db, *, tenant_id, user_id, agent_id, url):
+        assert (tenant_id, user_id, agent_id, url) == ("tenant_demo", "owner", None, link)
+        return documents.FeishuDocument("Learned handoff", "Check the next owner", link, "Abc12345", "7")
+
+    class Model:
+        def __init__(self, _config):
+            pass
+
+        def generate_json(self, _prompt, payload):
+            sent.append(payload)
+            return {"profile": {"focus": "Handoffs"}, "workflows": [], "skills": []}
+
+    monkeypatch.setattr(twin_learning, "read_feishu_document", read)
+    monkeypatch.setattr(twin_learning, "LLMClient", Model)
+    request = TwinLearningRequest(tenant_id="tenant_demo", discover_feishu=True, auto_sync_cloud=True)
+    draft = agents.prepare_personal_twin(request, None, db, owner)
+    assert draft.discover_feishu and draft.auto_sync_cloud
+    assert [source.url for source in draft.sources] == [link]
+    assert sent[0]["work_materials"] == [{"title": "Learned handoff", "text": "Check the next owner"}]
+    assert db.exec(select(AgentProfile)).all() == []
+
+    monkeypatch.setattr(twin_learning, "personal_feishu_identity",
+                        lambda *_: personal.PersonalFeishuIdentity("owner-account", "Owner"))
+    with pytest.raises(HTTPException) as missing:
+        agents.prepare_personal_twin(request, None, db, owner)
+    assert missing.value.detail == "TWIN_FEISHU_DISCOVERY_REQUIRED"
+    assert len(sent) == 1
 
 
 def test_personal_feishu_setup_can_start_before_any_staff_or_channel_exists(db: Session, monkeypatch):

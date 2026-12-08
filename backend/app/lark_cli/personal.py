@@ -13,7 +13,7 @@ from sqlmodel import Session
 
 from app.config import get_settings
 from app.lark_cli.background import config_init_new_status
-from app.lark_cli.documents import personal_cli
+from app.lark_cli.documents import FEISHU_DISCOVERY_SCOPE, personal_cli
 from app.lark_cli.provision import LarkCliProvisionError, ensure_lark_cli
 from app.lark_cli.runner import LarkCliRunError, run_lark_cli, user_home_dir
 
@@ -24,6 +24,7 @@ DOCUMENT_SCOPES = "docs:document.content:read docx:document:readonly wiki:node:r
 class PersonalFeishuIdentity:
     key: str
     name: str | None
+    can_discover: bool = False
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class PendingLogin:
     code: str
     url: str
     expires_at: float
+    discover_documents: bool
 
 
 _pending: dict[tuple[str, str], PendingLogin] = {}
@@ -81,24 +83,33 @@ def personal_feishu_identity(binary: Path, home: Path, secret: str) -> PersonalF
         return None
     key = sha256(f"{app_id}\n{open_id}".encode()).hexdigest()
     name = user.get("userName")
-    return PersonalFeishuIdentity(key, name if isinstance(name, str) else None)
+    scope = user.get("scope")
+    return PersonalFeishuIdentity(
+        key,
+        name if isinstance(name, str) else None,
+        isinstance(scope, str) and FEISHU_DISCOVERY_SCOPE in scope.split(),
+    )
 
 
-def start_feishu_login(db: Session, tenant_id: str, user_id: str) -> str:
+def start_feishu_login(
+    db: Session, tenant_id: str, user_id: str, *, discover_documents: bool = False,
+) -> str:
     binary, home, secret = personal_cli(db, tenant_id=tenant_id, user_id=user_id)
     key = (tenant_id, user_id)
     with _pending_lock:
         now = monotonic()
         for expired in [k for k, request in _pending.items() if request.expires_at <= now]:
             _pending.pop(expired)
-        if current := _pending.get(key):
+        current = _pending.get(key)
+        if current and current.discover_documents == discover_documents:
             return current.url
         if key in _starting:
             raise LarkCliRunError("FEISHU_LOGIN_STARTING", "正在开启飞书授权，请稍候。")
         _starting.add(key)
     try:
+        scopes = f"{DOCUMENT_SCOPES} {FEISHU_DISCOVERY_SCOPE}" if discover_documents else DOCUMENT_SCOPES
         result = run_lark_cli(
-            binary, home, ["auth", "login", "--scope", DOCUMENT_SCOPES, "--no-wait", "--json"],
+            binary, home, ["auth", "login", "--scope", scopes, "--no-wait", "--json"],
             timeout_seconds=20, redact=(secret,),
         )
         body = result.envelope or {}
@@ -111,7 +122,7 @@ def start_feishu_login(db: Session, tenant_id: str, user_id: str) -> str:
         expires = data.get("expires_in")
         ttl = min(expires, 900) if isinstance(expires, int) and expires > 0 else 600
         with _pending_lock:
-            _pending[key] = PendingLogin(code, url, monotonic() + ttl)
+            _pending[key] = PendingLogin(code, url, monotonic() + ttl, discover_documents)
         return url
     finally:
         with _pending_lock:

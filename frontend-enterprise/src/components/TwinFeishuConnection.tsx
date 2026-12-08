@@ -1,13 +1,15 @@
-import { Link2 } from 'lucide-react';
+import { Link2, LoaderCircle, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { api, ApiError } from '@/api/client';
 import { Button } from '@/components/ui';
 import { useI18n } from '@/i18n';
+import type { TwinLearningDraft } from './PersonalTwinLearning';
 
 export type TwinFeishuStatus = {
   connected: boolean;
   can_connect: boolean;
+  can_discover?: boolean;
   name?: string;
   code?: string;
   message?: string;
@@ -16,30 +18,36 @@ export type TwinFeishuStatus = {
     checked_at: string | null;
     needs_connection: boolean;
     documents: Record<string, { revision: string | null; available: boolean }>;
+    learning_draft?: TwinLearningDraft | null;
   } | null;
 };
 
 type TwinFeishuSetup = { status: 'configured' | 'pending_user'; verification_url?: string | null };
 
 export default function TwinFeishuConnection({
-  tenantId, agentId, status, onStatus, disabled,
+  tenantId, agentId, status, onStatus, disabled, onAutoLearn, reading, manualLinks,
 }: {
   tenantId: string;
   agentId?: string;
   status: TwinFeishuStatus | null;
   onStatus: (status: TwinFeishuStatus) => void;
   disabled: boolean;
+  onAutoLearn?: () => void;
+  reading?: boolean;
+  manualLinks?: boolean;
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [setup, setSetup] = useState<TwinFeishuSetup | null>(null);
   const [verificationUrl, setVerificationUrl] = useState('');
+  const [learnAfterAuthorization, setLearnAfterAuthorization] = useState(false);
   const [retry, setRetry] = useState(0);
   const path = '/api/enterprise/agents/personal-twin/feishu';
   const tenant = `tenant_id=${encodeURIComponent(tenantId)}`;
   const params = agentId ? `${tenant}&agent_id=${encodeURIComponent(agentId)}` : tenant;
   const needsSetup = status?.code === 'FEISHU_AUTH_REQUIRED';
+  const needsDiscovery = Boolean(onAutoLearn && status?.connected && !status.can_discover);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -50,7 +58,7 @@ export default function TwinFeishuConnection({
     return () => controller.abort();
   }, [params, onStatus, retry]);
 
-  async function authorize(action: 'setup' | 'connect' | 'confirm') {
+  async function authorize(action: 'setup' | 'connect' | 'confirm', discover = false) {
     setBusy(true);
     setError('');
     try {
@@ -63,12 +71,18 @@ export default function TwinFeishuConnection({
           setSetup(result);
         }
       } else if (action === 'connect') {
-        const result = await api.post<{ verification_url: string }>(`${path}/connect?${tenant}`);
+        const params = discover ? `${tenant}&discover_documents=true` : tenant;
+        const result = await api.post<{ verification_url: string }>(`${path}/connect?${params}`);
+        setLearnAfterAuthorization(discover);
         setVerificationUrl(result.verification_url);
       } else {
         const result = await api.post<TwinFeishuStatus>(`${path}/confirm?${tenant}`);
         onStatus({ ...result, cloud: status?.cloud });
         setVerificationUrl('');
+        if (learnAfterAuthorization) {
+          if (result.can_discover) onAutoLearn?.();
+          else setError('飞书尚未授予文档查找权限。');
+        }
       }
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'FEISHU_LOGIN_EXPIRED') setVerificationUrl('');
@@ -86,7 +100,7 @@ export default function TwinFeishuConnection({
           <span className="font-medium">{t('个人飞书资料')}</span>
           <span className="min-w-0 truncate text-xs text-muted-foreground">
             {status?.connected
-              ? [t('已授权'), status.name].filter(Boolean).join(' · ')
+              ? [t(needsDiscovery ? '待授权查找' : '已授权'), status.name].filter(Boolean).join(' · ')
               : t(status ? '等待连接' : '检查连接中…')}
           </span>
         </div>
@@ -114,6 +128,28 @@ export default function TwinFeishuConnection({
           <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void authorize('setup')}>
             {t(busy ? '正在连接…' : '开通个人连接')}
           </Button>
+        ) : onAutoLearn && status?.can_connect ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {manualLinks && !status.connected && (
+              <Button size="sm" variant="ghost" disabled={disabled || busy} onClick={() => void authorize('connect')}>
+                {t('仅授权读取链接')}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              className="personal-twin-primary"
+              disabled={disabled || busy}
+              onClick={() => status.can_discover ? onAutoLearn() : void authorize('connect', true)}
+            >
+              {busy || reading
+                ? <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                : <Sparkles size={15} aria-hidden="true" />}
+              {t(reading ? '正在学习飞书资料…'
+                : busy ? '正在连接…'
+                  : status.can_discover ? '自动学习'
+                    : status.connected ? '授权查找并学习' : '连接飞书并学习')}
+            </Button>
+          </div>
         ) : status?.can_connect && !status.connected ? (
           <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void authorize('connect')}>
             {t(busy ? '正在连接…' : '授权读取资料')}
@@ -139,7 +175,11 @@ export default function TwinFeishuConnection({
         </div>
       )}
       {!setup && !status?.message && (
-        <p className="m-0 text-xs leading-5 text-muted-foreground">{t('用你的飞书账号读取选中的云文档。')}</p>
+        <p className="m-0 text-xs leading-5 text-muted-foreground">
+          {t(onAutoLearn
+            ? '用当前默认模型整理你近 30 天编辑过的自建飞书文档。确认结果后可继续自动学习更新。'
+            : '用你的飞书账号读取选中的云文档。')}
+        </p>
       )}
       {error && <p className="m-0 text-xs text-destructive" role="alert">{t(error)}</p>}
     </div>

@@ -19,7 +19,7 @@ export default function PersonalTwinSync({
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const { syncedAt, autoSyncCloud } = twinLearningState(agent);
+  const { syncedAt, autoSyncCloud, discoversFeishu } = twinLearningState(agent);
 
   async function synchronize(draft: TwinLearningDraft) {
     if (saving) return;
@@ -54,7 +54,9 @@ export default function PersonalTwinSync({
               ) : t('同步你的工作资料，更新分身的工作方式。')}
             </p>
             {autoSyncCloud && (
-              <p className="m-0 mt-1 text-xs text-[#285e48]">{t('云文档自动同步已开启')}</p>
+              <p className="m-0 mt-1 text-xs text-[#285e48]">
+                {t(discoversFeishu ? '飞书自动学习已开启' : '云文档自动同步已开启')}
+              </p>
             )}
           </div>
         </div>
@@ -76,7 +78,9 @@ export default function PersonalTwinSync({
           onEscapeKeyDown={() => { if (!saving) setOpen(false); }}
         >
           <DialogTitle className="text-lg font-semibold">{t('同步自己')}</DialogTitle>
-          <DialogDescription>{t('再次读取已选的飞书文档，或选择更新后的本地文件。')}</DialogDescription>
+          <DialogDescription>{t(discoversFeishu
+            ? '核对自动整理的更新，也可以现在重新学习。'
+            : '再次读取已选的飞书文档，或选择更新后的本地文件。')}</DialogDescription>
           <PersonalTwinLearning
             agent={agent}
             saving={saving}

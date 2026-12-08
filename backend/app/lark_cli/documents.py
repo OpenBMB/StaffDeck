@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +16,9 @@ from app.lark_cli.provision import LarkCliProvisionError, ensure_lark_cli
 from app.lark_cli.runner import LarkCliRunError, configured_app_ids, ensure_configured
 from app.lark_cli.runner import run_lark_cli, user_home_dir
 from app.lark_cli.service import _resolve_app_credentials
+
+FEISHU_DISCOVERY_SCOPE = "search:docs:read"
+FEISHU_RECENT_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,49 @@ def read_feishu_document(
 def read_feishu_revision(binary: Path, home: Path, secret: str, url: str) -> str | None:
     source_url, _ = _document_url(url)
     return _revision(_fetch_document(binary, home, source_url, secret, outline=True))
+
+
+def discover_recent_feishu_documents(binary: Path, home: Path, secret: str) -> list[str]:
+    """Find recent work by the authenticated original creator."""
+    end = datetime.now(UTC).replace(microsecond=0)
+    start = end - timedelta(days=FEISHU_RECENT_DAYS)
+    args = [
+        "drive", "+search", "--as", "user", "--created-by-me",
+        "--doc-types", "docx,wiki", "--sort", "edit_time", "--page-size", "20",
+        "--edited-since", start.isoformat(), "--edited-until", end.isoformat(),
+    ]
+    urls: dict[str, None] = {}
+    page_tokens: set[str] = set()
+    next_page: list[str] = []
+    for _ in range(5):
+        result = run_lark_cli(
+            binary, home, [*args, *next_page], timeout_seconds=25, redact=(secret,),
+        )
+        envelope = result.envelope or {}
+        data = envelope.get("data", envelope)
+        results = data.get("results") if isinstance(data, dict) else None
+        if result.exit_code or envelope.get("ok") is False or not isinstance(results, list):
+            error = envelope.get("error")
+            if isinstance(error, dict) and error.get("subtype") == "missing_scope":
+                raise LarkCliRunError("TWIN_FEISHU_DISCOVERY_REQUIRED", "请授权查找飞书文档。")
+            raise LarkCliRunError("TWIN_FEISHU_DISCOVERY_FAILED", "查找近期飞书文档失败。")
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            meta = item.get("result_meta")
+            url = (meta.get("url") if isinstance(meta, dict) else None) or item.get("url")
+            if isinstance(url, str):
+                try:
+                    canonical, _ = _document_url(url)
+                except ValueError:
+                    continue
+                urls[canonical] = None
+        token = data.get("page_token")
+        if not data.get("has_more") or not isinstance(token, str) or not token or token in page_tokens:
+            break
+        page_tokens.add(token)
+        next_page = ["--page-token", token]
+    return list(urls)
 
 
 def _revision(document: dict) -> str | None:
