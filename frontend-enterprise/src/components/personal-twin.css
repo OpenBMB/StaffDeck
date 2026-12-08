@@ -304,3 +304,73 @@
     padding: 14px;
   }
 }
+
+.personal-twin-providers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.personal-twin-providers legend {
+  margin-bottom: 8px;
+  color: #3f5f52;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.personal-twin-providers label {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.personal-twin-providers input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.personal-twin-provider-option {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  gap: 9px;
+  padding: 0 11px;
+  border: 1px solid #dce7df;
+  border-radius: 9px;
+  color: #315249;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.personal-twin-provider-check {
+  margin-left: auto;
+  visibility: hidden;
+}
+
+.personal-twin-providers input:checked + .personal-twin-provider-option {
+  border-color: #689487;
+  background: #edf5ee;
+  color: #164c40;
+}
+
+.personal-twin-providers input:checked + .personal-twin-provider-option .personal-twin-provider-check {
+  visibility: visible;
+}
+
+.personal-twin-providers input:focus-visible + .personal-twin-provider-option {
+  outline: 2px solid #246055;
+  outline-offset: 2px;
+}
+
+.personal-twin-providers:disabled label {
+  cursor: default;
+}

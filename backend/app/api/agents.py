@@ -81,6 +81,7 @@ from app.db.models import (
     utc_now,
     User,
 )
+from app.dingtalk_cli.personal import DingTalkCliError, connection_status, start_dingtalk_login
 from app.public_api.auth import generate_api_key
 from app.lark_cli.documents import personal_cli
 from app.lark_cli.personal import (
@@ -341,6 +342,36 @@ def confirm_personal_twin_feishu(
         "connected": True, "can_connect": True, "name": identity.name,
         "can_discover": identity.can_discover,
     }
+
+
+@enterprise_router.get("/personal-twin/dingtalk")
+@enterprise_router.post("/personal-twin/dingtalk/confirm")
+def personal_twin_dingtalk(
+    tenant_id: str = Query(...),
+    agent_id: str | None = Query(default=None),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    request: Request = None,
+) -> dict:
+    _ensure_request_tenant(tenant_id, current_user)
+    if agent_id:
+        _manageable_personal_twin(db, tenant_id, agent_id, current_user)
+    return {
+        **connection_status(tenant_id, current_user.id, confirm=request is not None and request.method == "POST"),
+        "cloud": cloud_sync_state(db, agent_id) if agent_id else None,
+    }
+
+
+@enterprise_router.post("/personal-twin/dingtalk/connect")
+def connect_personal_twin_dingtalk(
+    tenant_id: str = Query(...),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    _ensure_request_tenant(tenant_id, current_user)
+    try:
+        return start_dingtalk_login(tenant_id, current_user.id)
+    except DingTalkCliError as exc:
+        raise HTTPException(422, exc.detail()) from None
 
 
 @enterprise_router.get("/{agent_id}", response_model=AgentProfileRead)
@@ -679,6 +710,7 @@ def set_personal_twin_cloud_sync(
             raise HTTPException(422, "TWIN_CLOUD_SOURCES_REQUIRED")
         account_key = require_cloud_account(
             db, request.tenant_id, current_user.id, agent_id,
+            provider="dingtalk" if learning.get("cloud_provider") == "dingtalk" else "feishu",
             discover=learning.get("discover_feishu") is True,
         )
     learning["auto_sync_cloud"] = request.enabled
