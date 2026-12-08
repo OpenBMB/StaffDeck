@@ -793,6 +793,34 @@ class AgentResourceBinding(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class PersonalTwinOwner(SQLModel, table=True):
+    __tablename__ = "personal_twin_owners"
+
+    tenant_id: str = Field(primary_key=True)
+    user_id: str = Field(primary_key=True)
+    agent_id: str = Field(unique=True)
+
+
+class PersonalTwinCloudSync(SQLModel, table=True):
+    __tablename__ = "personal_twin_cloud_sync"
+
+    agent_id: str = Field(primary_key=True)
+    tenant_id: str = Field(index=True)
+    account_key: str
+    next_check_at: datetime = Field(index=True)
+    checked_at: Optional[datetime] = None
+    documents_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    needs_connection: bool = False
+
+
+class PersonalTwinCloudDraft(SQLModel, table=True):
+    __tablename__ = "personal_twin_cloud_drafts"
+
+    agent_id: str = Field(primary_key=True)
+    tenant_id: str = Field(index=True)
+    learning_json: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+
+
 class Tool(SQLModel, table=True):
     __tablename__ = "tools"
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_tool_tenant_name"),)
