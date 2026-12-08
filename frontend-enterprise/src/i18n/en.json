@@ -1295,7 +1295,7 @@
   "在飞书完成个人应用开通，回来继续授权读取资料。": "Finish setting up your personal app in Feishu, then return to authorize document access.",
   "用你的飞书账号读取选中的云文档。": "Read selected cloud documents using your Feishu account.",
   "请先连接个人飞书资料，并授权读取云文档。": "Connect personal Feishu and authorize access to your cloud documents.",
-  "StaffDeck 后台找不到可用的 lark-cli。请检查工具路径，或确认后台可访问 Node.js 和 npm。": "The StaffDeck service could not find lark-cli. Check its path or make Node.js and npm available to the service.",
+  "StaffDeck 未能准备 lark-cli。请检查下载网络或配置本地工具路径。": "StaffDeck could not prepare lark-cli. Check download connectivity or configure a local executable path.",
   "无法启动飞书开通程序。请检查 lark-cli 的执行权限和资料目录。": "Could not start Feishu setup. Check lark-cli execution permissions and the data directory.",
   "开通个人飞书资料连接失败，请重试。": "Personal Feishu setup failed. Try again.",
   "检查连接中…": "Checking connection…",

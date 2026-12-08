@@ -5,6 +5,7 @@ import os
 import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
@@ -17,7 +18,7 @@ from app.core.capability_manifest import (
     _lark_cli_descriptor,
 )
 from app.db.models import ChannelBinding, ChatSession, HarnessInvocationRecord, Skill
-from app.lark_cli import policy, provision, runner, service
+from app.lark_cli import background, policy, provision, runner, service
 
 
 def _submit_skill() -> Skill:
@@ -51,6 +52,38 @@ def test_configured_lark_cli_npm_launcher_resolves_to_the_native_binary(tmp_path
     monkeypatch.setattr(provision, "get_settings", lambda: Settings(lark_cli_binary_path=str(wrapper)))
 
     assert provision.ensure_lark_cli() == binary
+
+
+def test_lark_cli_download_rejects_an_archive_with_a_different_checksum(tmp_path, monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, *, chunk_size):
+            assert chunk_size > 0
+            yield b"unexpected archive"
+
+    monkeypatch.setattr(provision.requests, "get", lambda *_args, **_kwargs: Response())
+    with pytest.raises(provision.LarkCliProvisionError, match="校验失败"):
+        provision._download_verified_archive("https://example.invalid/cli", tmp_path / "cli", "0" * 64)
+
+
+def test_windows_feishu_setup_can_clear_a_native_process_without_sigkill(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        background, "os", SimpleNamespace(name="nt", kill=lambda pid, kind: calls.append((pid, kind))),
+    )
+    monkeypatch.setattr(background, "signal", SimpleNamespace(SIGTERM=15))
+
+    background._kill_pid(120)
+
+    assert calls == [(120, 15)]
 
 
 # ---------------------------------------------------------------------------

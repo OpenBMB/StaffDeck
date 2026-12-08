@@ -46,7 +46,7 @@ def setup_personal_feishu(tenant_id: str, user_id: str) -> dict[str, str | None]
     except LarkCliProvisionError:
         raise LarkCliRunError(
             "LARK_CLI_NOT_INSTALLED",
-            "StaffDeck 后台找不到可用的 lark-cli。请检查工具路径，或确认后台可访问 Node.js 和 npm。",
+            "StaffDeck 未能准备 lark-cli。请检查下载网络或配置本地工具路径。",
         ) from None
     try:
         home = user_home_dir(tenant_id, user_id)

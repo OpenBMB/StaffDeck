@@ -374,7 +374,7 @@ def test_personal_feishu_setup_reports_a_missing_cli_separately_from_authorizati
     with pytest.raises(HTTPException) as error:
         agents.setup_personal_twin_feishu("tenant_demo", db.get(User, "owner"))
     assert error.value.detail["code"] == "LARK_CLI_NOT_INSTALLED"
-    assert "Node.js 和 npm" in error.value.detail["message"]
+    assert "本地工具路径" in error.value.detail["message"]
     assert "private install stderr" not in error.value.detail["message"]
 
 
