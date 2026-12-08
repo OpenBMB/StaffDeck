@@ -6,11 +6,13 @@ import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, Thread, Timer
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from app import paths
 from app.config import get_settings
@@ -18,6 +20,32 @@ from app.dingtalk_cli.provision import ensure_dws
 from app.native_cli import NativeCliArchiveError
 
 _LOGIN_TIMEOUT = 930
+# The pinned DWS CLI stops polling after 10 minutes even if the device code lasts longer.
+_DEVICE_POLL_LIMIT = 600
+_CONFIRM_WAIT = 6
+_LOGIN_RESULT_TTL = 300
+_LOGIN_EXPIRY = re.compile(r"授权码将在\s*(\d+)\s*秒后过期")
+_LOGIN_FAILURES = (
+    (("用户拒绝了授权请求",), "DINGTALK_LOGIN_REJECTED"),
+    (("设备授权码已过期",), "DINGTALK_LOGIN_EXPIRED"),
+    (("暂无 CLI 数据访问权限", "未授权您通过 CLI 访问个人数据", "尚未开启CLI数据访问权限",
+      "未获得该组织授权", "当前组织已开启渠道管控", "未通过企业安全认证",
+      "不在该组织的 CLI 授权人员范围内"), "DINGTALK_ORG_ACCESS_REQUIRED"),
+    (("无法检查 CLI 数据访问权限", "检查 CLI 授权状态失败"),
+     "DINGTALK_ORG_CHECK_FAILED"),
+    (("本地登录态无法安全更新", "保存 token 失败"), "DINGTALK_LOGIN_SAVE_FAILED"),
+    (("换取 token 失败",), "DINGTALK_LOGIN_EXCHANGE_FAILED"),
+)
+_LOGIN_ERRORS = {
+    "DINGTALK_LOGIN_REJECTED": "这次钉钉授权已被拒绝，可以重新连接。",
+    "DINGTALK_LOGIN_EXPIRED": "钉钉授权链接已过期，请重新连接获取新链接。",
+    "DINGTALK_ORG_ACCESS_REQUIRED": "当前组织未开放钉钉 CLI 访问。请联系组织管理员开通，或重新连接并选择已开通的组织。",
+    "DINGTALK_ORG_CHECK_FAILED": "钉钉已确认授权，但组织权限检查暂时失败。请稍后重新连接。",
+    "DINGTALK_LOGIN_SAVE_FAILED": "钉钉已确认授权，但未能保存登录状态。请检查本机凭据存储后重试。",
+    "DINGTALK_LOGIN_EXCHANGE_FAILED": "钉钉已确认授权，但连接未完成。请稍后重新连接。",
+    "DINGTALK_LOGIN_POST_AUTH_FAILED": "钉钉已确认授权，但连接未能完成。请重新连接。",
+    "DINGTALK_LOGIN_FAILED": "钉钉授权流程中断，请重新连接。",
+}
 _MAX_OUTPUT = 2 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_.@-]{1,160}")
 
@@ -52,8 +80,14 @@ class DingTalkIdentity:
 @dataclass
 class _DeviceLogin:
     process: subprocess.Popen[str]
+    id: str = field(default_factory=lambda: uuid4().hex)
     ready: Event = field(default_factory=Event)
+    done: Event = field(default_factory=Event)
     url: str | None = None
+    expires_at: float | None = None
+    approved: bool = False
+    failure: str | None = None
+    finished_at: float | None = None
 
 
 _logins: dict[Path, _DeviceLogin] = {}
@@ -132,32 +166,76 @@ def _device_url(line: str) -> str | None:
     return None
 
 
-def _monitor_login(home: Path, login: _DeviceLogin) -> None:
+def _monitor_login(login: _DeviceLogin) -> None:
     process = login.process
     timeout = Timer(_LOGIN_TIMEOUT, process.kill)
     timeout.daemon = True
     timeout.start()
+    last_failure = None
     try:
         assert process.stdout is not None
         with process.stdout:
             for line in process.stdout:
+                expiry = _LOGIN_EXPIRY.search(line)
+                if expiry:
+                    with _login_lock:
+                        login.approved = False
+                        login.expires_at = time.time() + min(int(expiry[1]), _DEVICE_POLL_LIMIT)
+                    last_failure = None
                 if url := _device_url(line):
-                    login.url = url
+                    with _login_lock:
+                        login.url = url
+                        if login.expires_at is None:
+                            login.expires_at = time.time() + _DEVICE_POLL_LIMIT
                     login.ready.set()
+                if "授权成功!" in line or "检查组织 CLI 授权状态" in line:
+                    with _login_lock:
+                        login.approved = True
+                for markers, failure in _LOGIN_FAILURES:
+                    if any(marker in line for marker in markers):
+                        last_failure = failure
+                        break
     finally:
         timeout.cancel()
-        process.wait()
+        result = process.wait()
         with _login_lock:
-            if _logins.get(home) is login:
-                _logins.pop(home)
+            if result:
+                login.failure = last_failure or (
+                    "DINGTALK_LOGIN_POST_AUTH_FAILED" if login.approved else "DINGTALK_LOGIN_FAILED"
+                )
+            login.finished_at = time.monotonic()
+            login.done.set()
         login.ready.set()
 
 
-def start_dingtalk_login(tenant_id: str, user_id: str) -> str:
+def _login_status(login: _DeviceLogin) -> dict:
+    # Read under the same lock used by the monitor when publishing a result.
+    if login.failure:
+        state = "expired" if login.failure == "DINGTALK_LOGIN_EXPIRED" else "failed"
+        return {
+            "authorization_id": login.id, "authorization_state": state,
+            "code": login.failure, "message": _LOGIN_ERRORS[login.failure],
+        }
+    state = "processing" if login.approved else "pending" if login.url else "starting"
+    return {
+        "authorization_id": login.id, "authorization_state": state,
+        "authorization_expires_at": int(login.expires_at) if login.expires_at else None,
+        "verification_url": login.url if state == "pending" else None,
+    }
+
+
+def start_dingtalk_login(tenant_id: str, user_id: str) -> dict:
     profile = personal_dws(tenant_id, user_id, create=True)
     with _login_lock:
+        now = time.monotonic()
+        expired = [
+            home for home, attempt in _logins.items()
+            if attempt.finished_at is not None and now - attempt.finished_at > _LOGIN_RESULT_TTL
+        ]
+        for home in expired:
+            _logins.pop(home)
         login = _logins.get(profile.home)
-        if login is None:
+        if login is None or login.done.is_set():
             try:
                 process = subprocess.Popen(
                     [str(profile.binary), "auth", "login", "--device", "--no-browser", "--format", "json"],
@@ -171,10 +249,14 @@ def start_dingtalk_login(tenant_id: str, user_id: str) -> str:
                 ) from exc
             login = _DeviceLogin(process)
             _logins[profile.home] = login
-            Thread(target=_monitor_login, args=(profile.home, login), daemon=True).start()
-    if login.ready.wait(30) and login.url and login.process.poll() is None:
-        return login.url
-    raise DingTalkCliError("DINGTALK_LOGIN_START_FAILED", "暂时无法开启钉钉授权，请检查网络后重试。")
+            Thread(target=_monitor_login, args=(login,), daemon=True).start()
+
+    login.ready.wait(30)
+    with _login_lock:
+        if login.failure:
+            raise DingTalkCliError(login.failure, _LOGIN_ERRORS[login.failure])
+        result = _login_status(login)
+    return {"connected": False, "can_connect": True, **result}
 
 
 def _json_value(output: str) -> dict | None:
@@ -245,20 +327,39 @@ def personal_dingtalk_identity(
     return DingTalkIdentity(key, profile_name, name if isinstance(name, str) else None)
 
 
-def connection_status(tenant_id: str, user_id: str) -> dict:
+def connection_status(tenant_id: str, user_id: str, *, confirm: bool = False) -> dict:
+    disconnected = {"connected": False, "can_connect": True, "authorization_state": "idle"}
     try:
         profile = personal_dws(tenant_id, user_id)
-        identity = personal_dingtalk_identity(profile, readonly=True)
     except DingTalkCliError as exc:
         if exc.code == "TWIN_DINGTALK_CONNECTION_REQUIRED":
-            return {"connected": False, "can_connect": True}
-        return {"connected": False, "can_connect": False, **exc.detail()}
+            return disconnected
+        return {**disconnected, "can_connect": False, **exc.detail()}
+
     with _login_lock:
-        pending = _logins.get(profile.home)
+        login = _logins.get(profile.home)
+    if login and confirm:
+        # Give DWS one polling interval to receive the approval just made in DingTalk.
+        login.done.wait(_CONFIRM_WAIT)
+    with _login_lock:
+        login = _logins.get(profile.home)
+        if login and (not login.done.is_set() or login.failure):
+            return {**disconnected, **_login_status(login)}
+
+    try:
+        identity = personal_dingtalk_identity(profile, readonly=not confirm)
+    except DingTalkCliError as exc:
+        return {**disconnected, **exc.detail()}
+    if identity is None:
+        if login:
+            code = "DINGTALK_LOGIN_SAVE_FAILED"
+            return {
+                **disconnected, "authorization_id": login.id, "authorization_state": "failed",
+                "code": code, "message": _LOGIN_ERRORS[code],
+            }
+        return disconnected
     return {
-        "connected": identity is not None,
-        "can_connect": True,
-        "can_discover": identity is not None,
-        "name": identity.name if identity else None,
-        "verification_url": pending.url if pending else None,
+        "connected": True, "can_connect": True, "can_discover": True,
+        "authorization_state": "connected", "authorization_id": login.id if login else None,
+        "name": identity.name,
     }

@@ -88,3 +88,65 @@ def test_device_login_only_accepts_complete_provider_url_and_profiles_do_not_col
     assert personal._device_url(complete) == complete
     assert personal._device_url(complete.replace("user_code", "code")) is None
     assert personal._device_url(complete.replace(".com/", ".com.invalid/")) is None
+
+
+def test_dingtalk_device_login_retains_the_provider_rejection(tmp_path, monkeypatch):
+    from io import StringIO
+    from time import time
+
+    class Process:
+        stdout = StringIO(
+            "  授权码将在 900 秒后过期。\n"
+            "https://login.dingtalk.com/oauth2/device/verify.htm?user_code=TEST\n"
+            "● 授权成功!\n"
+            "● Step 4: 检查组织 CLI 授权状态...\n"
+            "⚠️  您暂无 CLI 数据访问权限\n"
+        )
+
+        def kill(self):
+            pass
+
+        def wait(self):
+            return 2
+
+    profile = DwsProfile(Path("dws"), tmp_path)
+    monkeypatch.setattr(personal, "personal_dws", lambda *_: profile)
+    login = personal._DeviceLogin(Process())
+    monkeypatch.setitem(personal._logins, profile.home, login)
+    before = time()
+    personal._monitor_login(login)
+    after = time()
+
+    assert before + 600 <= login.expires_at <= after + 600
+    assert login.done.is_set()
+    result = personal.connection_status("tenant", "owner", confirm=True)
+    assert result["authorization_state"] == "failed"
+    assert result["code"] == "DINGTALK_ORG_ACCESS_REQUIRED"
+    assert not result["connected"]
+    assert not result.get("verification_url")
+
+
+def test_dingtalk_confirm_reports_pending_and_rechecks_saved_credentials(tmp_path, monkeypatch):
+    profile = DwsProfile(Path("dws"), tmp_path)
+    login = personal._DeviceLogin(None, url="https://login.dingtalk.com/oauth2/device/verify.htm?user_code=TEST")
+    monkeypatch.setitem(personal._logins, profile.home, login)
+    monkeypatch.setattr(personal, "personal_dws", lambda *_: profile)
+    monkeypatch.setattr(personal, "_CONFIRM_WAIT", 0)
+    calls = []
+
+    def identity(active, *, readonly):
+        assert active == profile
+        calls.append(readonly)
+        return DingTalkIdentity("owner", "org:owner", "Owner")
+
+    monkeypatch.setattr(personal, "personal_dingtalk_identity", identity)
+    pending = personal.connection_status("tenant", "owner", confirm=True)
+    assert pending["authorization_state"] == "pending"
+    assert calls == []
+
+    login.approved = True
+    assert personal.connection_status("tenant", "owner")["authorization_state"] == "processing"
+    login.done.set()
+    confirmed = personal.connection_status("tenant", "owner", confirm=True)
+    assert confirmed["connected"] and confirmed["authorization_id"] == pending["authorization_id"]
+    assert calls == [False]

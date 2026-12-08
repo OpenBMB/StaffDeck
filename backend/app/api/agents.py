@@ -345,17 +345,19 @@ def confirm_personal_twin_feishu(
 
 
 @enterprise_router.get("/personal-twin/dingtalk")
+@enterprise_router.post("/personal-twin/dingtalk/confirm")
 def personal_twin_dingtalk(
     tenant_id: str = Query(...),
     agent_id: str | None = Query(default=None),
     db: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ) -> dict:
     _ensure_request_tenant(tenant_id, current_user)
     if agent_id:
         _manageable_personal_twin(db, tenant_id, agent_id, current_user)
     return {
-        **connection_status(tenant_id, current_user.id),
+        **connection_status(tenant_id, current_user.id, confirm=request is not None and request.method == "POST"),
         "cloud": cloud_sync_state(db, agent_id) if agent_id else None,
     }
 
@@ -364,10 +366,10 @@ def personal_twin_dingtalk(
 def connect_personal_twin_dingtalk(
     tenant_id: str = Query(...),
     current_user: User = Depends(get_current_user),
-) -> dict[str, str]:
+) -> dict:
     _ensure_request_tenant(tenant_id, current_user)
     try:
-        return {"verification_url": start_dingtalk_login(tenant_id, current_user.id)}
+        return start_dingtalk_login(tenant_id, current_user.id)
     except DingTalkCliError as exc:
         raise HTTPException(422, exc.detail()) from None
 
