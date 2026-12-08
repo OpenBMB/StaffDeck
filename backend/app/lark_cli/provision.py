@@ -18,27 +18,23 @@
 
 from __future__ import annotations
 
-import hashlib
 import platform
-import shutil
 import sys
 import tarfile
 import threading
 import zipfile
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import BinaryIO
 
 import requests
 
 from app import paths
 from app.config import get_settings
+from app.native_cli import NativeCliArchiveError, extract_binary, provision_file_lock
+from app.native_cli import download_verified_archive as _download_verified_archive
 
 PINNED_VERSION = "1.0.100"
 _BINARY_NAME = "lark-cli.exe" if sys.platform == "win32" else "lark-cli"
-_MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _PREPARE_LOCK = threading.RLock()
 _RELEASE_SHA256 = {
     "darwin-amd64.tar.gz": "7f5d442e5da3ae62b03a5b552880b651637b16b2eed91b588afaca6d72a6643a",
@@ -51,8 +47,7 @@ _RELEASE_SHA256 = {
 }
 
 
-class LarkCliProvisionError(Exception):
-    pass
+LarkCliProvisionError = NativeCliArchiveError
 
 
 def install_root() -> Path:
@@ -87,7 +82,7 @@ def ensure_lark_cli() -> Path:
         raise LarkCliProvisionError(
             "lark-cli 未安装且自动安装已关闭；请手动安装后配置 lark_cli_binary_path。"
         )
-    with _PREPARE_LOCK, _provision_file_lock():
+    with _PREPARE_LOCK, provision_file_lock(paths.user_data_dir() / "lark-cli-provision.lock"):
         if binary.is_file():
             return binary
         _install_managed_copy()
@@ -125,87 +120,8 @@ def _install_managed_copy() -> None:
             else:
                 raise LarkCliProvisionError("无法下载或校验官方 lark-cli 安装包。")
             extracted = Path(temporary) / _BINARY_NAME
-            _extract_binary(archive, extracted, extension)
+            extract_binary(archive, extracted, _BINARY_NAME)
             extracted.chmod(0o755)
             extracted.replace(binary)
     except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         raise LarkCliProvisionError("无法解包或安装 lark-cli 原生程序。") from exc
-
-
-def _download_verified_archive(url: str, archive: Path, expected: str) -> None:
-    sha256 = hashlib.sha256()
-    size = 0
-    with requests.get(url, stream=True, timeout=(15, 60)) as response, archive.open("wb") as output:
-        response.raise_for_status()
-        for chunk in response.iter_content(chunk_size=1024 * 1024):
-            size += len(chunk)
-            if size > _MAX_ARCHIVE_BYTES:
-                raise LarkCliProvisionError("lark-cli 安装包大小超过限制。")
-            sha256.update(chunk)
-            output.write(chunk)
-    if sha256.hexdigest() != expected:
-        raise LarkCliProvisionError("lark-cli 安装包校验失败。")
-
-
-def _extract_binary(archive: Path, destination: Path, extension: str) -> None:
-    if extension == "zip":
-        with zipfile.ZipFile(archive) as bundle:
-            members = [
-                member for member in bundle.infolist()
-                if not member.is_dir() and PurePosixPath(member.filename).name == _BINARY_NAME
-            ]
-            if len(members) != 1:
-                raise LarkCliProvisionError("官方安装包中没有唯一的 lark-cli 可执行文件。")
-            with bundle.open(members[0]) as source, destination.open("wb") as output:
-                shutil.copyfileobj(source, output)
-        return
-    with tarfile.open(archive, "r:gz") as bundle:
-        members = [
-            member for member in bundle.getmembers()
-            if member.isfile() and PurePosixPath(member.name).name == _BINARY_NAME
-        ]
-        source = bundle.extractfile(members[0]) if len(members) == 1 else None
-        if source is None:
-            raise LarkCliProvisionError("官方安装包中没有唯一的 lark-cli 可执行文件。")
-        with source, destination.open("wb") as output:
-            shutil.copyfileobj(source, output)
-
-
-@contextmanager
-def _provision_file_lock() -> Iterator[None]:
-    lock_path = paths.user_data_dir() / "lark-cli-provision.lock"
-    handle = lock_path.open("a+b")
-    try:
-        _lock_file(handle)
-        yield
-    finally:
-        _unlock_file(handle)
-        handle.close()
-
-
-def _lock_file(handle: BinaryIO) -> None:
-    if sys.platform == "win32":
-        import msvcrt
-
-        handle.seek(0)
-        if handle.read(1) == b"":
-            handle.write(b"0")
-            handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-
-
-def _unlock_file(handle: BinaryIO) -> None:
-    if sys.platform == "win32":
-        import msvcrt
-
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronDown, FileText, FileUp, Link2, LoaderCircle, UserRoundPen, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, FileText, FileUp, Link2, LoaderCircle, NotebookPen, UserRoundPen, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 
@@ -6,11 +6,15 @@ import { api, ApiError, TENANT_ID } from '@/api/client';
 import { Button, Input, Switch, Textarea } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import type { AgentProfileRead } from '@/types';
+import TwinDingTalkConnection, {
+  dingTalkDocumentAuthorization, type TwinDingTalkStatus,
+} from './TwinDingTalkConnection';
 import TwinFeishuConnection, { type TwinFeishuStatus } from './TwinFeishuConnection';
 import './personal-twin.css';
 
 type LocalMaterial = { name: string; text: string };
-type TwinSource = { kind: 'local' | 'feishu'; title: string; url?: string | null; revision?: string | null };
+type CloudProvider = 'feishu' | 'dingtalk';
+type TwinSource = { kind: 'local' | CloudProvider; title: string; url?: string | null; revision?: string | null };
 type TwinWorkflow = { name: string; purpose: string; steps: string[] };
 type TwinSkill = { name: string; purpose: string; instructions: string };
 export type TwinLearningDraft = {
@@ -20,6 +24,7 @@ export type TwinLearningDraft = {
   sources: TwinSource[];
   based_on: string | null;
   auto_sync_cloud?: boolean;
+  cloud_provider?: CloudProvider | null;
   discover_feishu?: boolean;
 };
 
@@ -31,7 +36,9 @@ const LEARNING_ERRORS: Record<string, string> = {
   TWIN_FEISHU_DISCOVERY_REQUIRED: '请授权查找飞书文档后再自动学习。',
   TWIN_FEISHU_DISCOVERY_FAILED: '暂时无法查找近期飞书文档，请重试。',
   TWIN_FEISHU_NO_WORK_DOCUMENTS: '近 30 天没有找到可读取的自建飞书文档。也可以添加文件或指定链接。',
-  TWIN_CLOUD_SOURCES_REQUIRED: '请先保存要同步的飞书文档。',
+  TWIN_DINGTALK_CONNECTION_REQUIRED: '请先连接个人钉钉账号。',
+  TWIN_DINGTALK_NO_WORK_DOCUMENTS: '近 30 天没有找到可读取的自建钉钉文字文档。也可以添加本地文件。',
+  TWIN_CLOUD_SOURCES_REQUIRED: '请先保存要同步的云文档。',
   TWIN_MATERIALS_INSUFFICIENT: '资料里还看不出你是怎么做事的。请再加一份你实际完成的工作。',
   TWIN_LEARNING_FAILED: '整理工作资料失败。请检查默认模型后重试。',
   PERSONAL_TWIN_CHANGED: '分身已在别处更新。请重新读取资料，再确认同步。',
@@ -48,10 +55,14 @@ export function twinLearningState(agent?: AgentProfileRead) {
     sources?: TwinSource[];
     synced_at?: string;
     auto_sync_cloud?: boolean;
+    cloud_provider?: CloudProvider | null;
     discover_feishu?: boolean;
   } | undefined;
+  const sources = Array.isArray(state?.sources) ? state.sources : [];
+  const cloudKind = sources.find((source) => source.url)?.kind;
   return {
-    sources: Array.isArray(state?.sources) ? state.sources : [],
+    sources,
+    provider: state?.cloud_provider ?? (cloudKind === 'feishu' || cloudKind === 'dingtalk' ? cloudKind : undefined),
     syncedAt: typeof state?.synced_at === 'string' ? state.synced_at : '',
     autoSyncCloud: state?.auto_sync_cloud === true,
     discoversFeishu: state?.discover_feishu === true,
@@ -91,7 +102,11 @@ export default function PersonalTwinLearning({
     (source) => source.kind === 'feishu' && source.url ? [source.url] : [],
   ));
   const [retained, setRetained] = useState(() => state.sources.filter((source) => source.kind === 'local'));
+  const [provider, setProvider] = useState<CloudProvider>(state.provider ?? 'feishu');
   const [feishu, setFeishu] = useState<TwinFeishuStatus | null>(null);
+  const [dingtalk, setDingTalk] = useState<TwinDingTalkStatus | null>(null);
+  const [dingDocumentAuthorization, setDingDocumentAuthorization] = useState('');
+  const connection = provider === 'dingtalk' ? dingtalk : feishu;
   const [autoSyncCloud, setAutoSyncCloud] = useState(state.autoSyncCloud);
   const [addingLinks, setLinkEditorOpen] = useState(false);
   const [linkInput, setLinkInput] = useState('');
@@ -115,6 +130,17 @@ export default function PersonalTwinLearning({
     setFeishu(status);
     if (status.cloud) setAutoSyncCloud(status.cloud.enabled);
   }, []);
+  const updateDingTalkStatus = useCallback((status: TwinDingTalkStatus) => {
+    setDingTalk(status);
+    if (status.cloud) setAutoSyncCloud(status.cloud.enabled);
+  }, []);
+
+  function selectProvider(next: CloudProvider) {
+    setProvider(next);
+    setError('');
+    setLinkEditorOpen(false);
+    setDingDocumentAuthorization('');
+  }
 
   async function openFiles(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.currentTarget.files ?? []);
@@ -158,8 +184,8 @@ export default function PersonalTwinLearning({
   async function toggleCloudSync(next: boolean) {
     setError('');
     const savedUrls = state.sources.flatMap((source) => source.url ? [source.url] : []);
-    const usingSavedLinks = savedUrls.length === links.length
-      && links.every((url) => savedUrls.includes(url));
+    const usingSavedLinks = provider === 'dingtalk' ? state.provider === 'dingtalk'
+      : savedUrls.length === links.length && links.every((url) => savedUrls.includes(url));
     if (!agent || (next && !usingSavedLinks)) {
       setAutoSyncCloud(next);
       return;
@@ -171,7 +197,8 @@ export default function PersonalTwinLearning({
         { tenant_id: agent.tenant_id, enabled: next },
       );
       setAutoSyncCloud(cloud.enabled);
-      setFeishu((current) => current ? { ...current, cloud } : current);
+      if (provider === 'dingtalk') setDingTalk((current) => current ? { ...current, cloud } : current);
+      else setFeishu((current) => current ? { ...current, cloud } : current);
     } catch (cause) {
       setError(twinLearningError(cause, '保存云文档同步设置失败，请重试。'));
     } finally {
@@ -181,8 +208,9 @@ export default function PersonalTwinLearning({
 
   async function readMaterials(discover = false) {
     if (busy || (!discover && !canRead)) return;
-    const enteredLinks = discover ? [] : pendingLinks ?? [];
-    const urls = Array.from(new Set([...links, ...enteredLinks]));
+    const useDingtalk = provider === 'dingtalk' && (discover || state.provider === 'dingtalk');
+    const enteredLinks = discover || provider === 'dingtalk' ? [] : pendingLinks ?? [];
+    const urls = provider === 'feishu' ? Array.from(new Set([...links, ...enteredLinks])) : [];
     if (enteredLinks.length) {
       setLinks(urls);
       setLinkInput('');
@@ -192,6 +220,7 @@ export default function PersonalTwinLearning({
     generation.current = controller;
     setBusy(discover ? 'discovering' : 'reading');
     setError('');
+    setDingDocumentAuthorization('');
     try {
       const query = agent ? `?agent_id=${encodeURIComponent(agent.id)}` : '';
       const result = await api.postWithSignal<TwinLearningDraft>(
@@ -201,8 +230,9 @@ export default function PersonalTwinLearning({
           files,
           feishu_urls: urls,
           retained_local_titles: retained.map((source) => source.title),
-          auto_sync_cloud: autoSyncCloud || (discover && !state.discoversFeishu),
-          ...(discover ? { discover_feishu: true } : {}),
+          auto_sync_cloud: autoSyncCloud || (discover && (useDingtalk
+            ? state.provider !== 'dingtalk' : !state.discoversFeishu)),
+          ...(useDingtalk ? { cloud_provider: 'dingtalk' } : discover ? { discover_feishu: true } : {}),
           locale,
         },
         controller.signal,
@@ -210,7 +240,9 @@ export default function PersonalTwinLearning({
       if (!controller.signal.aborted) setDraft(result);
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setError(twinLearningError(cause, '读取工作资料失败，请重试。'));
+        const authorization = useDingtalk ? dingTalkDocumentAuthorization(cause) : '';
+        if (authorization) setDingDocumentAuthorization(authorization);
+        else setError(twinLearningError(cause, '读取工作资料失败，请重试。'));
         if (cause instanceof ApiError && cause.code === 'PERSONAL_TWIN_ALREADY_EXISTS') {
           onExistingTwin?.();
         }
@@ -232,6 +264,9 @@ export default function PersonalTwinLearning({
 
   const localNames = new Set(files.map((file) => file.name));
   const savedCloudSources = new Map(state.sources.map((source) => [source.url, source]));
+  const cloudUrls = provider === 'dingtalk'
+    ? state.sources.flatMap((source) => source.kind === 'dingtalk' && source.url ? [source.url] : [])
+    : links;
   const rows = [
     ...retained.filter((source) => !localNames.has(source.title)).map((source) => ({
       key: `retained:${source.title}`, title: source.title,
@@ -245,18 +280,19 @@ export default function PersonalTwinLearning({
         setRetained((current) => current.filter((item) => item.title !== file.name));
       },
     })),
-    ...links.map((url) => {
+    ...cloudUrls.map((url) => {
       const saved = savedCloudSources.get(url);
-      const latest = feishu?.cloud?.documents[url];
+      const latest = connection?.cloud?.documents[url];
       const changed = latest?.revision && saved && latest.revision !== saved.revision;
       return {
         key: url, title: saved?.title ?? url, cloud: true,
         hint: latest?.available === false ? '暂时无法读取' : changed ? '云端有更新' : '',
-        remove: () => setLinks((current) => current.filter((item) => item !== url)),
+        remove: provider === 'feishu' ? () => setLinks((current) => current.filter((item) => item !== url)) : undefined,
       };
     }),
   ];
-  const pendingUpdate = feishu?.cloud?.learning_draft;
+  const pendingUpdate = connection?.cloud?.learning_draft;
+  const automaticUpdateLabel = provider === 'dingtalk' ? '自动学习钉钉更新' : '自动学习飞书更新';
   return (
     <div className="grid min-w-0 gap-4">
       <div className="personal-twin-intro">
@@ -270,7 +306,7 @@ export default function PersonalTwinLearning({
           <p>
             {t(draft
               ? '确认分身需要接手的工作、做事习惯和流程。'
-              : '从飞书或本地资料提炼工作画像、SOP 和技能。')}
+              : '从飞书、钉钉或本地资料提炼工作画像、SOP 和技能。')}
           </p>
         </div>
       </div>
@@ -295,17 +331,17 @@ export default function PersonalTwinLearning({
               ))}
             </ul>
           </details>
-          {draft.discover_feishu && (
+          {(draft.discover_feishu || draft.cloud_provider === 'dingtalk') && (
             <div className="personal-twin-learning-setting">
               <div>
-                <p className="m-0 font-medium">{t('自动学习飞书更新')}</p>
+                <p className="m-0 font-medium">{t(automaticUpdateLabel)}</p>
                 <p className="m-0 mt-1 text-xs text-muted-foreground">{t('有新内容时自动整理成待确认的更新。')}</p>
               </div>
               <Switch
                 checked={draft.auto_sync_cloud === true}
                 disabled={saving}
                 onCheckedChange={(enabled) => setDraft({ ...draft, auto_sync_cloud: enabled })}
-                aria-label={t('自动学习飞书更新')}
+                aria-label={t(automaticUpdateLabel)}
               />
             </div>
           )}
@@ -331,29 +367,65 @@ export default function PersonalTwinLearning({
                   <FileUp size={16} aria-hidden="true" />
                   {t('添加文件')}
                 </Button>
-                <Button
+                {provider === 'feishu' && <Button
                   size="sm" variant="ghost" disabled={!!busy} aria-expanded={addingLinks}
                   onClick={() => setLinkEditorOpen(!addingLinks)}
                 >
                   <Link2 size={16} aria-hidden="true" />
                   {t('指定链接')}
-                </Button>
+                </Button>}
               </div>
             </div>
             <div className="personal-twin-sources-body">
-              <TwinFeishuConnection
-                tenantId={agent?.tenant_id ?? TENANT_ID}
-                agentId={agent?.id}
-                status={feishu}
-                onStatus={updateFeishuStatus}
-                disabled={!!busy}
-                onAutoLearn={() => void readMaterials(true)}
-                reading={busy === 'discovering'}
-                manualLinks={addingLinks || links.length > 0}
-              />
+              {!state.provider && (
+                <fieldset className="personal-twin-providers" disabled={!!busy}>
+                  <legend>{t('云文档来源')}</legend>
+                  <label>
+                    <input type="radio" name="twin-cloud-provider" checked={provider === 'feishu'}
+                      onChange={() => selectProvider('feishu')} />
+                    <span className="personal-twin-provider-option">
+                      <FileText size={17} aria-hidden="true" />
+                      <span>{t('飞书')}</span>
+                      <Check size={15} className="personal-twin-provider-check" aria-hidden="true" />
+                    </span>
+                  </label>
+                  <label>
+                    <input type="radio" name="twin-cloud-provider" checked={provider === 'dingtalk'}
+                      onChange={() => selectProvider('dingtalk')} />
+                    <span className="personal-twin-provider-option">
+                      <NotebookPen size={17} aria-hidden="true" />
+                      <span>{t('钉钉')}</span>
+                      <Check size={15} className="personal-twin-provider-check" aria-hidden="true" />
+                    </span>
+                  </label>
+                </fieldset>
+              )}
+              {provider === 'dingtalk' ? (
+                <TwinDingTalkConnection
+                  tenantId={agent?.tenant_id ?? TENANT_ID}
+                  agentId={agent?.id}
+                  status={dingtalk}
+                  onStatus={updateDingTalkStatus}
+                  disabled={!!busy}
+                  onAutoLearn={() => void readMaterials(true)}
+                  reading={busy === 'discovering'}
+                  documentAuthorization={dingDocumentAuthorization}
+                />
+              ) : (
+                <TwinFeishuConnection
+                  tenantId={agent?.tenant_id ?? TENANT_ID}
+                  agentId={agent?.id}
+                  status={feishu}
+                  onStatus={updateFeishuStatus}
+                  disabled={!!busy}
+                  onAutoLearn={() => void readMaterials(true)}
+                  reading={busy === 'discovering'}
+                  manualLinks={addingLinks || links.length > 0}
+                />
+              )}
               {pendingUpdate && (
                 <div className="personal-twin-learning-setting">
-                  <span className="font-medium">{t('飞书资料有待确认的更新')}</span>
+                  <span className="font-medium">{t(provider === 'dingtalk' ? '钉钉资料有待确认的更新' : '飞书资料有待确认的更新')}</span>
                   <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setDraft(pendingUpdate)}>
                     {t('核对更新')}
                   </Button>
@@ -390,7 +462,7 @@ export default function PersonalTwinLearning({
                         : <FileText size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
                       <span className="min-w-0 flex-1 truncate text-sm" title={row.title}>{row.title}</span>
                       {row.hint && <span className="text-xs text-muted-foreground">{t(row.hint)}</span>}
-                      <Button
+                      {row.remove && <Button
                         size="icon-sm"
                         variant="ghost"
                         disabled={!!busy}
@@ -398,27 +470,27 @@ export default function PersonalTwinLearning({
                         onClick={row.remove}
                       >
                         <X size={15} aria-hidden="true" />
-                      </Button>
+                      </Button>}
                     </li>
                   ))}
                 </ul>
               ) : null}
-              {(links.length > 0 || autoSyncCloud) && (
+              {(cloudUrls.length > 0 || autoSyncCloud) && (
                 <div className="flex items-center justify-between gap-3 border-t pt-3">
                   <div className="min-w-0">
                     <p className="m-0 text-sm font-medium">
-                      {t(state.discoversFeishu ? '自动学习飞书更新' : '自动同步云文档信息')}
+                      {t(state.discoversFeishu || provider === 'dingtalk' ? automaticUpdateLabel : '自动同步云文档信息')}
                     </p>
                     <p className="m-0 mt-1 text-xs leading-5 text-muted-foreground">
-                      {t(state.discoversFeishu
+                      {t(state.discoversFeishu || provider === 'dingtalk'
                         ? '有新内容时自动整理成待确认的更新。'
                         : '每小时检查已选飞书文档的更新，分身学习内容由你确认。')}
                     </p>
                   </div>
                   <Switch
                     checked={autoSyncCloud} onCheckedChange={(next) => void toggleCloudSync(next)}
-                    disabled={!!busy || (!autoSyncCloud && !feishu?.connected)}
-                    aria-label={t(state.discoversFeishu ? '自动学习飞书更新' : '自动同步云文档信息')}
+                    disabled={!!busy || (!autoSyncCloud && !connection?.connected)}
+                    aria-label={t(state.discoversFeishu || provider === 'dingtalk' ? automaticUpdateLabel : '自动同步云文档信息')}
                   />
                 </div>
               )}

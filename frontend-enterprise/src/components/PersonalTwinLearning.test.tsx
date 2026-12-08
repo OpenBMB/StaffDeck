@@ -86,3 +86,57 @@ it('starts automatic discovery once the user grants search access, without a pas
   expect(submissions).toHaveLength(1);
   expect(submissions[0]).toMatchObject({ discover_feishu: true, auto_sync_cloud: true, feishu_urls: [] });
 });
+
+it('reads DingTalk automatically after authorization and enables sync without any pasted link', async () => {
+  const authUrl = 'https://login.dingtalk.com/oauth2/device/verify.htm?user_code=TEST';
+  const permissionUrl = 'https://login.dingtalk.com/fe/old#personalAuthorization';
+  const submissions: unknown[] = [];
+  let pending = false;
+  let authorized = false;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    let status = 200;
+    let body: object = { connected: false, can_connect: true };
+    if (path.includes('/dingtalk/connect?')) {
+      pending = true;
+      body = { verification_url: authUrl };
+    } else if (path.includes('/dingtalk?')) {
+      body = {
+        connected: authorized, can_connect: true, can_discover: authorized,
+        verification_url: pending && !authorized ? authUrl : null,
+      };
+    } else if (path.includes('/personal-twin/prepare')) {
+      submissions.push(JSON.parse(String(init?.body)));
+      if (submissions.length === 1) {
+        status = 422;
+        body = { detail: {
+          code: 'DINGTALK_DOCUMENT_AUTH_REQUIRED', message: '请在钉钉授权查找和读取云文档。',
+          verification_url: permissionUrl,
+        } };
+      } else {
+        body = {
+          profile: { focus: '数据交接', habits: '先核对口径', review_with_owner: '' },
+          sources: [{ kind: 'dingtalk', title: '验收资料', url: 'https://alidocs.dingtalk.com/i/nodes/QAFixture123' }],
+          workflows: [], skills: [], based_on: null, cloud_provider: 'dingtalk', auto_sync_cloud: true,
+        };
+      }
+    }
+    return { ok: status === 200, status, text: async () => JSON.stringify(body) } as Response;
+  }));
+  render(<I18nProvider><PersonalTwinLearning saving={false} onCancel={vi.fn()} onConfirm={vi.fn()} /></I18nProvider>);
+  fireEvent.click(screen.getByRole('radio', { name: '钉钉' }));
+  expect(screen.queryByRole('button', { name: '指定链接' })).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: '连接钉钉并学习' }));
+  expect((await screen.findByRole('link', { name: '在钉钉授权' })).getAttribute('href')).toBe(authUrl);
+  expect(submissions).toEqual([]);
+
+  authorized = true;
+  fireEvent.click(screen.getByRole('button', { name: '我已授权' }));
+  expect((await screen.findByRole('link', { name: '在钉钉允许读取文档' })).getAttribute('href'))
+    .toBe(permissionUrl);
+  fireEvent.click(screen.getByRole('button', { name: '继续读取' }));
+  expect(await screen.findByRole('heading', { name: '核对分身学到的内容' })).toBeTruthy();
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1]).toMatchObject({ cloud_provider: 'dingtalk', auto_sync_cloud: true, feishu_urls: [] });
+  expect(screen.getByRole('switch', { name: '自动学习钉钉更新' }).getAttribute('aria-checked')).toBe('true');
+});

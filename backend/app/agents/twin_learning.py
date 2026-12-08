@@ -19,6 +19,10 @@ from app.agents.branching import (
 from app.agents.twin_schema import TwinLearningContent, TwinLearningDraft, TwinLearningRequest
 from app.agents.twin_schema import TwinSkill, TwinSource, TwinWorkflow
 from app.db.models import AgentProfile, GeneralSkill, Skill, utc_now
+from app.dingtalk_cli.documents import (
+    dingtalk_node, discover_recent_dingtalk_documents, read_dingtalk_document,
+)
+from app.dingtalk_cli.personal import DingTalkCliError, personal_dingtalk_identity, personal_dws
 from app.lark_cli.documents import (
     _document_url,
     discover_recent_feishu_documents,
@@ -71,34 +75,17 @@ def _material_batches(documents: list[dict[str, str]]) -> Iterator[list[dict[str
         yield batch
 
 
-def learn_personal_twin(
-    db: Session, request: TwinLearningRequest, user_id: str, agent: AgentProfile | None,
-    *, changed_feishu_urls: list[str] | None = None,
-) -> TwinLearningDraft:
-    if not request.files and not request.feishu_urls and not request.discover_feishu:
-        raise HTTPException(422, "TWIN_MATERIALS_REQUIRED")
-    agent_id = agent.id if agent else None
-    revision = agent.updated_at.isoformat() if agent else None
-    persona = agent.persona_prompt if agent else None
-    saved = (agent.metadata_json or {}).get(TWIN_LEARNING_KEY, {}) if agent else {}
-    try:
-        model = model_for_agent(db, request.tenant_id, agent_id)
-    except HTTPException:
-        raise HTTPException(409, "TWIN_MODEL_REQUIRED") from None
-    if model is None:
-        raise HTTPException(409, "TWIN_MODEL_REQUIRED")
-
-    sources: list[TwinSource] = []
-    documents: list[dict[str, str]] = []
-    for file in request.files:
-        sources.append(TwinSource(kind="local", title=file.name))
-        documents.append({"title": file.name, "text": file.text})
+def _read_feishu_sources(
+    db: Session, request: TwinLearningRequest, user_id: str, agent_id: str | None,
+    changed_cloud_urls: list[str] | None,
+) -> list[tuple[TwinSource, str]]:
+    materials = []
     try:
         manual_urls = list(dict.fromkeys(_document_url(url)[0] for url in request.feishu_urls))
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
-    discovered = changed_feishu_urls or []
-    if request.discover_feishu and changed_feishu_urls is None:
+    discovered = changed_cloud_urls or []
+    if request.discover_feishu and changed_cloud_urls is None:
         try:
             cli = personal_cli(db, tenant_id=request.tenant_id, user_id=user_id, agent_id=agent_id)
             identity = personal_feishu_identity(*cli)
@@ -117,20 +104,85 @@ def learn_personal_twin(
             if url in manual_urls and not request.discover_feishu:
                 raise HTTPException(422, detail=exc.message) from None
             continue
-        sources.append(TwinSource(
+        materials.append((TwinSource(
             kind="feishu", title=document.title[:160], url=document.source_url,
             revision=document.revision,
-        ))
-        documents.append({"title": document.title, "text": document.markdown})
+        ), document.markdown))
+    return materials
+
+
+def _read_dingtalk_sources(
+    request: TwinLearningRequest, user_id: str, changed_cloud_urls: list[str] | None,
+    expected_cloud_account: str | None,
+) -> list[tuple[TwinSource, str]]:
+    materials = []
+    try:
+        profile = personal_dws(request.tenant_id, user_id)
+        identity = personal_dingtalk_identity(profile)
+        if identity is None or (expected_cloud_account and identity.key != expected_cloud_account):
+            raise DingTalkCliError("TWIN_DINGTALK_CONNECTION_REQUIRED", "请重新连接个人钉钉账号。")
+        urls = changed_cloud_urls
+        if urls is None:
+            urls = discover_recent_dingtalk_documents(profile, identity)
+        for url in urls:
+            try:
+                document = read_dingtalk_document(profile, identity, url)
+            except DingTalkCliError as exc:
+                if exc.code not in ("DINGTALK_UNSUPPORTED_DOCUMENT", "DINGTALK_EMPTY_DOCUMENT"):
+                    raise
+                continue
+            materials.append((TwinSource(
+                kind="dingtalk", title=document.title, url=url, revision=document.revision,
+            ), document.markdown))
+    except DingTalkCliError as exc:
+        raise HTTPException(422, exc.detail()) from None
+    if not materials:
+        raise HTTPException(422, "TWIN_DINGTALK_NO_WORK_DOCUMENTS")
+    return materials
+
+
+def learn_personal_twin(
+    db: Session, request: TwinLearningRequest, user_id: str, agent: AgentProfile | None,
+    *, changed_cloud_urls: list[str] | None = None, expected_cloud_account: str | None = None,
+) -> TwinLearningDraft:
+    dingtalk = request.cloud_provider == "dingtalk"
+    if not (request.files or request.feishu_urls or request.discover_feishu or dingtalk):
+        raise HTTPException(422, "TWIN_MATERIALS_REQUIRED")
+    agent_id = agent.id if agent else None
+    revision = agent.updated_at.isoformat() if agent else None
+    persona = agent.persona_prompt if agent else None
+    saved = (agent.metadata_json or {}).get(TWIN_LEARNING_KEY, {}) if agent else {}
+    try:
+        model = model_for_agent(db, request.tenant_id, agent_id)
+    except HTTPException:
+        raise HTTPException(409, "TWIN_MODEL_REQUIRED") from None
+    if model is None:
+        raise HTTPException(409, "TWIN_MODEL_REQUIRED")
+
+    sources: list[TwinSource] = []
+    documents: list[dict[str, str]] = []
+    for file in request.files:
+        sources.append(TwinSource(kind="local", title=file.name))
+        documents.append({"title": file.name, "text": file.text})
+    if dingtalk:
+        materials = _read_dingtalk_sources(
+            request, user_id, changed_cloud_urls, expected_cloud_account,
+        )
+    else:
+        materials = _read_feishu_sources(db, request, user_id, agent_id, changed_cloud_urls)
+    for item, text in materials:
+        sources.append(item)
+        documents.append({"title": item.title, "text": text})
 
     if not documents:
         raise HTTPException(422, "TWIN_FEISHU_NO_WORK_DOCUMENTS")
-    if request.discover_feishu:
+    if dingtalk or request.discover_feishu:
         refreshed = {source.url for source in sources if source.url}
+        provider = "dingtalk" if dingtalk else "feishu"
         sources.extend(
             TwinSource.model_validate(source)
             for source in saved.get("sources", [])
-            if source.get("url") and source["url"] not in refreshed
+            if source.get("kind") == provider and source.get("url") and source["url"] not in refreshed
         )
 
     retained = request.retained_local_titles
@@ -168,7 +220,8 @@ def learn_personal_twin(
     return TwinLearningDraft(
         **content.model_dump(), sources=sources, based_on=revision,
         auto_sync_cloud=request.auto_sync_cloud and any(source.url for source in sources),
-        discover_feishu=request.discover_feishu or saved.get("discover_feishu") is True,
+        cloud_provider=request.cloud_provider,
+        discover_feishu=not dingtalk and (request.discover_feishu or saved.get("discover_feishu") is True),
         locale=request.locale,
     )
 
@@ -182,13 +235,17 @@ def apply_twin_learning(db: Session, agent: AgentProfile, draft: TwinLearningDra
         url = source.url
         if url:
             try:
-                url, _ = _document_url(url)
+                if source.kind == "dingtalk":
+                    dingtalk_node(url)
+                else:
+                    url, _ = _document_url(url)
             except ValueError as exc:
                 raise HTTPException(422, detail=str(exc)) from None
         sources.append(source.model_copy(update={"url": url}).model_dump(mode="json"))
     now = utc_now()
     metadata[TWIN_LEARNING_KEY] = {
         "sources": sources,
+        "cloud_provider": draft.cloud_provider,
         "discover_feishu": draft.discover_feishu,
         "locale": draft.locale,
         "auto_sync_cloud": bool(draft.auto_sync_cloud and any(item["url"] for item in sources)),

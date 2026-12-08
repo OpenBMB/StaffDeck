@@ -780,3 +780,97 @@ def test_personal_twin_schedules_and_run_history_are_owner_only(db: Session):
     with pytest.raises(HTTPException) as denied:
         scheduled_tasks._get_task(db, "tenant_demo", task.id, admin)
     assert denied.value.status_code == 403
+
+
+def test_dingtalk_twin_creates_and_syncs_without_links_even_when_feishu_disabled(db: Session, monkeypatch):
+    from types import SimpleNamespace
+    from app.dingtalk_cli.documents import DingTalkDocument
+    from app.dingtalk_cli.personal import DingTalkIdentity, DwsProfile
+
+    owner = db.get(User, "owner")
+    member = db.get(User, "reader")
+    source = "https://alidocs.dingtalk.com/i/nodes/DingtalkFixture123"
+    profile = DwsProfile(Path("dws"), Path("owner"))
+    identity = DingTalkIdentity("dingtalk-owner-key", "org:owner", "Owner")
+    revision = "v1"
+    reads = []
+    queued = []
+    for module in (twin_learning, twin_cloud):
+        monkeypatch.setattr(module, "personal_dws", lambda *_: profile)
+        monkeypatch.setattr(module, "personal_dingtalk_identity", lambda *_: identity)
+        monkeypatch.setattr(module, "discover_recent_dingtalk_documents", lambda *_: [source])
+
+    def read(active, account, url):
+        assert (active, account, url) == (profile, identity, source)
+        reads.append(revision)
+        return DingTalkDocument("Handoff", f"Read work steps {revision}", url, revision)
+
+    class Model:
+        def __init__(self, _config):
+            pass
+
+        def generate_json(self, _prompt, payload):
+            assert payload["work_materials"][0]["text"] == f"Read work steps {revision}"
+            return {"profile": {"focus": f"Work habits {revision}"}, "workflows": [], "skills": []}
+
+    monkeypatch.setattr(twin_learning, "LLMClient", Model)
+    monkeypatch.setattr(twin_learning, "read_dingtalk_document", read)
+    monkeypatch.setattr(twin_cloud, "engine", db.get_bind())
+    monkeypatch.setattr(twin_cloud, "read_dingtalk_revision", lambda *_: revision)
+    monkeypatch.setattr(twin_cloud, "get_settings", lambda: SimpleNamespace(
+        lark_cli_enabled=False, dingtalk_cli_enabled=True,
+    ))
+    monkeypatch.setattr(twin_cloud, "enqueue_async_job", lambda _, run, *args: queued.append((run, args)))
+    db.add(ModelConfig(
+        tenant_id="tenant_demo", name="Default", model="test-model",
+        api_key_encrypted="test", is_default=True,
+    ))
+    db.commit()
+
+    draft = agents.prepare_personal_twin(
+        TwinLearningRequest(tenant_id="tenant_demo", cloud_provider="dingtalk", auto_sync_cloud=True),
+        None, db, owner,
+    )
+    assert draft.cloud_provider == "dingtalk" and draft.auto_sync_cloud
+    assert draft.sources[0].url == source and draft.sources[0].kind == "dingtalk"
+    twin = agents.create_agent(AgentProfileCreateRequest(
+        tenant_id="tenant_demo", name="Handoff notes", personal_twin=True,
+        personal_twin_learning=draft,
+    ), db, owner)
+
+    with pytest.raises(HTTPException) as denied:
+        agents.personal_twin_dingtalk("tenant_demo", twin.id, db, member)
+    assert denied.value.status_code == 403
+
+    def sync_due():
+        row = db.get(PersonalTwinCloudSync, twin.id)
+        row.next_check_at = utc_now()
+        db.commit()
+        twin_cloud.enqueue_due_cloud_checks()
+        job, args = queued.pop()
+        job(*args)
+        db.expire_all()
+
+    sync_due()
+    assert reads == ["v1"]
+    revision = "v2"
+    sync_due()
+    state = twin_cloud.cloud_sync_state(db, twin.id)
+    pending = state["learning_draft"]
+    assert pending["profile"]["focus"] == "Work habits v2"
+    assert "v1" in db.get(AgentProfile, twin.id).persona_prompt
+    sync_due()
+    assert reads == ["v1", "v2"]
+    applied = agents.sync_personal_twin(
+        twin.id, TwinSyncRequest(tenant_id="tenant_demo", draft=TwinLearningDraft.model_validate(pending)),
+        db, owner,
+    )
+    assert "v2" in applied.persona_prompt
+
+    revision = "v3"
+    monkeypatch.setattr(twin_cloud, "personal_dingtalk_identity", lambda *_: DingTalkIdentity(
+        "other-account", "org:other", None,
+    ))
+    sync_due()
+    assert twin_cloud.cloud_sync_state(db, twin.id)["needs_connection"]
+    assert reads == ["v1", "v2"]
