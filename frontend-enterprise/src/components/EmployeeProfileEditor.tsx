@@ -240,15 +240,17 @@ export default function EmployeeProfileEditor({
                 </LabeledField>
               </div>
 
-              <div className="employee-profile-publish">
-                <div>
-                  <strong className="text-[13px] text-[#18181a]">发布到广场</strong>
-                  <p className="m-0 mt-[4px] text-[12px] text-muted-foreground">
-                    开启后，其他账号可以在对话端和数字员工广场中选择这个员工。
-                  </p>
+              {agent?.metadata?.personal_twin !== true && (
+                <div className="employee-profile-publish">
+                  <div>
+                    <strong className="text-[13px] text-[#18181a]">发布到广场</strong>
+                    <p className="m-0 mt-[4px] text-[12px] text-muted-foreground">
+                      开启后，其他账号可以在对话端和数字员工广场中选择这个员工。
+                    </p>
+                  </div>
+                  <Switch checked={form.publishedToGallery} onCheckedChange={(next) => update({ publishedToGallery: next })} />
                 </div>
-                <Switch checked={form.publishedToGallery} onCheckedChange={(next) => update({ publishedToGallery: next })} />
-              </div>
+              )}
             </div>
           </div>
         </div>

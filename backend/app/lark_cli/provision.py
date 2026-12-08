@@ -6,7 +6,8 @@
 从不使用飞书能力的部署完全不产生下载。
 
 解析顺序：
-1. ``lark_cli_binary_path``：管理员显式指定，不存在即报错（离线部署走这条）。
+1. ``lark_cli_binary_path``：管理员显式指定（离线部署走这条）。若路径指向官方
+   npm 启动脚本，使用同包内的原生二进制。
 2. 受管副本：``user_data_dir()/lark_cli/runtime/node_modules/@larksuite/cli/bin/``，
    存在即直接使用，无任何网络动作。
 3. 自动安装（``lark_cli_auto_install`` 为真时）：``npm install`` 官方包后，
@@ -35,6 +36,7 @@ from app import paths
 from app.config import get_settings
 
 PINNED_VERSION = "1.0.100"
+_BINARY_NAME = "lark-cli.exe" if sys.platform == "win32" else "lark-cli"
 _INSTALL_TIMEOUT_SECONDS = 600.0
 _PREPARE_LOCK = threading.RLock()
 
@@ -48,8 +50,7 @@ def install_root() -> Path:
 
 
 def _managed_binary_path() -> Path:
-    name = "lark-cli.exe" if sys.platform == "win32" else "lark-cli"
-    return install_root() / "node_modules" / "@larksuite" / "cli" / "bin" / name
+    return install_root() / "node_modules" / "@larksuite" / "cli" / "bin" / _BINARY_NAME
 
 
 def ensure_lark_cli() -> Path:
@@ -62,6 +63,12 @@ def ensure_lark_cli() -> Path:
             raise LarkCliProvisionError(
                 f"lark_cli_binary_path 指向的文件不存在：{binary}"
             )
+        resolved = binary.resolve()
+        if resolved.parts[-4:] == ("@larksuite", "cli", "scripts", "run.js"):
+            native = resolved.parents[1] / "bin" / _BINARY_NAME
+            if not native.is_file():
+                raise LarkCliProvisionError("已配置 lark-cli 的 npm 启动脚本，但同包内缺少原生程序。")
+            return native
         return binary
     binary = _managed_binary_path()
     if binary.is_file():

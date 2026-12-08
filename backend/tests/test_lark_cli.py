@@ -17,7 +17,7 @@ from app.core.capability_manifest import (
     _lark_cli_descriptor,
 )
 from app.db.models import ChannelBinding, ChatSession, HarnessInvocationRecord, Skill
-from app.lark_cli import policy, runner, service
+from app.lark_cli import policy, provision, runner, service
 
 
 def _submit_skill() -> Skill:
@@ -38,6 +38,19 @@ def _submit_skill() -> Skill:
             "edges": [],
         },
     )
+
+
+def test_configured_lark_cli_npm_launcher_resolves_to_the_native_binary(tmp_path, monkeypatch):
+    package = tmp_path / "node_modules" / "@larksuite" / "cli"
+    wrapper = package / "scripts" / "run.js"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    binary = package / "bin" / provision._BINARY_NAME
+    binary.parent.mkdir()
+    binary.touch()
+    monkeypatch.setattr(provision, "get_settings", lambda: Settings(lark_cli_binary_path=str(wrapper)))
+
+    assert provision.ensure_lark_cli() == binary
 
 
 # ---------------------------------------------------------------------------

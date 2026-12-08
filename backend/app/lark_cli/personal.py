@@ -43,11 +43,17 @@ def setup_personal_feishu(tenant_id: str, user_id: str) -> dict[str, str | None]
         raise LarkCliRunError("LARK_CLI_DISABLED", "当前部署未启用飞书文档读取。")
     try:
         binary = ensure_lark_cli()
+    except LarkCliProvisionError:
+        raise LarkCliRunError(
+            "LARK_CLI_NOT_INSTALLED",
+            "StaffDeck 后台找不到可用的 lark-cli。请检查工具路径，或确认后台可访问 Node.js 和 npm。",
+        ) from None
+    try:
         home = user_home_dir(tenant_id, user_id)
         result = config_init_new_status(binary, home)
-    except (LarkCliProvisionError, OSError):
+    except OSError:
         raise LarkCliRunError(
-            "FEISHU_SETUP_UNAVAILABLE", "暂时无法开通个人飞书资料连接，请重试。",
+            "FEISHU_SETUP_UNAVAILABLE", "无法启动飞书开通程序。请检查 lark-cli 的执行权限和资料目录。",
         ) from None
 
     if result.get("status") == "configured":

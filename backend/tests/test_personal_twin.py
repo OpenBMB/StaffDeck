@@ -24,6 +24,7 @@ from app.db.models import (
 )
 from app.knowledge.schema import FeishuDocumentImportRequest, KnowledgeSearchRequest
 from app.lark_cli import documents, personal
+from app.lark_cli.provision import LarkCliProvisionError
 from app.lark_cli.runner import LarkCliResult, LarkCliRunError
 from app.scheduled_tasks.schema import ScheduledTaskCreateRequest
 from staffdeck_harness.composition.projection import agent_ref
@@ -363,6 +364,18 @@ def test_personal_feishu_setup_can_start_before_any_staff_or_channel_exists(db: 
     }
     assert calls == [(Path("/cli"), Path("/home/tenant_demo/owner"))]
     assert db.exec(select(AgentProfile)).all() == []
+
+
+def test_personal_feishu_setup_reports_a_missing_cli_separately_from_authorization(db: Session, monkeypatch):
+    def missing_cli():
+        raise LarkCliProvisionError("private install stderr")
+
+    monkeypatch.setattr(personal, "ensure_lark_cli", missing_cli)
+    with pytest.raises(HTTPException) as error:
+        agents.setup_personal_twin_feishu("tenant_demo", db.get(User, "owner"))
+    assert error.value.detail["code"] == "LARK_CLI_NOT_INSTALLED"
+    assert "Node.js 和 npm" in error.value.detail["message"]
+    assert "private install stderr" not in error.value.detail["message"]
 
 
 def test_twin_creation_learns_profile_and_private_workflows_and_skills_before_save(
