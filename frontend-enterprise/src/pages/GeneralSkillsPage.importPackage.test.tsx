@@ -176,8 +176,13 @@ describe('GeneralSkillsPage zip 导入（multipart preview 后填表单）', () 
     // multipart 入口带 tenant_id query
     expect(sentUrls[0]).toContain('tenant_id=tenant_demo');
 
-    // 表单被填充：名称进输入框，文件树出现 zip 里的脚本文件
-    expect((await screen.findByLabelText('技能名称') as HTMLInputElement).value).toBe('邮差技能');
+    // 表单被填充：名称进输入框，文件树出现 zip 里的脚本文件。
+    // XHR 的 preview 回调与 React 状态提交分属两个任务：`findByLabelText`
+    // 只能保证输入框已经挂载，不能保证 value 的那次提交已经 flush。这里用
+    // waitFor 等 value 落定，避免在 CI 上偶发读到空字符串（历史 flake）。
+    await waitFor(() => {
+      expect((screen.getByLabelText('技能名称') as HTMLInputElement).value).toBe('邮差技能');
+    });
     await waitFor(() => {
       expect(screen.getByText('run.py')).toBeTruthy();
     });
