@@ -84,7 +84,9 @@ from app.db.models import (
 )
 from app.public_api.auth import generate_api_key
 from app.lark_cli.documents import personal_cli
-from app.lark_cli.personal import finish_feishu_login, personal_feishu_identity, start_feishu_login
+from app.lark_cli.personal import (
+    finish_feishu_login, personal_feishu_identity, setup_personal_feishu, start_feishu_login,
+)
 from app.lark_cli.runner import LarkCliRunError
 from app.public_api.credential_profiles import (
     AGENT_KEY_ALLOWED_SCOPES,
@@ -305,6 +307,18 @@ def connect_personal_twin_feishu(
     _ensure_request_tenant(tenant_id, current_user)
     try:
         return {"verification_url": start_feishu_login(db, tenant_id, current_user.id)}
+    except LarkCliRunError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+
+
+@enterprise_router.post("/personal-twin/feishu/setup")
+def setup_personal_twin_feishu(
+    tenant_id: str = Query(...),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str | None]:
+    _ensure_request_tenant(tenant_id, current_user)
+    try:
+        return setup_personal_feishu(tenant_id, current_user.id)
     except LarkCliRunError as exc:
         raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
 

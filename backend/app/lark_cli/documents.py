@@ -58,7 +58,7 @@ def personal_cli(
         error, app_id, app_secret = _resolve_app_credentials(db, tenant_id, agent_id)
         if error or not app_id or not app_secret:
             raise LarkCliRunError(
-                "FEISHU_AUTH_REQUIRED", "请先在 StaffDeck 中配置飞书应用并以本人身份授权。"
+                "FEISHU_AUTH_REQUIRED", "请先连接个人飞书资料，并授权读取云文档。"
             )
     try:
         binary = ensure_lark_cli()

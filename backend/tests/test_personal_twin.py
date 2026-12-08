@@ -337,6 +337,34 @@ def test_personal_feishu_device_login_uses_only_the_requesting_users_home(db: Se
     assert {item[0] for item in seen} == {"owner"}
 
 
+def test_personal_feishu_setup_can_start_before_any_staff_or_channel_exists(db: Session, monkeypatch):
+    owner = db.get(User, "owner")
+    calls = []
+    monkeypatch.setattr(personal, "ensure_lark_cli", lambda: Path("/cli"))
+    monkeypatch.setattr(personal, "user_home_dir", lambda tenant_id, user_id: Path("/home", tenant_id, user_id))
+
+    def setup(binary, home):
+        calls.append((binary, home))
+        return {
+            "status": "pending_user",
+            "verification_url": "https://open.feishu.cn/app/mock",
+            "next_step": "Internal CLI detail",
+        }
+
+    monkeypatch.setattr(personal, "config_init_new_status", setup)
+    with pytest.raises(HTTPException) as denied:
+        agents.setup_personal_twin_feishu("another-tenant", owner)
+    assert denied.value.status_code == 403
+    assert not calls
+
+    assert agents.setup_personal_twin_feishu(owner.tenant_id, owner) == {
+        "status": "pending_user",
+        "verification_url": "https://open.feishu.cn/app/mock",
+    }
+    assert calls == [(Path("/cli"), Path("/home/tenant_demo/owner"))]
+    assert db.exec(select(AgentProfile)).all() == []
+
+
 def test_twin_creation_learns_profile_and_private_workflows_and_skills_before_save(
     db: Session, monkeypatch,
 ):

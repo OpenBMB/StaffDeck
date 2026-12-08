@@ -11,8 +11,11 @@ from urllib.parse import urlsplit
 
 from sqlmodel import Session
 
+from app.config import get_settings
+from app.lark_cli.background import config_init_new_status
 from app.lark_cli.documents import personal_cli
-from app.lark_cli.runner import LarkCliRunError, run_lark_cli
+from app.lark_cli.provision import LarkCliProvisionError, ensure_lark_cli
+from app.lark_cli.runner import LarkCliRunError, run_lark_cli, user_home_dir
 
 DOCUMENT_SCOPES = "docs:document.content:read docx:document:readonly wiki:node:read"
 
@@ -33,6 +36,27 @@ class PendingLogin:
 _pending: dict[tuple[str, str], PendingLogin] = {}
 _starting: set[tuple[str, str]] = set()
 _pending_lock = Lock()
+
+
+def setup_personal_feishu(tenant_id: str, user_id: str) -> dict[str, str | None]:
+    if not get_settings().lark_cli_enabled:
+        raise LarkCliRunError("LARK_CLI_DISABLED", "当前部署未启用飞书文档读取。")
+    try:
+        binary = ensure_lark_cli()
+        home = user_home_dir(tenant_id, user_id)
+        result = config_init_new_status(binary, home)
+    except (LarkCliProvisionError, OSError):
+        raise LarkCliRunError(
+            "FEISHU_SETUP_UNAVAILABLE", "暂时无法开通个人飞书资料连接，请重试。",
+        ) from None
+
+    if result.get("status") == "configured":
+        return {"status": "configured"}
+    if result.get("status") == "pending_user":
+        url = result.get("verification_url")
+        if url is None or _valid_oauth_url(url):
+            return {"status": "pending_user", "verification_url": url}
+    raise LarkCliRunError("FEISHU_SETUP_FAILED", "开通个人飞书资料连接失败，请重试。")
 
 
 def personal_feishu_identity(binary: Path, home: Path, secret: str) -> PersonalFeishuIdentity | None:

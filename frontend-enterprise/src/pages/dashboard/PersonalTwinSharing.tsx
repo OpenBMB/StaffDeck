@@ -79,16 +79,16 @@ export default function PersonalTwinSharing({
       <DialogTrigger asChild>
         <Button variant="outline">
           <UsersRound size={16} aria-hidden="true" />
-          {t('使用权限')}
+          {t('共享站内对话')}
         </Button>
       </DialogTrigger>
       <DialogContent className="personal-twin-sharing gap-4 p-5 sm:max-w-[512px] sm:p-6" showCloseButton={!saving}>
         <div className="personal-twin-intro">
           <span className="personal-twin-intro-mark"><UsersRound size={19} aria-hidden="true" /></span>
           <div className="min-w-0">
-            <DialogTitle>{t('谁可以与分身对话')}</DialogTitle>
+            <DialogTitle>{t('共享站内对话')}</DialogTitle>
             <DialogDescription>
-              {t('为分身选择可对话的同事。资料、飞书连接和分身设置由创建者管理。')}
+              {t('被选中的同事可在 StaffDeck 对话端找到这个分身，各自发起对话。资料和个人飞书由创建者管理。')}
             </DialogDescription>
           </div>
         </div>
