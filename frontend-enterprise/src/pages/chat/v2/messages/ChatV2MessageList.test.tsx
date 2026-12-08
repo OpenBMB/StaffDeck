@@ -121,12 +121,14 @@ describe('ChatV2MessageList 执行过程', () => {
 
     expect(screen.getByLabelText('执行过程')).toBeTruthy();
     expect(screen.getByText('读取退改 SOP')).toBeTruthy();
-    expect(container.querySelector('.cv2-step__tool')?.textContent).toBe('调用能力 knowledge_search');
+    expect(container.querySelector('.cv2-step__tool')?.textContent).toBe('knowledge_search');
+    expect(screen.getByText('调用工具')).toBeTruthy();
+    expect(screen.getByText('已完成')).toBeTruthy();
     expect(container.querySelectorAll('.cv2-step')).toHaveLength(2);
     expect(screen.getByText('2.0s')).toBeTruthy();
   });
 
-  it('带 MCP App / 代码 / 输出的富轨迹整轮回退现有执行记录', () => {
+  it('带 MCP App 的轨迹整轮回退现有执行记录', () => {
     const turnTraceRef = {
       current: new Map([['msg-assistant-1', {
         lines: [{
@@ -151,6 +153,30 @@ describe('ChatV2MessageList 执行过程', () => {
     // v2 步骤卡不接管富轨迹；旧执行记录卡（有自己的按钮）在场。
     expect(container.querySelector('.cv2-run')).toBeNull();
     expect(screen.getByText('展示 MCP App foo')).toBeTruthy();
+  });
+
+  it('代码与输出留在 v2 执行卡内展开', () => {
+    const turnTraceRef = {
+      current: new Map([['msg-assistant-1', {
+        lines: [{
+          id: 'line-code',
+          kind: 'tool',
+          text: '调用能力 run_code',
+          state: 'completed',
+          durationMs: 1200,
+          code: 'print(1)',
+          output: '1',
+          outputTitle: '查看输出',
+        }],
+        startedAt: Date.now() - 1200,
+        completedAt: Date.now(),
+      }]]),
+    };
+    const { container } = renderList(chatStub({ turnTraceRef }));
+
+    expect(container.querySelector('.cv2-run')).not.toBeNull();
+    expect(container.querySelector('.cv2-step__output pre')?.textContent).toBe('print(1)');
+    expect(screen.queryByText('展示 MCP App foo')).toBeNull();
   });
 });
 

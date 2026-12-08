@@ -112,15 +112,34 @@ export default function ChatV2RunCard({
               </span>
               <span className="cv2-step__content">
                 <span className="cv2-step__text">
-                  {line.kind === 'tool'
-                    ? <code className="cv2-step__tool">{line.text}</code>
-                    : line.text}
-                  {line.state === 'running' && <span className="cv2-step__flow" aria-hidden="true" />}
+                  {line.kind === 'tool' ? (
+                    <>
+                      <span className="cv2-step__tool-label">调用工具</span>
+                      <code className="cv2-step__tool" title={line.text}>{toolName(line)}</code>
+                      <span className={`cv2-step__status is-${line.state}`}>
+                        {toolStateLabel(line.state)}
+                      </span>
+                      {line.state === 'running' && <span className="cv2-step__flow" aria-hidden="true" />}
+                    </>
+                  ) : (
+                    <>
+                      {line.text}
+                      {line.state === 'running' && <span className="cv2-step__flow" aria-hidden="true" />}
+                    </>
+                  )}
                 </span>
-                {line.detail && <span className="cv2-step__detail">{line.detail}</span>}
+                {traceDetail(line.detail) && (
+                  <span className="cv2-step__detail">{traceDetail(line.detail)}</span>
+                )}
+                {line.code && (
+                  <details className="cv2-step__output">
+                    <summary>查看代码</summary>
+                    <pre>{line.code}</pre>
+                  </details>
+                )}
                 {line.output && (
                   <details className="cv2-step__output">
-                    <summary>{line.outputTitle || '查看输出'}</summary>
+                    <summary>{line.kind === 'tool' ? '查看调用结果' : (line.outputTitle || '查看输出')}</summary>
                     <pre>{line.output}</pre>
                   </details>
                 )}
@@ -160,10 +179,31 @@ function lineDuration(line: TraceLine): string {
 /**
  * 这一轮的轨迹是否需要交回 `ExecutionRecord`。
  *
- * 判据只有一条：**有没有本组件不负责的富内容**（MCP App / 代码 / 可折叠输出）。
+ * 判据只有一条：**有没有本组件不负责的富内容**（目前只剩 MCP App 隔离视图；
+ * 代码 / 输出已由本卡的 `cv2-step__output` 接管）。
  * 判在整轮上而不是单行上，是因为 `ExecutionRecord` 是「整卡」组件：
  * 混着渲染会出现「一半 v2 步骤、一半旧样式」的分裂视觉。
  */
 export function traceNeedsLegacyRecord(lines: TraceLine[]): boolean {
-  return lines.some((line) => Boolean(line.mcpApp || line.code || line.output));
+  // code / output 现在由本卡自己的 details 渲染（见下方 cv2-step__output）；
+  // 只有 MCP App 是隔离视图，必须整轮回退旧 ExecutionRecord。
+  return lines.some((line) => Boolean(line.mcpApp));
+}
+
+/** 工具事件文案 → 纯工具名。后端事件是「调用能力 xxx」，v2 不展示这个前缀。 */
+function toolName(line: TraceLine): string {
+  return line.text.replace(/^(?:调用能力|能力调用完成|调用工具)\s*/, '').trim() || line.text;
+}
+
+/** 「第 N 个动作」是执行序号，不是描述；v2 统一改成「步骤 N」。 */
+function traceDetail(detail?: string): string | undefined {
+  if (!detail) return undefined;
+  const step = detail.match(/^第\s*(\d+)\s*个动作$/);
+  return step ? `步骤 ${step[1]}` : detail;
+}
+
+function toolStateLabel(state: TraceLine['state']): string {
+  if (state === 'running') return '调用中';
+  if (state === 'failed') return '失败';
+  return '已完成';
 }
