@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown, FileText, FileUp, Link2, LoaderCircle, UserRoundPen, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 
 import { api, ApiError, TENANT_ID } from '@/api/client';
@@ -111,9 +111,10 @@ export default function PersonalTwinLearning({
   );
 
   useEffect(() => () => generation.current?.abort(), []);
-  useEffect(() => {
-    if (feishu?.cloud) setAutoSyncCloud(feishu.cloud.enabled);
-  }, [feishu?.cloud]);
+  const updateFeishuStatus = useCallback((status: TwinFeishuStatus) => {
+    setFeishu(status);
+    if (status.cloud) setAutoSyncCloud(status.cloud.enabled);
+  }, []);
 
   async function openFiles(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.currentTarget.files ?? []);
@@ -344,7 +345,7 @@ export default function PersonalTwinLearning({
                 tenantId={agent?.tenant_id ?? TENANT_ID}
                 agentId={agent?.id}
                 status={feishu}
-                onStatus={setFeishu}
+                onStatus={updateFeishuStatus}
                 disabled={!!busy}
                 onAutoLearn={() => void readMaterials(true)}
                 reading={busy === 'discovering'}

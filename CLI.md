@@ -83,7 +83,7 @@ printf '{"name":"核算助手","source_mode":"blank"}' | staffdeck agent create 
 AGENT_ID='从上一步 data.id 复制'
 ```
 
-需要自己的个人分身时，使用 `personal_twin`。分身仅创建者可用，`persona_prompt` 保存本人的做事规则。
+需要自己的个人分身时，使用 `personal_twin`。`persona_prompt` 保存本人的做事规则，分身默认由创建者本人使用。
 
 ```sh
 printf '%s\n' '{"name":"我的周报分身","personal_twin":true,"persona_prompt":"先列已完成的事项，再列下周计划。"}' \

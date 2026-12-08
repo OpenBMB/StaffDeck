@@ -67,13 +67,15 @@ it('lets the twin owner refresh the saved sources and review the profile before 
       cloud: { enabled: true, documents: { [link]: { revision: '2', available: true } } },
     });
     if (url.endsWith(`/personal-twin/prepare?agent_id=${twin.id}`)) {
-      preparations.push(JSON.parse(String(init?.body)));
+      const preparation = JSON.parse(String(init?.body));
+      preparations.push(preparation);
       return jsonResponse({
         profile: { focus: '处理上线交接', habits: '先列风险', review_with_owner: '' },
         workflows: [],
         skills: [],
         sources,
         based_on: twin.updated_at,
+        auto_sync_cloud: preparation.auto_sync_cloud,
       });
     }
     if (url.endsWith(`/agents/${twin.id}/personal-twin/sync`) && init?.method === 'PUT') {
@@ -105,7 +107,7 @@ it('lets the twin owner refresh the saved sources and review the profile before 
     tenant_id: twin.tenant_id,
     draft: {
       profile: { focus: '处理上线交接', habits: '先列风险，再写接手人。', review_with_owner: '' },
-      workflows: [], skills: [], sources, based_on: twin.updated_at,
+      workflows: [], skills: [], sources, based_on: twin.updated_at, auto_sync_cloud: true,
     },
   }]);
 });

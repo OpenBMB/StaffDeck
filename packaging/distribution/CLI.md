@@ -75,7 +75,7 @@ API Key 可通过 `STAFFDECK_API_KEY` 注入，服务地址通过 `STAFFDECK_BAS
 
 ## 创建个人分身
 
-使用 `personal_twin` 创建仅本人可用的分身，`persona_prompt` 填写自己的做事规则。
+使用 `personal_twin` 创建个人分身，在 `persona_prompt` 中填写自己的做事规则。分身默认由创建者本人使用。
 
 ```sh
 printf '%s\n' '{"name":"我的周报分身","personal_twin":true,"persona_prompt":"先列已完成的事项，再列下周计划。"}' \
