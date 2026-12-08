@@ -563,6 +563,86 @@ def test_knowledge_search_without_model_uses_relevance_rank_order() -> None:
         assert [bucket.id for bucket in response.selected_buckets] == ["kbucket_frontend"]
 
 
+@pytest.mark.parametrize(
+    "query, expected, fast, scope, query_type",
+    [
+        ("请问，报销提交时限？", "expense:1", True, "v1", "answer"),
+        ("如何补办门禁卡？", "expense:2", True, "v1", "answer"),
+        ("TICKET-2048", "expense:3", True, "v1", "answer"),
+        ("发票拿到后最晚多久要交？", "expense:1", False, "v1", "answer"),
+        ("上海育儿假期多久？", None, False, "v1", "answer"),
+        ("TICKET-204", None, False, "v1", "answer"),
+        ("报销提交时限\n上海育儿假", None, False, "v1", "answer"),
+        ("报销提交时限", "expense:1", False, None, "answer"),
+        ("报销提交时限", "expense:1", False, "v1", "policy_check"),
+    ],
+)
+def test_small_knowledge_lookup_preserves_evidence_and_uncertain_routing(
+    monkeypatch, query, expected, fast, scope, query_type,
+) -> None:
+    with _test_session() as db:
+        document = KnowledgeDocument(
+            id="expense", tenant_id="tenant_demo", knowledge_base_id="kb_demo",
+            knowledge_base_version_id="v1", filename="office.md", file_type="md",
+            title="办公办事指南", status="ready",
+        )
+        other_version = KnowledgeDocument(
+            id="unselected", tenant_id="tenant_demo", knowledge_base_id="kb_demo",
+            knowledge_base_version_id="v2", filename="private.md", file_type="md",
+            title="另一版本", status="ready",
+        )
+        bucket = KnowledgeBucket(
+            id="office", tenant_id="tenant_demo", knowledge_base_id="kb_demo",
+            knowledge_base_version_id="v1", document_id=document.id, bucket_key="office",
+            title="办公办事索引", summary="报销和办公室常见问题",
+        )
+        entries = [
+            "报销提交时限。拿到发票后最晚 30 天提交报销。",
+            "补办门禁卡。带工牌到前台登记，旧卡会注销。",
+            "TICKET-2048。审批记录可以从工单详情下载。",
+        ]
+        db.add_all([document, other_version, bucket])
+        for index, content in enumerate(entries, 1):
+            db.add(KnowledgeChunk(
+                id=f"chunk-{index}", tenant_id="tenant_demo", knowledge_base_id="kb_demo",
+                knowledge_base_version_id="v1", document_id=document.id, bucket_id=bucket.id,
+                chunk_index=index, content=content, summary=content, source_ref=f"expense:{index}",
+            ))
+        db.commit()
+
+        calls = []
+
+        def select_document(self, query, documents, *args):
+            calls.append("document")
+            return [document.id] if expected else []
+
+        def select_bucket(self, query, buckets, *args):
+            calls.append("bucket")
+            return [bucket.id]
+
+        monkeypatch.setattr(KnowledgeService, "_select_documents_with_llm", select_document)
+        monkeypatch.setattr(KnowledgeService, "_select_buckets_with_llm", select_bucket)
+        request = KnowledgeSearchRequest(
+            tenant_id="tenant_demo", query=query, query_type=query_type,
+            knowledge_base_ids=["kb_demo"], knowledge_base_version_ids=[scope] if scope else [],
+        )
+        model = ModelConfig(tenant_id="tenant_demo", name="Test", model="test")
+        service = KnowledgeService(db)
+        actual = service.search(request, model)
+        assert bool(any(t["phase"] == "single_index_exact_match" for t in actual.trace)) == fast
+        assert calls == ([] if fast else ["document", "bucket"] if expected else ["document"])
+
+        with monkeypatch.context() as baseline:
+            baseline.setattr(KnowledgeService, "_single_index_evidence", lambda *args: None)
+            original = service.search(request, model)
+        assert actual.evidence_pack == original.evidence_pack
+        assert actual.chunks == original.chunks
+        if expected:
+            assert actual.evidence_pack[0]["source_path"] == expected
+        else:
+            assert not actual.evidence_pack
+
+
 def test_model_driven_document_route_does_not_fall_back_to_lexical_matching(monkeypatch) -> None:
     with _test_session() as db:
         db.add(Tenant(id="tenant_demo", name="Demo"))
