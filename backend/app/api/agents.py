@@ -79,6 +79,8 @@ from app.public_api.credential_profiles import (
     agent_access_for_scopes,
     scopes_for_agent_access,
 )
+from app.lark_cli.personal import setup_personal_feishu
+from app.lark_cli.runner import LarkCliRunError
 from app.security.auth import get_current_user
 from app.security.permissions import agent_owned_by_user as _agent_owned_by_user
 from app.security.permissions import is_admin_user as _is_admin_user
@@ -225,6 +227,18 @@ def create_agent(
     db.commit()
     db.refresh(row)
     return agent_read(row, _bindings_by_agent(db, request.tenant_id).get(row.id, []))
+
+
+@enterprise_router.post("/personal-twin/feishu/setup")
+def setup_personal_twin_feishu(
+    tenant_id: str = Query(...),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str | None]:
+    _ensure_request_tenant(tenant_id, current_user)
+    try:
+        return setup_personal_feishu(tenant_id, current_user.id)
+    except LarkCliRunError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
 
 
 @enterprise_router.get("/{agent_id}", response_model=AgentProfileRead)

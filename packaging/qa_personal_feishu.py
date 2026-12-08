@@ -29,7 +29,13 @@ def main() -> None:
         )
         assert shutil.which("node") is None and shutil.which("npm") is None
 
-        from app.lark_cli import background, personal, provision, runner
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.agents import enterprise_router
+        from app.db.models import User
+        from app.lark_cli import background, provision, runner
+        from app.security.auth import get_current_user
 
         tenant, user = "native-qa", "fresh-user"
         home = runner.user_home_dir(tenant, user)
@@ -38,19 +44,34 @@ def main() -> None:
         assert version.exit_code == 0 and provision.PINNED_VERSION in version.stdout, version.stderr
         print(f"{platform.system()} {platform.machine()}: native lark-cli {provision.PINNED_VERSION}", flush=True)
 
+        application = FastAPI()
+        application.include_router(enterprise_router)
+        application.dependency_overrides[get_current_user] = lambda: User(
+            id=user, tenant_id=tenant, username="qa-user", password_hash="fixture",
+        )
+        client = TestClient(application)
+
+        def setup():
+            response = client.post(
+                "/api/enterprise/agents/personal-twin/feishu/setup", params={"tenant_id": tenant},
+            )
+            if response.status_code != 200:
+                raise AssertionError(f"Feishu setup returned HTTP {response.status_code}: {response.json()}")
+            return response.json()
+
         try:
-            pending = personal.setup_personal_feishu(tenant, user)
+            pending = setup()
             assert pending["status"] == "pending_user" and pending["verification_url"]
             host = urlsplit(pending["verification_url"]).hostname
             assert host and host.endswith((".feishu.cn", ".larksuite.com"))
-            assert personal.setup_personal_feishu(tenant, user) == pending
-            print(f"Live Feishu setup link received from {host}; repeated query reused the same process.", flush=True)
+            assert setup() == pending
+            print(f"StaffDeck API received a live setup link from {host}; retry reused the same process.", flush=True)
 
             # Exercise the completion path without creating a real app or granting its permissions.
             config = home / ".lark-cli" / "config.json"
             config.parent.mkdir(exist_ok=True)
             config.write_text(json.dumps({"appId": "ci-fixture"}), encoding="utf-8")
-            assert personal.setup_personal_feishu(tenant, user) == {"status": "configured"}
+            assert setup() == {"status": "configured"}
             assert not background._pidfile(home).exists()
             print("Simulated setup completion reaped the native process.", flush=True)
         finally:
