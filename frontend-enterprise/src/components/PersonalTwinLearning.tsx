@@ -52,6 +52,22 @@ export function twinLearningState(agent?: AgentProfileRead) {
   };
 }
 
+function parseFeishuLinks(text: string): string[] | null {
+  try {
+    return text.split(/\s+/).filter(Boolean).map((link) => {
+      const url = new URL(link);
+      if (url.protocol !== 'https:' || url.port || url.username || url.password
+          || !/(^|\.)(feishu\.cn|larksuite\.com)$/.test(url.hostname)
+          || !/^\/(docx|wiki)\/[A-Za-z0-9]{8,128}\/?$/.test(url.pathname)) {
+        throw new Error('Invalid Feishu document link');
+      }
+      return url.origin + url.pathname.replace(/\/$/, '');
+    });
+  } catch {
+    return null;
+  }
+}
+
 export default function PersonalTwinLearning({
   agent, saving, onCancel, onConfirm, onExistingTwin,
 }: {
@@ -71,14 +87,16 @@ export default function PersonalTwinLearning({
   const [retained, setRetained] = useState(() => state.sources.filter((source) => source.kind === 'local'));
   const [feishu, setFeishu] = useState<TwinFeishuStatus | null>(null);
   const [autoSyncCloud, setAutoSyncCloud] = useState(state.autoSyncCloud);
-  const [addingLinks, setAddingLinks] = useState(false);
+  const [linkEditorOpen, setLinkEditorOpen] = useState<boolean | null>(null);
   const [linkInput, setLinkInput] = useState('');
   const [draft, setDraft] = useState<TwinLearningDraft | null>(null);
   const [busy, setBusy] = useState<'reading' | 'opening' | 'cloud' | null>(null);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const generation = useRef<AbortController | null>(null);
-  const canRead = files.length + links.length > 0;
+  const addingLinks = linkEditorOpen ?? Boolean(feishu?.connected && files.length + links.length === 0);
+  const pendingLinks = addingLinks ? parseFeishuLinks(linkInput) : [];
+  const canRead = pendingLinks !== null && files.length + links.length + pendingLinks.length > 0;
   const validDraft = draft && draft.profile.focus.trim() && draft.workflows.every(
     (workflow) => workflow.name.trim() && workflow.purpose.trim()
       && workflow.steps.filter((step) => step.trim()).length >= 2
@@ -124,24 +142,11 @@ export default function PersonalTwinLearning({
   }
 
   function addLinks() {
+    if (!pendingLinks?.length) return;
     setError('');
-    try {
-      const urls = linkInput.split(/\s+/).filter(Boolean).map((link) => {
-        const url = new URL(link);
-        if (url.protocol !== 'https:' || url.port || url.username || url.password
-            || !/(^|\.)(feishu\.cn|larksuite\.com)$/.test(url.hostname)
-            || !/^\/(docx|wiki)\/[a-z0-9]{8,128}\/?$/i.test(url.pathname)) {
-          throw new Error();
-        }
-        return url.origin + url.pathname.replace(/\/$/, '');
-      });
-      if (urls.length === 0) return;
-      setLinks((current) => Array.from(new Set([...current, ...urls])));
-      setLinkInput('');
-      setAddingLinks(false);
-    } catch {
-      setError('请添加飞书云文档或知识库链接。');
-    }
+    setLinks((current) => Array.from(new Set([...current, ...pendingLinks])));
+    setLinkInput('');
+    setLinkEditorOpen(false);
   }
 
   async function toggleCloudSync(next: boolean) {
@@ -169,7 +174,13 @@ export default function PersonalTwinLearning({
   }
 
   async function readMaterials() {
-    if (!canRead || busy) return;
+    if (!canRead || !pendingLinks || busy) return;
+    const urls = Array.from(new Set([...links, ...pendingLinks]));
+    if (pendingLinks.length) {
+      setLinks(urls);
+      setLinkInput('');
+      setLinkEditorOpen(false);
+    }
     const controller = new AbortController();
     generation.current = controller;
     setBusy('reading');
@@ -181,7 +192,7 @@ export default function PersonalTwinLearning({
         {
           tenant_id: agent?.tenant_id ?? TENANT_ID,
           files,
-          feishu_urls: links,
+          feishu_urls: urls,
           retained_local_titles: retained.map((source) => source.title),
           auto_sync_cloud: autoSyncCloud,
           locale,
@@ -298,10 +309,10 @@ export default function PersonalTwinLearning({
                 </Button>
                 <Button
                   size="sm" variant="outline" disabled={!!busy} aria-expanded={addingLinks}
-                  onClick={() => setAddingLinks((open) => !open)}
+                  onClick={() => setLinkEditorOpen(!addingLinks)}
                 >
                   <Link2 size={16} aria-hidden="true" />
-                  {t('添加链接')}
+                  {t('添加飞书文档')}
                 </Button>
               </div>
             </div>
@@ -317,10 +328,23 @@ export default function PersonalTwinLearning({
                 <div className="grid gap-2 rounded-lg bg-muted/60 p-3">
                   <Textarea
                     rows={2} aria-label={t('飞书文档链接')} value={linkInput}
+                    aria-invalid={pendingLinks === null || undefined}
+                    aria-describedby={pendingLinks === null ? 'twin-feishu-link-error' : undefined}
                     placeholder={t('粘贴飞书链接，一行一个')}
                     onChange={(event) => setLinkInput(event.target.value)} autoFocus
                   />
-                  <Button size="sm" variant="outline" className="justify-self-end" onClick={addLinks}>{t('添加资料')}</Button>
+                  {pendingLinks === null && (
+                    <p id="twin-feishu-link-error" className="m-0 text-xs text-destructive">
+                      {t('请添加飞书云文档或知识库链接。')}
+                    </p>
+                  )}
+                  <Button
+                    size="sm" variant="outline" className="justify-self-end"
+                    disabled={!pendingLinks?.length || !!busy}
+                    onClick={addLinks}
+                  >
+                    {t('添加到清单')}
+                  </Button>
                 </div>
               )}
               {rows.length > 0 ? (
@@ -343,7 +367,7 @@ export default function PersonalTwinLearning({
                     </li>
                   ))}
                 </ul>
-              ) : (
+              ) : !addingLinks && (
                 <p className="personal-twin-sources-empty">
                   <FileText size={15} aria-hidden="true" />
                   {t('添加 TXT、Markdown 或飞书文档链接。')}
@@ -371,6 +395,11 @@ export default function PersonalTwinLearning({
       )}
       {error && <p role="alert" className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">{t(error)}</p>}
       <div className="personal-twin-actions">
+        {!draft && !canRead && pendingLinks !== null && (
+          <p id="twin-material-selection-hint" role="status" className="m-0 mr-auto text-xs text-muted-foreground">
+            {t('添加飞书文档链接或上传文件后继续。')}
+          </p>
+        )}
         <Button variant="outline" disabled={saving} onClick={onCancel}>{t('取消')}</Button>
         {draft ? (
           <>
@@ -388,7 +417,14 @@ export default function PersonalTwinLearning({
             </Button>
           </>
         ) : (
-          <Button className="personal-twin-primary" disabled={!canRead || !!busy} onClick={() => void readMaterials()}>
+          <Button
+            className="personal-twin-primary"
+            disabled={!canRead || !!busy}
+            aria-describedby={!canRead
+              ? pendingLinks === null ? 'twin-feishu-link-error' : 'twin-material-selection-hint'
+              : undefined}
+            onClick={() => void readMaterials()}
+          >
             {t(busy === 'reading' ? '正在读取资料并整理…' : '读取工作资料')}
             {busy === 'reading' ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               : <ArrowRight aria-hidden="true" />}
