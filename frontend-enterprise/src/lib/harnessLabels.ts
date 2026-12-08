@@ -6,13 +6,13 @@
  */
 
 export const ENGINE_LABEL: Record<string, string> = {
-  harness_v3: 'Harness v3',
-  harness_v2: 'Harness v2',
+  harness_v3: 'StaffDeck 执行服务',
+  harness_v2: '旧版执行服务',
 };
 
 export const ENGINE_LONG_LABEL: Record<string, string> = {
-  harness_v3: 'Harness v3 引擎',
-  harness_v2: 'Harness v2 引擎',
+  harness_v3: 'StaffDeck 执行服务',
+  harness_v2: '旧版执行服务',
 };
 
 export function engineLabel(engine: string | null | undefined, long = false): string {
@@ -201,8 +201,8 @@ const MODULE_LABEL: Record<string, string> = {
   'general_skill.local': '通用技能',
   'tool.local': '业务工具调用',
   'sandbox.local': '受控执行环境',
-  'engine.harness_v3': 'Harness v3 引擎',
-  'engine.harness_v2': 'Harness v2 引擎',
+  'engine.harness_v3': 'StaffDeck 执行服务',
+  'engine.harness_v2': '旧版执行服务',
 };
 
 export function moduleLabel(moduleId: string): string {

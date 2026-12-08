@@ -77,6 +77,7 @@ from app.session.session_schema import (
     TurnPlan,
 )
 from app.skills.nesting import discoverable_sops, expand_visible_sops
+from staffdeck_harness.public_output import assistant_output, execution_failure
 
 
 def _turn_skill_projection(
@@ -889,7 +890,12 @@ class TurnCoordinator:
             if r.status in {"failed", "action_budget"} and isinstance(r.error, dict) and r.error.get("code")), None)
         runtime_error_code = str(execution_error["code"]) if execution_error else None
         if execution_error:
-            reply += f"\n\n本次执行未完成（{runtime_error_code}）：{execution_error.get('message') or '请查看执行记录'}"
+            detail = execution_error.get("message")
+            failure = execution_failure(runtime_error_code, detail)
+            if failure:
+                runtime_error_code, detail = failure
+            reply += f"\n\n本次执行未完成。{detail or '请查看执行记录。'}"
+        reply = assistant_output(reply, runtime_error_code)
         if self.services.stream_sink is not None:
             from app.core.reply_stream import reconcile_reply
 
@@ -1438,7 +1444,7 @@ class TurnCoordinator:
                         "task_frame_id": row.task_id,
                         "status": "failed",
                         "error": {"code": code, "message": message},
-                        "task_summary": "Harness 执行中断，TaskFrame 已重新排队。",
+                        "task_summary": "执行中断，任务已重新排队。",
                     },
                 )
                 self.store.finish_agent_loop_for_frame(

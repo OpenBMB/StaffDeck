@@ -24,7 +24,7 @@ def create_public_api_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=f"{settings.app_name} Open API",
-        description="数字员工、Harness v3、SOP、知识与自动任务开放 API。",
+        description="数字员工、执行服务、SOP、知识与自动任务开放 API。",
         version="1.0.0",
         docs_url="/docs",
         redoc_url="/redoc",

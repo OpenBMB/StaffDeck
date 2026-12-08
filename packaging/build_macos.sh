@@ -87,6 +87,12 @@ sign_app_bundle() {
         "$app/Contents/Resources/sandbox/bin/node")
           sign_code "$item" --entitlements "$node_entitlements"
           ;;
+        "$app/Contents/Resources/computer-use/node")
+          sign_code "$item" --entitlements "$node_entitlements"
+          ;;
+        "$app/Contents/Resources/computer-use/"*".app/Contents/"*)
+          # The staged helper bundle is already signed and verified.
+          ;;
         *) sign_code "$item" ;;
       esac
     done < <(python3 packaging/macho_candidates.py "$app")
@@ -174,6 +180,9 @@ python3 packaging/fetch_sandbox_runtime.py packaging/sandbox_runtime
 cp -R packaging/sandbox_runtime "$APP/Contents/Resources/sandbox"
 python3 packaging/smoke_sandbox_bundle.py "$APP/Contents/Resources/sandbox"
 
+echo "==> [4c/5] 附带 Computer Use 运行时"
+backend/.venv/bin/python packaging/stage_computer_use.py "$APP/Contents/Resources/computer-use" --arch "$ARCH"
+
 echo "==> [5/5] 签名 + 打 dmg"
 verify_bundle_arch "$APP"
 sign_app_bundle "$APP"
@@ -184,12 +193,14 @@ else
   echo "警告：密封校验未过，双击可能无法打开"
 fi
 # A simple Node startup can pass before V8 allocates compiled-code pages.
-"$APP/Contents/Resources/sandbox/bin/node" -e '
+for node_runtime in sandbox/bin/node computer-use/node; do
+  "$APP/Contents/Resources/$node_runtime" -e '
   function increment(value) { return value + 1 }
   for (let i = 0; i < 100000; i++) {
     if (increment(i) !== i + 1) process.exit(1)
   }
 '
+done
 backend/.venv/bin/python packaging/smoke_sandbox_runtime.py "$APP/Contents/Resources/sandbox"
 
 # 在当前 runner 的原生架构上真正启动 PyInstaller App。Intel CI 会在这里
@@ -204,9 +215,9 @@ rm -f "packaging/out/rw."*"StaffDeck-macos-${ARCH}.dmg" 2>/dev/null || true
 rm -rf "$DMG_ROOT"
 mkdir -p "$DMG_ROOT"
 ditto "$APP" "$DMG_ROOT/StaffDeck.app"
-python3 packaging/make_dmg_background.py "$DMG_BACKGROUND"
 
-if command -v create-dmg >/dev/null 2>&1; then
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && command -v create-dmg >/dev/null 2>&1; then
+  python3 packaging/make_dmg_background.py "$DMG_BACKGROUND"
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 create-dmg --volname "StaffDeck" \
     --window-pos 120 100 --window-size 840 360 \
     --background "$DMG_BACKGROUND" \

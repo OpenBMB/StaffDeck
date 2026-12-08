@@ -84,6 +84,7 @@ class AgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = None
     persona_prompt: str | None = None
+    personal_twin: bool = False
     source_mode: Literal["copy", "blank"] = "blank"
     copy_from_agent_id: str | None = None
     harness_max_actions: int = Field(default=32, ge=1, le=100)

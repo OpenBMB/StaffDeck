@@ -14,7 +14,8 @@ from starlette.background import BackgroundTask
 from app.core import AgentLoop
 from app.core.cancellation import cancel_chat_turn
 from app.core.harness_session_cleanup import harness_task_workspace_path
-from app.db import engine, get_session
+from app.db import engine as engine  # Preserves the public run test/integration seam.
+from app.db import get_session
 from app.db.models import (
     APIClient,
     APICredential,
@@ -40,6 +41,7 @@ from app.public_api.jobs import stream_job_events
 from app.public_api.schemas import AgentRunCreate, PublicSessionCreate
 from app.public_api.sessions import create_public_session_row, ensure_public_agent, owned_public_session
 from app.session.session_schema import ChatAttachmentRead, ChatTurnRequest, ChatTurnResponse
+from staffdeck_harness.public_output import assistant_output, public_runtime_output
 
 
 router = APIRouter(tags=["runs"])
@@ -99,6 +101,10 @@ def _redact(value: Any) -> Any:
     if isinstance(value, str) and len(value) > 8000:
         return value[:8000] + "…"
     return value
+
+
+def _redact_output(value: Any) -> Any:
+    return _redact(public_runtime_output(value))
 
 
 def _job_actor(db: Session, job: APIJob):
@@ -324,7 +330,7 @@ def execute_run(db: Session, job: APIJob) -> dict[str, Any]:
                 "name": invocation.tool_name,
                 "status": invocation.status,
                 "arguments": _redact(dict(invocation.arguments_json or {})),
-                "result": _redact(dict(invocation.result_json or {})),
+                "result": _redact_output(dict(invocation.result_json or {})),
             }
             for invocation in invocations
         ],
@@ -335,8 +341,8 @@ def execute_run(db: Session, job: APIJob) -> dict[str, Any]:
                 "status": frame.status,
                 "sop_id": frame.skill_id,
                 "step_id": frame.step_id,
-                "result": _redact(dict(frame.result_json or {})),
-                "error": _redact(dict(frame.error_json or {})),
+                "result": _redact_output(dict(frame.result_json or {})),
+                "error": _redact_output(dict(frame.error_json or {})),
             }
             for frame in frames
         ],
@@ -389,7 +395,7 @@ def _relay_agent_events(
             continue
         public_type = _TRACE_EVENT_MAP.get(event.event_type)
         if public_type:
-            event_data = _redact(payload)
+            event_data = _redact_output(payload)
             if public_type == "run.output.completed":
                 assistants = db.exec(
                     select(Message)
@@ -530,7 +536,10 @@ def get_run_result(
     row = _owned_run(db, principal, run_id)
     if row.status != "succeeded":
         raise PublicAPIError(409, "RUN_NOT_SUCCEEDED", "The run has not succeeded.")
-    return dict(row.result_json or {})
+    result = dict(row.result_json or {})
+    if isinstance(result.get("reply"), str):
+        result["reply"] = assistant_output(result["reply"])
+    return result
 
 
 @router.get("/runs/{run_id}/events")

@@ -100,7 +100,7 @@ def test_manifest_engine_harness_v3(registry, module):
     d = _described(registry)
     assert d["kind"] == "T"
     assert d["slot"] == "runtime.engine"
-    assert d["name"] == "Harness v3 引擎"
+    assert d["name"] == "StaffDeck 执行服务"
     assert d["summary"] and CJK.search(d["summary"])
     assert re.match(r"^\d+\.\d+\.\d+$", d["version"])
     assert d["provides"] == ["runtime.turn/v1"]
@@ -281,7 +281,7 @@ def test_events_or_pep_engine_harness_v3_staff_use_denies_cross_tenant(registry,
     assert g.require(security_ctx(tenant_id="t1"), "staff.use/v1", own).allowed
 
 
-def test_events_or_pep_engine_harness_v3_turn_context_enforces_staff_use(module, fake_loop, db, monkeypatch, settings, profile):
+def test_events_or_pep_engine_harness_v3_turn_context_enforces_staff_use(module, fake_loop, db, monkeypatch, settings, profile, registry):
     """``HarnessV3Engine._ensure_turn_context`` runs the staff.use/v1 check: a foreign-tenant request is denied before any engine call."""
 
     from app.db.models import ChatSession
@@ -292,6 +292,8 @@ def test_events_or_pep_engine_harness_v3_turn_context_enforces_staff_use(module,
     import app.config as app_config
 
     monkeypatch.setattr(app_config, "get_settings", lambda: settings)
+    monkeypatch.setattr(settings, "lark_cli_enabled", False, raising=False)
+    monkeypatch.setattr("staffdeck_harness.modules.registry.peek_registry", lambda: registry)
     engine = module(MODULE_ID).provider.open(fake_loop, None, "a1")
     assert isinstance(engine, HarnessV3Engine)
     engine.profile = profile

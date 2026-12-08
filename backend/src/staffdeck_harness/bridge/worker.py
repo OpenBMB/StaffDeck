@@ -23,6 +23,7 @@ token are passed as environment variables and referenced with ``!!js``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
@@ -32,8 +33,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from staffdeck_harness.contracts.errors import EngineUnavailable
+from staffdeck_harness.public_output import START_FAILURE, staffdeck_output_text
 
 PROFILE_NAME = "sdk"
+logger = logging.getLogger(__name__)
 PATCH_FILENAME = "staffdeck.patch.yml"
 SDK_SRC_REL = ("python", "sdk", "src")
 
@@ -99,10 +102,10 @@ class HarnessV3WorkerConfig:
             else:
                 recovery = f"run pnpm build:lib in {self.harness_v3_root}"
             raise EngineUnavailable(
-                f"Harness v3 engine not built: {self.bin_js} missing ({recovery})"
+                f"StaffDeck execution service is missing {self.bin_js} ({recovery})"
             )
         if not self.sdk_src.is_dir():
-            raise EngineUnavailable(f"Harness v3 engine SDK not found at {self.sdk_src}")
+            raise EngineUnavailable(f"StaffDeck execution service SDK is missing at {self.sdk_src}")
         if shutil.which(self.node_bin) is None:
             raise EngineUnavailable(f"node binary {self.node_bin!r} not on PATH")
 
@@ -114,7 +117,8 @@ def _import_sdk(config: HarnessV3WorkerConfig) -> Any:
     try:
         import deepseek_harness  # noqa: F401
     except ImportError as exc:  # pragma: no cover - depends on checkout
-        raise EngineUnavailable(f"cannot import deepseek_harness from {path}: {exc}") from exc
+        detail = staffdeck_output_text(str(exc))
+        raise EngineUnavailable(f"StaffDeck 执行组件加载失败：{detail}") from None
     return sys.modules["deepseek_harness"]
 
 
@@ -228,12 +232,17 @@ class HarnessV3Process:
         with self._lock:
             if self._initialized:
                 return
-            self.client.start()
             try:
+                self.client.start()
                 self.client.initialize(cwd=str(self.cwd), provider=self.config.provider, model=self.config.model)
             except Exception as exc:
+                process = getattr(self.client, "_proc", None)
+                logger.error(
+                    "StaffDeck 执行服务启动失败 (%s, exit code: %s)",
+                    type(exc).__name__, process.poll() if process is not None else None,
+                )
                 self.client.close()
-                raise EngineUnavailable(f"Harness v3 engine initialize failed: {exc}") from exc
+                raise EngineUnavailable(START_FAILURE) from None
             self._initialized = True
 
     def close(self) -> None:

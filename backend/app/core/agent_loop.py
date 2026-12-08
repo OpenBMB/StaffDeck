@@ -73,7 +73,14 @@ from app.session.session_schema import (
     StepAgentResult,
 )
 from app.tools.tool_schema import ToolResult
-from staffdeck_harness.contracts.errors import EngineStoragePermissionDenied
+from staffdeck_harness.contracts.errors import EngineStoragePermissionDenied, EngineUnavailable
+from staffdeck_harness.public_output import (
+    EXECUTION_FAILED,
+    EXECUTION_FAILURE,
+    EXECUTION_START_FAILED,
+    START_FAILURE,
+    assistant_output,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -281,25 +288,27 @@ class AgentLoop:
                 "模型调用失败", exc, "LLM_ERROR", model_failure_suggestion(exc)
             )
         except Exception as exc:  # noqa: BLE001 - report any runtime failure through the turn boundary
-            storage_error = isinstance(exc, EngineStoragePermissionDenied)
-            runtime_error_code = exc.code if storage_error else "HARNESS_V3_ERROR"
+            if isinstance(exc, EngineStoragePermissionDenied):
+                runtime_error_code = exc.code
+                reply = str(exc)
+            elif isinstance(exc, EngineUnavailable):
+                runtime_error_code = EXECUTION_START_FAILED
+                reply = START_FAILURE
+            else:
+                runtime_error_code = EXECUTION_FAILED
+                reply = EXECUTION_FAILURE
+                logger.error("StaffDeck 执行失败 (%s)", type(exc).__name__)
             chat_session = engine.session
             user_message_id = engine.user_message_id
-            engine.mark_interrupted(runtime_error_code, str(exc))
+            engine.mark_interrupted(runtime_error_code, reply)
             chat_session = chat_session or self._get_or_create_session(request)
             self.events.record(
                 request.tenant_id,
                 chat_session.id,
                 "error_occurred",
-                {"code": runtime_error_code, "message": str(exc)},
+                {"code": runtime_error_code, "message": reply},
             )
             self.db.commit()
-            reply = format_runtime_failure_reply(
-                "引擎存储不可访问" if storage_error else "Harness v3 执行出错",
-                exc,
-                runtime_error_code,
-                "请管理员修复引擎目录权限后重试。" if storage_error else "请查看执行记录或服务日志定位具体原因。",
-            )
         finally:
             terminal_record = getattr(engine, "turn_record", None)
             terminal_session = getattr(engine, "session", None)
@@ -1296,6 +1305,7 @@ class AgentLoop:
         metadata = self._assistant_message_metadata(step_result, chat_session, source_message)
         if assistant_metadata_override:
             metadata = {**metadata, **dict(assistant_metadata_override)}
+        reply = assistant_output(reply, metadata.get("runtime_error_code"))
         reply = restore_truncated_atomic_references(reply, metadata.get("knowledge_citations"))
         reply = self._normalize_reply_citation_labels(reply, metadata.get("knowledge_citations"))
         reply = self._strip_trailing_citation_summary(reply)

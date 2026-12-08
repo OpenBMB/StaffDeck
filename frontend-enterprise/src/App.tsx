@@ -59,6 +59,8 @@ import ModelsPage from "./pages/ModelsPage";
 import RuntimeSettingsPage from "./pages/RuntimeSettingsPage";
 import AdminPage from "./pages/admin/AdminPage";
 import OpenPlatformPage from "./pages/OpenPlatformPage";
+import ComputerUsePage from "./pages/ComputerUsePage";
+import { COMPUTER_USE_TOOL_ROUTE } from "./lib/computer-use";
 import PersonaPage from "./pages/PersonaPage";
 import SkillsPage from "./pages/SkillsPage";
 import TeamChatPage from "./pages/TeamChatPage";
@@ -638,6 +640,10 @@ function Shell({
                     onLogout={onLogout}
                   />
                 }
+              />
+              <Route
+                path={COMPUTER_USE_TOOL_ROUTE}
+                element={<ComputerUsePage currentUser={auth.user} onLogout={onLogout} />}
               />
               <Route
                 path="/enterprise/dashboard"

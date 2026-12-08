@@ -8,6 +8,8 @@ from app.db import get_session
 from app.db.models import AgentEvent, ChatSession, Message, User
 from app.security.auth import ensure_current_user_tenant, get_current_user
 from app.security.tenant import ensure_tenant
+from app.session.message_visibility import visible_message_content
+from staffdeck_harness.public_output import public_runtime_output
 
 router = APIRouter(
     prefix="/api/enterprise/traces",
@@ -52,8 +54,8 @@ def list_traces(
                 "user_id": chat_session.user_id,
                 "active_skill_id": chat_session.active_skill_id,
                 "active_step_id": chat_session.active_step_id,
-                "last_decision": last_decision,
-                "last_message": messages[0].content if messages else None,
+                "last_decision": public_runtime_output(last_decision),
+                "last_message": visible_message_content(messages[0]) if messages else None,
                 "last_message_time": messages[0].created_at.isoformat() if messages else None,
                 "tool_call_count": tool_calls,
                 "status": chat_session.status,

@@ -17,6 +17,7 @@ from app.llm.stage_protocol import stage_payload, unified_system_prompt
 from app.observability.spans import llm_operation
 from app.session.session_schema import RouterDecision, StepAgentResult
 from app.tools.tool_schema import ToolResult
+from staffdeck_harness.public_output import staffdeck_output_text
 
 
 PROMPT_PATH = paths.resource_dir() / "app" / "llm" / "prompts" / "response_generator_prompt.md"
@@ -31,7 +32,7 @@ def public_error_detail(value: object, fallback: str = "未知原因") -> str:
     detail = re.sub(r"\bpt-[A-Za-z0-9_-]{8,}\b", "pt-***", detail)
     if not detail:
         detail = fallback
-    return detail[:500]
+    return staffdeck_output_text(detail)[:500]
 
 
 def format_runtime_failure_reply(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from app.db.models import Message
+from staffdeck_harness.public_output import assistant_output, staffdeck_output_text
 
 _LEGACY_TEAM_REQUEST_MARKER = "人的需求:"
 _LEGACY_ASSIGNMENT_MARKER = "\n派发任务的唯一方式"
@@ -50,6 +51,10 @@ def visible_message_content(message: Message) -> str:
 
     content = message.content or ""
     metadata = message.metadata_json or {}
+    if message.role == "assistant":
+        return assistant_output(content, metadata.get("runtime_error_code"))
+    if message.role == "tool":
+        return staffdeck_output_text(content)
     if (
         message.role != "user"
         or metadata.get("interaction_mode") != "team_tl"

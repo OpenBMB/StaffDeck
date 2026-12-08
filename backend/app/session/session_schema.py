@@ -217,11 +217,13 @@ class ChatTurnRequest(BaseModel):
     _trusted_execution: Any = PrivateAttr(default=None)
     _runtime_namespace: str = PrivateAttr(default="oss-local")
     _read_only: bool = PrivateAttr(default=False)
+    _computer_use: Any = PrivateAttr(default=None)
     tenant_id: str
     session_id: Optional[str] = None
     agent_id: Optional[str] = None
     model_config_id: Optional[str] = None
     client_turn_id: Optional[str] = None
+    use_computer: bool = False
     user_id: Optional[str] = None
     message: str
     attachments: list["ChatAttachmentRead"] = Field(default_factory=list)

@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from datetime import timedelta
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, update
@@ -20,6 +20,15 @@ from starlette.background import BackgroundTask
 
 from app.agents.branching import model_for_agent
 from app.channels.service_outbox import stage_channel_delivery
+from app.computer_use import (
+    ComputerUseTurn,
+    answer_approval,
+    check_mac_computer_use,
+    computer_use_setup,
+    is_local_request,
+    pending_approval,
+    revoke_computer_use,
+)
 from app.core import AgentLoop
 from app.core.cancellation import cancel_chat_turn, is_chat_turn_cancelled
 from app.core.handoff_reply_service import (  # noqa: F401 - legacy import compatibility
@@ -94,6 +103,7 @@ from app.session.session_schema import (
 from app.skills.nesting import discoverable_sops
 from app.teams.service import get_team_leader
 from app.teams.wakeup import build_tl_chat_context, process_tl_reply
+from staffdeck_harness.public_output import assistant_output, event_output
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -206,7 +216,7 @@ def session_read(
         active_skill_id=row.active_skill_id,
         active_step_id=row.active_step_id,
         status=row.status,
-        summary=row.summary,
+        summary=assistant_output(row.summary) if row.summary else None,
         last_agent_question=row.last_agent_question,
         is_scheduled=is_scheduled,
         team_id=row.team_id,
@@ -886,11 +896,75 @@ async def upload_chat_attachments(
     return parsed
 
 
+class ComputerUseApprovalAnswer(BaseModel):
+    client_turn_id: str
+    approval_id: str
+    allow: bool
+
+
+@router.get("/computer-use")
+def computer_use_status(
+    request: Request,
+    client_turn_id: str = "",
+    include_helper_directory: bool = False,
+    current_user: User = Depends(get_current_user),
+):
+    setup = computer_use_setup(request, include_helper_directory=include_helper_directory)
+    turn = ComputerUseTurn(current_user.tenant_id, current_user.id, client_turn_id)
+    return {**setup, "approval": pending_approval(turn) if setup["available"] else None}
+
+
+@router.post("/computer-use/check")
+async def computer_use_check(request: Request, current_user: User = Depends(get_current_user)):
+    setup = computer_use_setup(request)
+    if not setup["available"] or setup.get("platform") != "darwin":
+        return {"state": "helper_unavailable"}
+    return await check_mac_computer_use(current_user.tenant_id, current_user.id)
+
+
+@router.post("/computer-use/approval")
+def computer_use_approval(
+    payload: ComputerUseApprovalAnswer, request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    if not is_local_request(request):
+        raise HTTPException(403, "Computer Use requires local desktop access.")
+    turn = ComputerUseTurn(current_user.tenant_id, current_user.id, payload.client_turn_id)
+    if not answer_approval(turn, payload.approval_id, payload.allow):
+        raise HTTPException(409, "That Computer Use approval is no longer pending.")
+    return {"answered": True}
+
+
+@router.post("/computer-use/revoke")
+def computer_use_revoke(request: Request, current_user: User = Depends(get_current_user)):
+    if not is_local_request(request):
+        raise HTTPException(403, "Computer Use requires local desktop access.")
+    revoke_computer_use(current_user.tenant_id, current_user.id)
+    return {"revoked": True}
+
+
+def _authorize_computer_use(request, http_request, session, current_user) -> None:
+    if not request.use_computer:
+        return
+    if (
+        not is_local_request(http_request)
+        or not request.client_turn_id
+        or request.channel != "web"
+        or request.interaction_mode != "normal"
+        or (session and (session.channel not in (None, "", "web") or session.team_id))
+    ):
+        raise HTTPException(403, "Computer Use requires a local personal chat turn.")
+    request._computer_use = ComputerUseTurn(
+        current_user.tenant_id, current_user.id, request.client_turn_id,
+    )
+
+
 @router.post("/turn", response_model=ChatTurnResponse)
 def chat_turn(
     request: ChatTurnRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
+    http_request: Request = None,
 ) -> ChatTurnResponse:
     _ensure_request_tenant(request.tenant_id, current_user)
     request = request.model_copy(
@@ -909,6 +983,9 @@ def chat_turn(
         team_tl_team = _team_tl_session_team(db, chat_session)
     else:
         _ensure_chat_agent_available(db, request.tenant_id, request.agent_id, current_user)
+    _authorize_computer_use(
+        request, http_request, chat_session if request.session_id else None, current_user,
+    )
     ensure_tenant(db, request.tenant_id)
     if not request.message.strip() and not request.attachments:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -968,6 +1045,7 @@ def chat_stream(
     request: ChatTurnRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
+    http_request: Request = None,
 ) -> StreamingResponse:
     _ensure_request_tenant(request.tenant_id, current_user)
     request = request.model_copy(
@@ -988,6 +1066,9 @@ def chat_stream(
         team_tl_team_id = team_tl_team.id if team_tl_team is not None else None
     else:
         _ensure_chat_agent_available(db, request.tenant_id, request.agent_id, current_user)
+    _authorize_computer_use(
+        request, http_request, chat_session if request.session_id else None, current_user,
+    )
     if not request.message.strip() and not request.attachments:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
     original_message = request.message
@@ -1300,6 +1381,8 @@ def chat_stream(
         deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
         last_heartbeat_at = time.monotonic()
         terminal_sent = False
+        last_approval = None
+        computer_turn = request._computer_use
         internal_relay_turn_ids: set[str] = set()
         while True:
             session_id = source_session_id["value"]
@@ -1324,9 +1407,19 @@ def chat_stream(
                     yield _sse(event_name, data, row.id)
                     if event_name in STREAM_RELAY_TERMINAL_EVENTS:
                         terminal_sent = True
-                if emitted:
-                    deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
-                    last_heartbeat_at = time.monotonic()
+            if computer_turn is not None:
+                approval = pending_approval(computer_turn)
+                if approval != last_approval:
+                    last_approval = approval
+                    emitted = True
+                    # This transient prompt belongs to the authorized request, not session history.
+                    yield _sse(
+                        "computer_use_approval",
+                        {"client_turn_id": computer_turn.client_turn_id, "approval": approval},
+                    )
+            if emitted:
+                deadline = time.monotonic() + STREAM_RELAY_IDLE_TIMEOUT_SECONDS
+                last_heartbeat_at = time.monotonic()
             if terminal_sent and worker_done.is_set() and not emitted:
                 return
             if worker_done.is_set() and not emitted:
@@ -1652,7 +1745,7 @@ def _persist_chat_turn_interrupted(
             tenant_id=tenant_id,
             session_id=chat_session.id,
             event_type="stream_interrupted",
-            payload_json=payload,
+            payload_json=event_output("stream_interrupted", payload),
             created_at=now,
         )
     )
@@ -1820,7 +1913,7 @@ def _persist_relay_only_event(
 
 
 def _relay_event_payload(row: AgentEvent) -> tuple[str, dict[str, object]]:
-    payload = dict(row.payload_json or {})
+    payload = event_output(row.event_type, row.payload_json or {})
     event_name = STREAM_RELAY_EVENT_ALIASES.get(row.event_type, row.event_type)
     data: dict[str, object] = {
         "kind": event_name,
@@ -2488,7 +2581,7 @@ def list_chat_session_spans(
             "event_id": row.id,
             "event_type": row.event_type,
             "created_at": row.created_at.isoformat(),
-            **dict(row.payload_json or {}),
+            **event_output(row.event_type, row.payload_json or {}),
         }
         for row in rows
     ]
@@ -3614,7 +3707,7 @@ def _event_trace_line(
     step_names: dict[str, dict[str, str]] | None = None,
     tool_names: dict[str, str] | None = None,
 ) -> dict | list[dict] | None:
-    payload = event.payload_json or {}
+    payload = event_output(event.event_type, event.payload_json or {})
     if event.event_type in {
         "task_frame_started",
         "task_frame_finished",

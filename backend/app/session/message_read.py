@@ -7,7 +7,9 @@ from sqlmodel import Session, select
 
 from app.db.models import KnowledgeChunk, KnowledgeConcept, Message
 from app.knowledge.citations import CITATION_EXCERPT_CHAR_LIMIT, compact_knowledge_citation_labels
+from app.session.message_visibility import visible_message_content
 from app.session.session_schema import MessageRead
+from staffdeck_harness.public_output import execution_failure
 
 
 def message_read(
@@ -19,8 +21,11 @@ def message_read(
 ) -> MessageRead:
     """Serialize every chat surface through the same metadata and citation path."""
     metadata = _message_metadata_read(row, db)
-    content = row.content if content_override is None else content_override
+    content = visible_message_content(row) if content_override is None else content_override
     if row.role == "assistant":
+        failure = execution_failure(metadata.get("runtime_error_code"), row.content)
+        if failure:
+            metadata["runtime_error_code"] = failure[0]
         content, compacted_citations = compact_knowledge_citation_labels(
             content,
             metadata.get("knowledge_citations"),
