@@ -61,39 +61,6 @@
   line-height: 1.65;
 }
 
-.personal-twin-learning-header {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 3px 1px;
-  color: #193c31;
-}
-
-.personal-twin-learning-header h3 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.35;
-}
-
-.personal-twin-learning-header p {
-  margin: 4px 0 0;
-  color: #586d61;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.personal-twin-learning-mark {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  flex: none;
-  border-radius: 12px;
-  background: #dceee3;
-  color: #215b49;
-}
-
 .personal-twin-learning-setting {
   display: flex;
   align-items: center;

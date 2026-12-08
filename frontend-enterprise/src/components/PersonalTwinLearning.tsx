@@ -258,8 +258,8 @@ export default function PersonalTwinLearning({
   const pendingUpdate = feishu?.cloud?.learning_draft;
   return (
     <div className="grid min-w-0 gap-4">
-      <div className="personal-twin-learning-header">
-        <span className="personal-twin-learning-mark">
+      <div className="personal-twin-intro">
+        <span className="personal-twin-intro-mark">
           <UserRoundPen size={20} aria-hidden="true" />
         </span>
         <div className="min-w-0">
