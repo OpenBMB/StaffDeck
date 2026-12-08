@@ -15,6 +15,7 @@ export type StreamSlot = {
   abortController: AbortController | null;
   relayRecoveryStartedAt: number | null;
   relayRecoveryTurnId: string | null;
+  computerApproval: { turnId: string; id: string; message: string } | null;
 };
 
 export type TraceSkill = {
@@ -98,6 +99,7 @@ export function createStreamSlot(): StreamSlot {
     abortController: null,
     relayRecoveryStartedAt: null,
     relayRecoveryTurnId: null,
+    computerApproval: null,
   };
 }
 

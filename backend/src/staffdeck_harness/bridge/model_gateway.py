@@ -140,10 +140,17 @@ class ModelGateway:
         try:
             adapter = adapter_for(client)
         except Exception as exc:  # noqa: BLE001 — unknown protocol / client missing its SDK handle
-            return _error(400, "UNSUPPORTED_PROTOCOL", f"Harness v3 无法使用该模型协议：{exc}")
+            return _error(400, "UNSUPPORTED_PROTOCOL", f"StaffDeck 执行服务无法使用该模型协议：{exc}")
 
         wire = self._wire_request(client, model_config, body)
-        wire["messages"] = _vision_messages(wire["messages"], getattr(act.host, "image_payloads", ()))
+        wire["messages"] = _vision_messages(wire["messages"], (
+            *getattr(act.host, "image_payloads", ()),
+            *getattr(act.host, "computer_use_images", ()),
+        ))
+        # 净化发生在 _wire_request 里，这里只记录"净化前有几条畸形 arguments"，
+        # 让 llm_call_* 事件能直接指出是哪一步的历史被污染过。
+        from app.llm.protocol_drivers import count_invalid_tool_call_arguments
+        invalid_arguments = count_invalid_tool_call_arguments(body.get("messages"))
         allowed_names = getattr(act.host, "model_tool_names", None)
         if callable(allowed_names) and "tools" in wire:
             allowed = {f"mcp__staffdeck__{name}" for name in allowed_names()}
@@ -161,6 +168,7 @@ class ModelGateway:
             "request_kind": getattr(driver, "request_kind", None) or getattr(adapter, "request_kind", "chat.completions"),
             "stream": stream, "thinking_mode": getattr(client, "thinking_mode", "") or "provider_default",
             "request_message_count": len(body.get("messages") or []), "tool_count": len(wire.get("tools") or []),
+            "invalid_tool_arguments": invalid_arguments,
             "engine": "harness_v3",
         }
         if trace:
@@ -211,12 +219,13 @@ class ModelGateway:
                 if trace:
                     trace("llm_call_finished", {**span, "duration_ms": _ms(started), "status": "success", "finish_reason": finish_reason, **_usage(usage)})
             except Exception as exc:  # noqa: BLE001
-                logger.exception("model gateway stream failed")
-                act.host.model_error = provider_error_message(exc)
+                detail = provider_error_message(exc)
+                logger.warning("model gateway stream failed: %s", detail)
+                act.host.model_error = detail
                 if trace:
-                    trace("llm_call_failed", {**span, "duration_ms": _ms(started), "error": provider_error_message(exc)})
+                    trace("llm_call_failed", {**span, "duration_ms": _ms(started), "error": detail})
                 # Mid-stream: the only thing the engine can act on is an error payload before [DONE]
-                yield f"data: {json.dumps({'error': {'code': 'PROVIDER_ERROR', 'message': provider_error_message(exc)}})}\n\n".encode()
+                yield f"data: {json.dumps({'error': {'code': 'PROVIDER_ERROR', 'message': detail}})}\n\n".encode()
 
         return StreamingResponse(body_iter(), media_type="text/event-stream", headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
 

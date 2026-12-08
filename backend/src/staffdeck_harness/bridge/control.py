@@ -3,6 +3,7 @@
 from __future__ import annotations
 from contextlib import nullcontext
 
+from app.computer_use import computer_use_tool_schemas
 from app.core.execution_failure import HANDOFF_CODE, NOT_SENT_CODE
 from staffdeck_harness.contracts.errors import ActivationFenced
 from staffdeck_harness.contracts.invocation import ModuleResult
@@ -36,7 +37,7 @@ def all_tool_schemas():
     return proxy_tool_schemas() + [
         {"name": name, "description": spec["description"], "parameters": spec["parameters"]}
         for name, spec in CONTROL_TOOLS.items()
-    ]
+    ] + computer_use_tool_schemas()
 
 
 class ExecutionBudgetExceeded(RuntimeError):
@@ -61,6 +62,15 @@ class StepCompletionPort:
         host, slot = self.capabilities, self.capabilities.slot
         host.fence.check(slot)
         from staffdeck_harness.runtime.structured_output import validate_result
+        from staffdeck_harness.sop.submission import illegal_transition_error, infer_step_status
+        # 顺序：非法转移 -> 补可无歧义推出的 status -> schema 必填。
+        bad = illegal_transition_error(arguments, slot.allowed_next_steps)
+        if bad is not None:
+            return bad
+        arguments, inferred = infer_step_status(arguments, allowed_next_steps=slot.allowed_next_steps)
+        if inferred:
+            host._emit('harness_step_status_inferred',
+                       {**inferred, 'iteration': getattr(host, 'actions', None)})
         shape = validate_result(arguments, STEP_RESULT_SCHEMA)
         if not shape.success:
             return shape
@@ -112,6 +122,7 @@ class ExecutionHost:
         self.submission_recovery = SubmissionRecovery()
         self.control_blocked = None
         self.repair_only = False
+        self.computer_use = None
 
     def __getattr__(self, name):
         return getattr(self.capabilities, name)
@@ -155,7 +166,20 @@ class ExecutionHost:
         names.add("external_task_status")
         if self.requirement.kind == "sop":
             names.add("submit_step_result")
+        if self.computer_use:
+            names.update(tool["name"] for tool in computer_use_tool_schemas())
         return names
+
+    def computer_use_active(self) -> bool:
+        host = self.capabilities
+        try:
+            host.fence.check(host.slot)
+        except ActivationFenced:
+            return False
+        return bool(self.computer_use and not (
+            self.repair_only or self.control_blocked or self.waiting_external_task
+            or self.exhausted or self.recovery_blocked
+        ))
 
     def invoke_proxy(self, name, arguments, ctx):
         host = self.capabilities
@@ -222,4 +246,12 @@ class ExecutionHost:
                 self.exhausted = self.total_actions >= self.max_actions and host.slot.finish is None
                 return result, receipt
             except ActivationFenced as exc:
+                if host.slot.closed and host.slot.finish is not None:
+                    return ModuleResult(success=False, error={
+                        "code": exc.code,
+                        "message": "步骤结果已验收。结束当前步骤，后续由流程推进。",
+                        "retryable": False,
+                        "executed": False,
+                        "next_action": "finish_step",
+                    }), None
                 return ModuleResult.fail(exc.code, exc.message), None

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.db import get_session
-from app.db.models import Message, ScheduledTask, ScheduledTaskRun, User, utc_now
+from app.db.models import AgentProfile, Message, ScheduledTask, ScheduledTaskRun, User, utc_now
 from app.scheduled_tasks.schema import (
     ScheduledTaskCreateRequest,
     ScheduledTaskDraftRead,
@@ -16,12 +16,14 @@ from app.scheduled_tasks.schema import (
 from app.scheduled_tasks.service import (
     create_scheduled_task,
     detect_scheduled_task_draft,
+    ensure_scheduled_task_access,
     scheduled_task_read,
     scheduled_task_run_read,
     start_scheduled_task_async,
     update_scheduled_task,
 )
 from app.security.auth import get_current_user
+from app.security.permissions import agent_owned_by_user
 from app.security.permissions import is_admin_user as _is_admin_user
 from app.security.tenant import ensure_tenant
 
@@ -73,6 +75,9 @@ def list_enterprise_scheduled_task_runs_for_agent(
         conditions.append(ScheduledTaskRun.status == status)
     if not _is_admin_user(current_user):
         conditions.append(ScheduledTaskRun.user_id == current_user.id)
+    private_agent_ids = _other_personal_twin_ids(db, tenant_id, current_user)
+    if private_agent_ids:
+        conditions.append(ScheduledTaskRun.agent_id.not_in(private_agent_ids))
     runs = db.exec(
         select(ScheduledTaskRun)
         .where(*conditions)
@@ -248,7 +253,15 @@ def _list_tasks(
         conditions.append(ScheduledTask.status == status)
     if not _is_admin_user(current_user):
         conditions.append(ScheduledTask.created_by_user_id == current_user.id)
+    private_agent_ids = _other_personal_twin_ids(db, tenant_id, current_user)
+    if private_agent_ids:
+        conditions.append(ScheduledTask.agent_id.not_in(private_agent_ids))
     return db.exec(select(ScheduledTask).where(*conditions).order_by(ScheduledTask.updated_at.desc())).all()
+
+
+def _other_personal_twin_ids(db: Session, tenant_id: str, user: User) -> set[str]:
+    rows = db.exec(select(AgentProfile).where(AgentProfile.tenant_id == tenant_id)).all()
+    return {row.id for row in rows if row.is_personal_twin and not agent_owned_by_user(row, user)}
 
 
 def _get_task(db: Session, tenant_id: str, task_id: str, current_user: User) -> ScheduledTask:
@@ -256,8 +269,7 @@ def _get_task(db: Session, tenant_id: str, task_id: str, current_user: User) -> 
     row = db.get(ScheduledTask, task_id)
     if not row or row.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="自动任务不存在")
-    if not _is_admin_user(current_user) and row.created_by_user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权访问该自动任务")
+    ensure_scheduled_task_access(db, row, current_user)
     return row
 
 

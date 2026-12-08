@@ -271,7 +271,7 @@ def register(registry: ModuleRegistry, ctx: Mapping[str, Any]) -> None:
     registry.install(manifest("observer.feedback", "反馈收集", summary="收集用户反馈，供后续分析与改进。", kind=ModuleKind.CODE, slots=[SlotName.EVENT_OBSERVER], provides=["event.observe/v1"]), FeedbackObserver(), slot=SlotName.EVENT_OBSERVER)
 
     # engines: exactly one active
-    registry.install(manifest("engine.harness_v3", "Harness v3 引擎", summary="以独立进程执行统一的任务循环。", kind=ModuleKind.TRUSTED, slots=[SlotName.RUNTIME_ENGINE], provides=["runtime.turn/v1"], policy_actions=["staff.use/v1"]), HarnessV3BridgeEngine(), slot=SlotName.RUNTIME_ENGINE)
+    registry.install(manifest("engine.harness_v3", "StaffDeck 执行服务", summary="以独立进程执行统一的任务循环。", kind=ModuleKind.TRUSTED, slots=[SlotName.RUNTIME_ENGINE], provides=["runtime.turn/v1"], policy_actions=["staff.use/v1"]), HarnessV3BridgeEngine(), slot=SlotName.RUNTIME_ENGINE)
     registry.mark_guarded(SlotName.RUNTIME_ENGINE)
 
     # security: exactly one active

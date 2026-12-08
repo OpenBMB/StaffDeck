@@ -36,6 +36,11 @@ def run_worker(*, once: bool = False, poll_seconds: float = WORKER_SLEEP_SECONDS
             _run_due_tasks()
         except Exception:  # noqa: BLE001 - a transient failure (e.g. "database is locked") must not end the worker
             logger.exception("scheduled-task sweep failed; retrying after %.0fs", max(1.0, poll_seconds))
+        try:
+            from app.agents.twin_cloud import enqueue_due_cloud_checks
+            enqueue_due_cloud_checks()
+        except Exception:
+            logger.exception("personal twin cloud sync sweep failed")
         if once:
             return
         sleep(max(1.0, poll_seconds))

@@ -1,0 +1,99 @@
+.knowledge-workspace {
+  container: knowledge-workspace / inline-size;
+}
+
+.knowledge-workspace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.knowledge-workspace-toolbar > label {
+  width: min(100%, 320px);
+}
+
+.knowledge-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, .36fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.knowledge-workspace-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #dce7e3;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.knowledge-workspace .knowledge-pageindex {
+  height: auto;
+  grid-template-rows: auto auto;
+}
+
+.knowledge-workspace .knowledge-pageindex-card {
+  gap: 10px;
+  padding: 14px;
+  border-color: #e3ece8;
+  border-radius: 12px;
+  background: #f8fbfa;
+}
+
+.knowledge-workspace .knowledge-document-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 0;
+}
+
+.knowledge-workspace .knowledge-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-color: #dce7e3;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.knowledge-workspace .knowledge-stat-pill strong {
+  font-size: 12px;
+  color: #164a43;
+}
+
+.knowledge-workspace .knowledge-stat-pill:hover,
+.knowledge-workspace .knowledge-stat-pill.is-active {
+  border-color: #a4c4ba;
+  background: #e8f4ee;
+}
+
+.knowledge-workspace .knowledge-overview-panel {
+  grid-template-rows: auto auto;
+  padding: 14px;
+  border-color: #e3ece8;
+  border-radius: 12px;
+}
+
+.knowledge-workspace .knowledge-overview-panel-head {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.knowledge-workspace .knowledge-overview-panel .knowledge-mini-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  grid-template-rows: none;
+  grid-auto-rows: auto;
+  height: auto;
+}
+
+@container knowledge-workspace (max-width: 740px) {
+  .knowledge-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

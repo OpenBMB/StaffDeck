@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.db.models import ChatSession
 from app.session.session_schema import SessionPublic
+from staffdeck_harness.public_output import assistant_output
 
 
 def public_session(session: ChatSession) -> SessionPublic:
@@ -17,7 +18,7 @@ def public_session(session: ChatSession) -> SessionPublic:
         pending_tasks=session.pending_tasks_json or [],
         awaiting_input=session.awaiting_input_json,
         knowledge_context=session.knowledge_context_json or [],
-        summary=session.summary,
+        summary=assistant_output(session.summary) if session.summary else None,
         last_agent_question=session.last_agent_question,
         status=session.status,
     )

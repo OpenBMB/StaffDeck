@@ -1,5 +1,6 @@
 import { getEnterpriseAuthSession, setEnterpriseAuthSession, type EnterpriseAuthSession } from '../auth';
 import { APP_BASE } from '../lib/app-path';
+import { staffdeckRuntimeText } from '../lib/runtimeOutput';
 import { ReadBackoff } from './read-backoff';
 
 const readBackoff = new ReadBackoff();
@@ -25,7 +26,9 @@ export class ApiError extends Error {
   constructor(status: number, body: string, statusText: string) {
     const parsed = parseErrorPayload(body);
     const html = /<(?:!doctype|html|head|body)[\s>]/i.test(parsed.message);
-    super(html ? `服务暂时不可用，请稍后重试 (HTTP ${status})` : parsed.message || statusText || `HTTP ${status}`);
+    super(html
+      ? `服务暂时不可用，请稍后重试 (HTTP ${status})`
+      : staffdeckRuntimeText(parsed.message || statusText || `HTTP ${status}`));
     this.name = 'ApiError';
     this.status = status;
     this.body = body;

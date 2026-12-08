@@ -54,3 +54,17 @@ Name: "{autodesktop}\StaffDeck"; Filename: "{app}\staffdeck.exe"; AppUserModelID
 
 [Run]
 Filename: "{app}\staffdeck.exe"; Description: "启动 StaffDeck"; Flags: postinstall nowait skipifsilent
+
+#define PayloadPathLength GetEnv('STAFFDECK_WINDOWS_PAYLOAD_PATH_LENGTH')
+#if PayloadPathLength != ""
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if Length(AddBackslash(ExpandConstant('{app}'))) + {#PayloadPathLength} >= 260 then
+  begin
+    Result := 'The StaffDeck installation folder path is too long. Choose a shorter folder.';
+    Log(Result);
+  end;
+end;
+#endif

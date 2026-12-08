@@ -104,3 +104,72 @@ def test_runtime_extracts_a_long_dependency_path(tmp_path):
     assert len(str(dependency)) > 260
     assert _runtime_io_path(dependency).read_text() == names[1]
     assert install_runtime(archive, tmp_path / "user-data") == target
+
+
+def test_runtime_links_to_a_long_dependency_path(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import os
+    import tarfile
+
+    from staffdeck_harness.distribution import runtime_bundle
+    from staffdeck_harness.distribution.runtime_bundle import _runtime_io_path, install_runtime
+
+    deep = "packages/" + "/".join(["dependency" * 7] * 4)
+    deep_link_parent = "node_modules/" + "/".join(["linkparent" * 7] * 4)
+    archive = tmp_path / "runtime.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name in ("apps/cli/lib/bin.js", deep + "/index.js"):
+            payload = b"dependency"
+            member = tarfile.TarInfo(name)
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+        directory = tarfile.TarInfo("node_modules")
+        directory.type = tarfile.DIRTYPE
+        tar.addfile(directory)
+        directory = tarfile.TarInfo(deep_link_parent)
+        directory.type = tarfile.DIRTYPE
+        tar.addfile(directory)
+        for name, target in (("node_modules/dep", "../" + deep),
+                             ("node_modules/file", "../" + deep + "/index.js"),
+                             (deep_link_parent + "/dep", "../../../../../" + deep)):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = target
+            tar.addfile(member)
+    archive.with_suffix(".gz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
+
+    if os.name == "nt":
+        create_junction = runtime_bundle._create_windows_junction
+        def fail_junction(*args):
+            raise OSError("simulated junction failure")
+        monkeypatch.setattr(runtime_bundle, "_create_windows_junction", fail_junction)
+        with pytest.raises(OSError, match="simulated junction failure"):
+            install_runtime(archive, tmp_path / "user-data")
+        cache = tmp_path / "user-data/engine-runtime"
+        assert not list(cache.glob("install-*"))
+        monkeypatch.setattr(runtime_bundle, "_create_windows_junction", create_junction)
+
+    target = install_runtime(archive, tmp_path / "user-data")
+    assert len(str(target / deep)) > 260
+    assert _runtime_io_path(target / "node_modules/dep/index.js").read_text() == "dependency"
+    assert _runtime_io_path(target / "node_modules/file").read_text() == "dependency"
+    assert _runtime_io_path(target / deep_link_parent / "dep/index.js").read_text() == "dependency"
+    assert install_runtime(archive, tmp_path / "user-data") == target
+
+
+def test_runtime_rejects_a_link_escaping_the_payload(tmp_path):
+    import hashlib
+    import tarfile
+
+    from staffdeck_harness.distribution.runtime_bundle import install_runtime
+
+    archive = tmp_path / "runtime.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        member = tarfile.TarInfo("node_modules/escape")
+        member.type = tarfile.SYMTYPE
+        member.linkname = "../../outside"
+        tar.addfile(member)
+    archive.with_suffix(".gz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match="Runtime link escapes payload"):
+        install_runtime(archive, tmp_path / "user-data")

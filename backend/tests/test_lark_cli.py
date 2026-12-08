@@ -5,6 +5,7 @@ import os
 import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
@@ -17,7 +18,7 @@ from app.core.capability_manifest import (
     _lark_cli_descriptor,
 )
 from app.db.models import ChannelBinding, ChatSession, HarnessInvocationRecord, Skill
-from app.lark_cli import policy, runner, service
+from app.lark_cli import background, policy, provision, runner, service
 
 
 def _submit_skill() -> Skill:
@@ -38,6 +39,51 @@ def _submit_skill() -> Skill:
             "edges": [],
         },
     )
+
+
+def test_configured_lark_cli_npm_launcher_resolves_to_the_native_binary(tmp_path, monkeypatch):
+    package = tmp_path / "node_modules" / "@larksuite" / "cli"
+    wrapper = package / "scripts" / "run.js"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    binary = package / "bin" / provision._BINARY_NAME
+    binary.parent.mkdir()
+    binary.touch()
+    monkeypatch.setattr(provision, "get_settings", lambda: Settings(lark_cli_binary_path=str(wrapper)))
+
+    assert provision.ensure_lark_cli() == binary
+
+
+def test_lark_cli_download_rejects_an_archive_with_a_different_checksum(tmp_path, monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, *, chunk_size):
+            assert chunk_size > 0
+            yield b"unexpected archive"
+
+    monkeypatch.setattr(provision.requests, "get", lambda *_args, **_kwargs: Response())
+    with pytest.raises(provision.LarkCliProvisionError, match="校验失败"):
+        provision._download_verified_archive("https://example.invalid/cli", tmp_path / "cli", "0" * 64)
+
+
+def test_windows_feishu_setup_can_clear_a_native_process_without_sigkill(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        background, "os", SimpleNamespace(name="nt", kill=lambda pid, kind: calls.append((pid, kind))),
+    )
+    monkeypatch.setattr(background, "signal", SimpleNamespace(SIGTERM=15))
+
+    background._kill_pid(120)
+
+    assert calls == [(120, 15)]
 
 
 # ---------------------------------------------------------------------------
@@ -286,9 +332,39 @@ def test_user_home_dir_isolated_per_user(monkeypatch, tmp_path: Path) -> None:
     home_a = runner.user_home_dir("tenant-1", "user/a")
     home_b = runner.user_home_dir("tenant-1", "user-b")
     assert home_a != home_b
+    assert home_a.name == "user_a"
     assert home_a.is_dir() and home_b.is_dir()
     if os.name == "posix":
         assert stat.S_IMODE(home_a.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("tenant_id,user_key", [(".", "u1"), ("t1", "..")])
+def test_lark_profiles_reject_non_identity_components(monkeypatch, tmp_path, tenant_id, user_key):
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(runner.LarkCliRunError) as raised:
+        runner.user_home_dir(tenant_id, user_key)
+    assert raised.value.code == "LARK_CLI_PROFILE_INVALID"
+
+
+@pytest.mark.parametrize("entry", ["home", "config", "tmp"])
+def test_lark_profile_entries_are_isolated(monkeypatch, tmp_path, entry):
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    home = runner.user_home_dir("tenant-1", "u1")
+    sibling = runner.user_home_dir("tenant-1", "u2")
+    link = {"home": home.parent / "u3", "config": home / ".lark-cli", "tmp": home / "tmp"}[entry]
+    try:
+        link.symlink_to(sibling, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory aliases unavailable: {exc}")
+
+    with pytest.raises(runner.LarkCliRunError) as raised:
+        if entry == "home":
+            runner.user_home_dir("tenant-1", "u3")
+        elif entry == "config":
+            runner.configured_app_ids(home)
+        else:
+            runner.process_environment(home)
+    assert raised.value.code == "LARK_CLI_PROFILE_INVALID"
 
 
 # ---------------------------------------------------------------------------

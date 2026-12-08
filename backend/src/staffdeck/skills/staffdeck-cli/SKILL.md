@@ -28,6 +28,7 @@ staffdeck-api knowledge-bases list --agent-id "$AGENT_ID"
 
 从真实返回值选取 ID，不猜 ID。普通成员仅能修改自己管理的员工。
 需要新员工时：`printf '{"name":"制度助手"}' | staffdeck-api agents create --json -`。
+需要个人分身时，在创建请求里传入 `"personal_twin": true`，用 `persona_prompt` 保存本人的做事规则。个人分身仅创建者可用。
 创建后保存响应的 `data.id`。创建员工不会替用户配置模型供应商。
 
 API 命令 stdout 是 JSON envelope：`data`、`status_code`、`request_id`、`etag`。

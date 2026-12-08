@@ -16,6 +16,7 @@ export type PreparedChatTurn = {
   attachments: ChatAttachmentRead[];
   interactionMode: ComposerInteractionMode;
   modelConfigId?: string;
+  computerUse?: boolean;
   createdAt: string;
 };
 

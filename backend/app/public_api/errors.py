@@ -6,6 +6,8 @@ from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from staffdeck_harness.public_output import execution_failure, public_runtime_output, staffdeck_output_text
+
 
 class PublicAPIError(Exception):
     def __init__(
@@ -34,6 +36,11 @@ def problem_response(
     errors: list[dict[str, Any]] | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
+    failure = execution_failure(code, detail)
+    if failure:
+        code, detail = failure
+    else:
+        detail = staffdeck_output_text(detail)
     request_id = str(getattr(request.state, "request_id", ""))
     payload: dict[str, Any] = {
         "type": f"urn:staffdeck:error:{code.lower()}",
@@ -44,7 +51,7 @@ def problem_response(
         "request_id": request_id,
     }
     if errors:
-        payload["errors"] = errors
+        payload["errors"] = public_runtime_output(errors)
     response_headers = {"X-Request-ID": request_id, **(headers or {})}
     return JSONResponse(
         payload,

@@ -1,0 +1,13 @@
+{
+  "name": "staffdeck-computer-use",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.3"
+  },
+  "overrides": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "fflate": "0.8.4",
+    "tar": "8.1.5"
+  }
+}
