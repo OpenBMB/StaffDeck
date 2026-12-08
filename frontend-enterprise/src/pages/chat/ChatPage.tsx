@@ -1,92 +1,57 @@
-import { type CSSProperties } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
-import AppSidebar from '@/components/AppSidebar';
-import { SidebarProvider } from '@/components/ui/sidebar';
-import { EnterpriseRoute } from '@/enums/routes';
-import { cn } from '@/lib/utils';
+import ChatPageLegacy from './ChatPageLegacy';
+import ChatPageV2 from './v2';
 
-import { CHAT_BODY_CLASS, CHAT_COLUMN_CLASS, CHAT_MAIN_CLASS, CHAT_MESSAGE_SHELL_CLASS } from './chatPageStyles';
-import { sessionHasUnreadReply } from './chatHelpers';
-import { useChatSession } from './useChatSession';
-import ChatHeader from './components/ChatHeader';
-import MessageList from './components/MessageList';
-import Composer from './components/Composer';
-import ChatContextRail from './components/ChatContextRail';
-import ChatDialogs from './components/ChatDialogs';
+/**
+ * 对话页入口：只负责选择要渲染的版本。
+ *
+ * - 默认（不带 `ui` 参数且本 tab 没有 v2 预览记录）：渲染 `ChatPageLegacy`，
+ *   与 v2 改造前的行为完全一致。
+ * - `?ui=v2`：渲染 v2，并把偏好记进 sessionStorage。`useChatSession` 在
+ *   打开/新建会话时会 `navigate('/workspace/chat/{id}')` 并丢掉 query；
+ *   路由改写后不再有 `ui` 参数，但本 tab 仍能凭记录继续停留在 v2。
+ * - `?ui=legacy`：清除本 tab 的预览记录并回到旧版；之后不带参数默认仍是旧版。
+ *
+ * 用 sessionStorage 而不是 localStorage：预览偏好只应跟随当前标签页，
+ * 其他标签页/其他用户路径仍保持旧版默认。
+ */
+const V2_PREVIEW_STORAGE_KEY = 'chat-ui-v2:preview-mode';
+
+function readV2PreviewPreference(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(V2_PREVIEW_STORAGE_KEY) === 'v2';
+  } catch {
+    // 隐私模式或存储被禁用时退回「只看当前 URL 参数」。
+    return false;
+  }
+}
+
+function writeV2PreviewPreference(enabled: boolean) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (enabled) window.sessionStorage.setItem(V2_PREVIEW_STORAGE_KEY, 'v2');
+    else window.sessionStorage.removeItem(V2_PREVIEW_STORAGE_KEY);
+  } catch {
+    // 存储不可用时不影响本次渲染；v2 仍可由显式 `?ui=v2` 打开。
+  }
+}
 
 export default function ChatPage() {
-  const chat = useChatSession();
-  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const explicitUi = searchParams.has('ui')
+    ? (searchParams.get('ui') || '').trim().toLowerCase()
+    : null;
 
-  return (
-    <SidebarProvider
-      open={!chat.sidebarCollapsed}
-      onOpenChange={(open) => {
-        if (open === chat.sidebarCollapsed) chat.toggleSidebar();
-      }}
-      style={
-        {
-          '--sidebar-width': '272px',
-          '--sidebar-width-icon': '72px',
-        } as CSSProperties
-      }
-      className="h-screen min-h-0 sd1-canvas text-[#18181a]"
-    >
-      <AppSidebar
-        variant="chat"
-        sessions={chat.visibleSidebarSessions}
-        sessionsLoading={chat.sessionsLoading}
-        agents={chat.agents}
-        currentAgent={chat.displayedAgent}
-        currentRoleName={chat.displayedProfile?.roleName ?? ''}
-        running={chat.currentSessionRunning}
-        switchAgents={chat.agents}
-        switchDispatchers={chat.dispatcherAgents}
-        onSwitchAgent={(agentId) => {
-          // 切换员工 = 对他开一个新草稿：当前会话属于上一位员工，就地续写会串味。
-          chat.setSessionAgentFilter(agentId);
-          chat.openDraftForAgent(agentId);
-        }}
-        activeSessionId={chat.sessionId}
-        sessionFilter={chat.sessionAgentFilter}
-        onSessionFilterChange={chat.setSessionAgentFilter}
-        sessionFilterOptions={chat.sessionFilterOptions}
-        isSessionUnread={(session) => sessionHasUnreadReply(session, chat.sessionReadTimes, chat.sessionId)}
-        onOpenSession={chat.openSession}
-        onNewConversation={() => {
-          const selectedAgent = chat.sessionAgentFilter === 'all'
-            ? chat.displayedAgent
-            : chat.agents.find((agent) => agent.id === chat.sessionAgentFilter);
-          if (selectedAgent) chat.openDraftForAgent(selectedAgent.id);
-          else chat.openGallery();
-        }}
-        onOpenHome={() => navigate(EnterpriseRoute.Platform)}
-        onOpenGallery={chat.openGallery}
-        handoffCount={chat.handoffs.length}
-        onOpenHandoffs={chat.openHandoffInbox}
-        onRenameSession={chat.openRename}
-        onDeleteSession={chat.requestDelete}
-        onOpenAdmin={chat.openAdmin}
-      />
-      {/* 左中右三部分的顶边对齐（2026-11-17）：侧栏浮岛与右栏卡片都从
-          island-gap（16px）起头 —— 所以右栏提到 main 的顶层、与标题栏并排，
-          标题栏只覆盖中列。之前右栏压在 88px 标题栏下面，顶边比左岛低 74px。 */}
-      <main className={cn(CHAT_MAIN_CLASS, 'flex-1 flex-row')}>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <ChatHeader chat={chat} />
-          <div className={CHAT_BODY_CLASS}>
-            <div className={CHAT_COLUMN_CLASS}>
-              <div className={CHAT_MESSAGE_SHELL_CLASS}>
-                <MessageList chat={chat} />
-              </div>
-              <Composer chat={chat} />
-            </div>
-          </div>
-        </div>
-        <ChatContextRail chat={chat} />
-      </main>
-      <ChatDialogs chat={chat} />
-    </SidebarProvider>
-  );
+  useEffect(() => {
+    // 只有显式参数才改写偏好；路由改写导致的「无参数」必须保留已有 v2 记录。
+    if (explicitUi !== null) writeV2PreviewPreference(explicitUi === 'v2');
+  }, [explicitUi]);
+
+  const useV2 = explicitUi === 'v2'
+    || (explicitUi === null && readV2PreviewPreference());
+
+  return useV2 ? <ChatPageV2 /> : <ChatPageLegacy />;
 }

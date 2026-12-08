@@ -1,0 +1,110 @@
+/* ==========================================================================
+   对话端 v2 · 根样式与设计令牌
+   --------------------------------------------------------------------------
+   所有规则都挂在 `.chat-v2` 下，并把本地令牌全部命名为 `--cv2-*`，
+   因此不会影响默认的旧聊天页，也不改 `src/styles.css` 的全局令牌。
+
+   具体部件样式分在三个作用域文件里：
+   - shell/chatV2-shell.css      会话栏 / 顶栏 / 三栏布局 / 输入区外框
+   - messages/chatV2-messages.css 消息卡片 / 执行步骤 / 引用 / 产物
+   - context/chatV2-context.css   右栏工作单 / 依据 / 产物
+   它们都消费这里定义的令牌。
+   ========================================================================== */
+
+.chat-v2 {
+  --cv2-brand: #266df0;
+  --cv2-brand-soft: #eef4ff;
+  --cv2-brand-border: #c6dafc;
+  --cv2-ink: #1c1d1f;
+  --cv2-ink-2: #505967;
+  --cv2-ink-3: #6f7988;
+  --cv2-ink-4: #9fa4ad;
+  --cv2-bg: #f5f6f7;
+  --cv2-surface: #ffffff;
+  --cv2-surface-2: #fafbfc;
+  --cv2-surface-3: #f4f5f6;
+  --cv2-line: #e4e7ec;
+  --cv2-line-soft: #eef0f2;
+  --cv2-green: #16a34a;
+  --cv2-amber: #b45309;
+  --cv2-amber-soft: #fff7ed;
+  --cv2-amber-border: #ffd8a8;
+  --cv2-radius: 8px;
+  --cv2-radius-lg: 12px;
+  --cv2-shadow: 0 1px 2px rgba(28, 40, 64, 0.04), 0 2px 8px rgba(28, 40, 64, 0.03);
+
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--cv2-bg);
+  color: var(--cv2-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.chat-v2,
+.chat-v2 *,
+.chat-v2 *::before,
+.chat-v2 *::after {
+  box-sizing: border-box;
+}
+
+/* 不要在 `.chat-v2` 下写未分层的通用元素 reset。
+   Tailwind v4 的 preflight/@layer base 已经给 button/input/textarea 设置了
+   font/color 继承，而工具类在 @layer utilities 中；这里再写一条未分层
+   `.chat-v2 button { font: inherit; color: inherit }` 会盖掉 `text-white`
+   等工具类（发送按钮、新对话、复用的 Composer 都会中招）。
+   同理，h1/h2/p 的 margin 归零交给 Tailwind base，MarkdownMessage 的
+   `[&_p]:my-[8px]` / `[&_h1]:mt-[16px]` 才能在 utilities 层生效。
+   只有 v2 自己的特殊控件在下面按类名微调。 */
+
+/* 只给 v2 自己的文本容器归零，不碰 MarkdownMessage 内部的 h1/h2/p：
+   正文的段落/标题间距由 `[&_p]:my-[8px]` / `[&_h1]:mt-[16px]` 等 utilities 决定。 */
+.chat-v2 :where(
+  .cv2-head__title-row,
+  .cv2-sidebar,
+  .cv2-dock,
+  .cv2-context__empty,
+  .chat-v2-ctx,
+  .cv2-messages__empty,
+  .cv2-scene-text,
+  .cv2-handoff,
+  .cv2-error
+) :where(h1, h2, p) {
+  margin: 0;
+}
+
+/* 人工回复是裸 p（不经 Markdown 包装）；只命中 `.cv2-body` 的直接子节点。 */
+.chat-v2 .cv2-body > p {
+  margin: 0;
+}
+
+/* v2 附件：图片从 <a> 改成预览按钮、文件改成下载按钮，需要去掉 UA 内边距。 */
+.chat-v2 .cv2-attachments__image {
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.chat-v2 .cv2-attach--button {
+  cursor: pointer;
+}
+
+.chat-v2 .cv2-attach--button:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+
+/* 中间列的消息槽位：只负责撑满高度，滚动由消息区自己处理。 */
+.chat-v2__message-slot {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
