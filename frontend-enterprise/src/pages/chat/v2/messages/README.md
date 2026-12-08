@@ -31,8 +31,8 @@ import ChatV2MessageList from './messages/ChatV2MessageList';
 
 - 数据源只有 `chat`：消息区**不取数、不建会话、不发消息**；发送/停止仍由现有
   Composer + `useChatSession` 负责。
-- 点击产物下载会走现有 `HarnessArtifactDownloads`（鉴权 blob、打包进度都在里面），
-  这是唯一的网络动作，且由用户点击触发。
+- 点击产物下载会走现有 `HarnessArtifactDownloads`（鉴权 blob、打包进度都在里面）；
+  用户附件也会在点击时走既有鉴权下载。两者都是用户点击触发的网络动作。
 - `renderFallback?(view)` 可替换「整条消息回退」的默认实现（默认是现有
   `MessageBubble`，仅 `tool` 等非 user/assistant 角色会走到）。
 
@@ -41,7 +41,7 @@ import ChatV2MessageList from './messages/ChatV2MessageList';
 | 消息 / 块 | v2 渲染 | 说明 |
 |---|---|---|
 | 用户消息 | `.cv2-user` 蓝底气泡 | 右对齐，署名行「你 · 时间」；`/skill`、`/sop` 命令显示为 chip，气泡里只留要求文本 |
-| 用户附件 | 缩略图 / 文件胶囊 | 纯展示，不发请求 |
+| 用户附件 | 图片页面内预览 / 文件鉴权下载 | 无会话上下文（draft）时降级为纯展示，不伪造可点按钮 |
 | 助手正文 | `.cv2-card` 白色工作卡 | 头像 + 姓名 + 岗位 + 时间；正文走现有 `MarkdownMessage` |
 | 执行过程 | `ChatV2RunCard` | 步骤节点、状态、单步耗时、工具行（工具名用等宽字），可折叠 |
 | 富轨迹（MCP App / 代码 / 输出） | 回退现有 `ExecutionRecord` | 整轮回退，避免 v2 与旧样式在一张卡里混排；判定见 `traceNeedsLegacyRecord()` |

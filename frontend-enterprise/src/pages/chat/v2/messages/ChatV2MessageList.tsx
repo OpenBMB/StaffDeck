@@ -609,7 +609,7 @@ function ChatV2UserBubble({ chat, view }: { chat: UseChatSession; view: ChatV2Me
         )}
         <div className={`cv2-user__bubble${view.queued ? ' is-queued' : ''}`}>
           {bubbleText && <span className="cv2-user__text" data-i18n-ignore>{bubbleText}</span>}
-          <ChatV2Attachments attachments={view.attachments} />
+          <ChatV2Attachments attachments={view.attachments} sessionId={chat.currentSession?.id} tenantId={chat.tenantId} />
         </div>
         <div className="cv2-user__meta">
           {view.scheduledTaskPrompt && (
@@ -752,7 +752,7 @@ function ChatV2AssistantCard({
                 );
               })}
 
-              {view.attachments.length > 0 && <ChatV2Attachments attachments={view.attachments} />}
+              {view.attachments.length > 0 && <ChatV2Attachments attachments={view.attachments} sessionId={chat.currentSession?.id} tenantId={chat.tenantId} />}
 
               {view.belowBlocks.map((block, index) => {
                 if (block.kind === 'harness_artifacts') {

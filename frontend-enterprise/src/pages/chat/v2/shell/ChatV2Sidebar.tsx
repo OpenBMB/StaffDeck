@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 
+import BrandLogo from '@/components/BrandLogo';
 import EmployeeAvatar from '@/components/EmployeeAvatar';
 import StaffdeckIcon from '@/components/StaffdeckIcon';
 import {
@@ -135,11 +136,7 @@ export default function ChatV2Sidebar({
       data-testid="chat-v2-sidebar"
     >
       <div className="cv2-sidebar__brand">
-        <span className="cv2-sidebar__mark" aria-hidden="true">SD</span>
-        <span className="cv2-sidebar__brand-copy">
-          <strong>对话工作台</strong>
-          <span>StaffDeck v2</span>
-        </span>
+        <BrandLogo markSize={20} className="cv2-sidebar__logo" />
         <button
           type="button"
           className="cv2-sidebar__brand-btn"

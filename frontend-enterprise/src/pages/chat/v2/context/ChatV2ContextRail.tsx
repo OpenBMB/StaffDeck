@@ -21,7 +21,6 @@ import {
   formatTraceDuration,
   harnessWorkspaceArtifacts,
   knowledgeCitations,
-  modelDisplayName,
   normalizeMessageText,
   pendingTraceLabel,
   traceDetails,
@@ -351,7 +350,6 @@ export default function ChatV2ContextRail({
     displayedMessages,
     turnTraceRef,
     uiConfig,
-    selectedModelConfig,
     webSearchEnabled,
     currentSession,
     currentSessionRunning,
@@ -483,7 +481,7 @@ export default function ChatV2ContextRail({
             <RailRow label="会话类型" value={currentSession?.is_scheduled ? '定时任务' : '即时对话'} />
             <RailRow
               label="模型"
-              value={selectedModelConfig ? modelDisplayName(selectedModelConfig) : '默认模型'}
+              value="自动"
             />
             <RailRow label="互联网检索" value={webSearchEnabled ? '已开启' : '已关闭'} />
             {currentStep ? (
@@ -503,7 +501,7 @@ export default function ChatV2ContextRail({
           <RailCard>
             <RailRow label="工作单" value={sessionTitle} title={sessionTitle} />
             <RailRow label="承接员工" value={agentName} />
-            <RailRow label="模型" value={selectedModelConfig ? modelDisplayName(selectedModelConfig) : '默认模型'} />
+            <RailRow label="模型" value="自动" />
           </RailCard>
         )}
       </RailSection>
@@ -512,7 +510,9 @@ export default function ChatV2ContextRail({
         title="SOP 进度"
         meta={trace
           ? (running ? '进行中' : (totalDuration > 0 ? formatTraceDuration(totalDuration) : '已完成'))
-          : '待开始'}
+          : hasSession
+            ? (running ? '进行中' : '未记录')
+            : '待开始'}
       >
         {steps.length > 0 ? (
           <RailCard>
@@ -546,6 +546,11 @@ export default function ChatV2ContextRail({
                 <>
                   <p>本轮已执行，耗时 {totalDuration > 0 ? formatTraceDuration(totalDuration) : '—'}。</p>
                   <p className="chat-v2-ctx__muted">调用明细已在「界面配置」里关闭，开启后可查看每一步。</p>
+                </>
+              ) : hasSession && !running ? (
+                <>
+                  <p>本轮已结束，没有留下执行步骤。</p>
+                  <p className="chat-v2-ctx__muted">可能是历史会话，或「界面配置」关闭了轨迹展示。</p>
                 </>
               ) : (
                 <>

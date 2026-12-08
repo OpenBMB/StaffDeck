@@ -37,7 +37,7 @@ export default function ComposerDock({ chat, hint, className }: ComposerDockProp
 
       {/* Composer 自带白卡与工具行（+ / 联网 / 模型 / 发送），这里只提供 dock 容器。 */}
       <div className="cv2-dock__surface">
-        <Composer chat={chat} />
+        <Composer chat={chat} modelLabelOverride="自动" />
       </div>
 
       {hint && <p className="cv2-dock__hint">{hint}</p>}

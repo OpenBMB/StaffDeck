@@ -51,6 +51,11 @@
   padding: 0 10px 0 14px;
 }
 
+.cv2-sidebar__logo {
+  flex: 1;
+  min-width: 0;
+}
+
 .cv2-sidebar__mark {
   display: grid;
   width: 28px;

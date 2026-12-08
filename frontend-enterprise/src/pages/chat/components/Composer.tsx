@@ -133,12 +133,18 @@ export default function Composer({
   chat,
   hideModelSelector = false,
   hideScheduledTask = false,
+  modelLabelOverride,
 }: {
   chat: UseChatSession;
   /** 分享访客场景：模型在创建分享时已锁定，隐藏选择器 */
   hideModelSelector?: boolean;
   /** 分享访客场景：不允许通过分享链接创建定时任务 */
   hideScheduledTask?: boolean;
+  /**
+   * v2 预览：模型选择仍可用，但触发器不展示内部配置名，统一显示「自动」。
+   * 不传时保持旧聊天完全一致。
+   */
+  modelLabelOverride?: string;
 }) {
   const { t } = useI18n();
   const {
@@ -735,8 +741,9 @@ export default function Composer({
                     type="button"
                     className={CHAT_COMPOSER_MODEL_BTN_CLASS}
                     disabled={!enabledModelConfigs.length}
+                    title={modelLabelOverride ? '按任务自动选择模型' : undefined}
                   >
-                    <span>{selectedModelConfig ? modelDisplayName(selectedModelConfig) : '默认模型'}</span>
+                    <span>{modelLabelOverride || (selectedModelConfig ? modelDisplayName(selectedModelConfig) : '默认模型')}</span>
                     <StaffdeckIcon name="arrow" size={14} style={{ transform: 'rotate(90deg)' }} />
                   </button>
                 </DropdownMenuTrigger>
