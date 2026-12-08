@@ -41,7 +41,7 @@ def test_prepared_source_still_checks_sdk_and_node(tmp_path, monkeypatch):
     config = HarnessV3WorkerConfig(tmp_path / 'harness-engine', tmp_path / 'unused-home')
     config.bin_js.parent.mkdir(parents=True)
     config.bin_js.write_text('// built entry point')
-    with pytest.raises(EngineUnavailable, match='SDK not found'):
+    with pytest.raises(EngineUnavailable, match='StaffDeck execution service SDK is missing'):
         config.validate()
     config.sdk_src.mkdir(parents=True)
     monkeypatch.setattr('staffdeck_harness.bridge.worker.shutil.which', lambda _name: None)

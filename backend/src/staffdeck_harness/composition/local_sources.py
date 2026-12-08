@@ -7,6 +7,13 @@ from staffdeck_harness.contracts.errors import ModuleSdkError, PermissionDenied
 from staffdeck_harness.contracts.sources import ResourceDescriptor
 
 
+def _shared_twin_conversation(ref, user_id) -> bool:
+    return bool(
+        user_id and ref.attributes.get("personal_twin") is True
+        and user_id != ref.attributes.get("owner_user_id")
+    )
+
+
 class LocalStaffSource:
     def __init__(self, db):
         self.db = db
@@ -14,7 +21,8 @@ class LocalStaffSource:
     def directory(self, context, *, authorization=""):
         from sqlmodel import select
         from app.db.models import AgentProfile, AgentUsage, User
-        from app.api.agents import agent_read, _bindings_by_agent, _agent_hidden_from_staffdeck
+        from app.api.agents import agent_read, shared_twin_read, _bindings_by_agent, _agent_hidden_from_staffdeck
+        from app.security.permissions import personal_twin_shared_with
         from staffdeck_harness.composition.projection import agent_ref
         from staffdeck_harness.security.oss_local import build_oss_local_profile
         from staffdeck_harness.modules.registry import peek_registry
@@ -37,10 +45,12 @@ class LocalStaffSource:
                 if profile.pep.authorize(identity, 'directory', action, agent_ref(row)).allowed]
             if 'view' not in actions:
                 continue
-            entries.append({'profile': agent_read(row, bindings.get(row.id, [])).model_dump(),
+            shared = personal_twin_shared_with(row, user.id)
+            directory_row = shared_twin_read(row) if shared else agent_read(row, bindings.get(row.id, []))
+            entries.append({'profile': directory_row.model_dump(),
                 'owner_user_id': (row.metadata_json or {}).get('owner_user_id'),
                 'public': (row.metadata_json or {}).get('published_to_gallery') is True,
-                'shared': False, 'added': row.id in added, 'allowed_actions': actions})
+                'shared': shared, 'added': row.id in added, 'allowed_actions': actions})
         return {'schema_version': 1, 'tenant_id': context.tenant_id, 'subject_user_id': context.user_id, 'entries': entries}
 
     def resource_timeline(self, context, *, authorization=""):
@@ -101,7 +111,11 @@ class LocalStaffSource:
     def resolve(self, context):
         from staffdeck_harness.composition.staff import project_staff
 
-        return project_staff(self.db, context.tenant_id, context.staff_id, include_sops=False)
+        staff = project_staff(self.db, context.tenant_id, context.staff_id, include_sops=False)
+        if _shared_twin_conversation(staff.ref, context.user_id):
+            # A conversation invitation delegates the working persona only.
+            return replace(staff, capabilities=(), channels=(), team=None, metadata={})
+        return staff
 
     def model(self, context, model_id=None, role="default"):
         from app.llm.model_config_resolver import resolve_model_config_for_runtime
@@ -119,6 +133,8 @@ class LocalSopSource:
         from app.agents.branching import get_agent
         from staffdeck_harness.composition.staff import _sops
 
+        if _shared_twin_conversation(staff.ref, context.user_id):
+            return ()
         agent = get_agent(self.db, context.tenant_id, staff.staff_id)
         return _sops(self.db, context.tenant_id, agent)
 

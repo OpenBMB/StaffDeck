@@ -1567,6 +1567,23 @@ def _process_inbound(
             chat_session = find_or_create_channel_session(
                 db, binding, user, current_agent_id, inbound.external_conv_id, inbound.text
             )
+        from staffdeck_harness.runtime.staff_directory import optional_staff_profile
+
+        staff = optional_staff_profile(db, binding.tenant_id, current_agent_id)
+        if staff and staff.ref.attributes.get("personal_twin") and (
+            inbound.is_group or staff.ref.attributes.get("owner_user_id") != user.id
+        ):
+            _stage_notice(
+                db, binding, inbound.external_conv_id, target,
+                "个人分身仅支持本人通过私聊交办。",
+                final_for_event=True,
+            )
+            event.status = "done"
+            event.processed_at = utc_now()
+            event.updated_at = utc_now()
+            db.add(event)
+            db.commit()
+            return False
         # 群聊回复投递到群会话，私聊投递到发言人
         chat_session.channel_target_json = target
         db.add(chat_session)

@@ -172,6 +172,41 @@ def test_problem_details_and_openapi_contract(monkeypatch) -> None:
     assert expected.issubset(schema["paths"])
 
 
+def test_public_cli_create_personal_twin_uses_private_owner_scope(monkeypatch) -> None:
+    client, engine, admin_token = _client(monkeypatch)
+    with Session(engine) as db:
+        member = User(
+            id="user_twin_owner",
+            tenant_id="tenant_api",
+            username="twin_owner",
+            role="member",
+            password_hash="x",
+        )
+        db.add(member)
+        db.commit()
+        credential = create_account_api_credential(
+            AccountAPICredentialCreateRequest(name="CLI personal twin"), member, db,
+        )
+
+    owner_headers = {"Authorization": f"Bearer {credential.api_key}"}
+    response = client.post("/agents", headers=owner_headers, json={
+        "name": "Personal twin",
+        "personal_twin": True,
+        "persona_prompt": "Summarize the handover using three short bullet points.",
+        "metadata": {"published_to_gallery": True, "shared_user_ids": ["user_api_admin"]},
+    })
+    assert response.status_code == 201, response.text
+    twin = response.json()
+    assert twin["metadata"]["personal_twin"] is True
+    assert twin["metadata"]["published_to_gallery"] is False
+    assert twin["metadata"]["shared_user_ids"] == []
+    assert twin["persona_prompt"] == "Summarize the handover using three short bullet points."
+    assert client.get(f"/agents/{twin['id']}", headers=owner_headers).status_code == 200
+    admin_key = _tenant_key(client, admin_token, ["agents:read"])
+    denied = client.get(f"/agents/{twin['id']}", headers={"Authorization": f"Bearer {admin_key}"})
+    assert denied.status_code in {403, 404}
+
+
 def test_api_key_scope_agent_boundary_and_idempotent_run(monkeypatch) -> None:
     client, engine, admin_token = _client(monkeypatch)
     tenant_key = _tenant_key(client, admin_token, ["agents:read", "runs:create", "runs:read"])

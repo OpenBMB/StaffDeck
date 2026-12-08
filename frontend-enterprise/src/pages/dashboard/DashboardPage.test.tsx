@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +46,70 @@ beforeEach(() => {
       dispatchEvent: () => false,
     })) as typeof window.matchMedia;
   }
+});
+
+it('lets the twin owner refresh the saved sources and review the profile before syncing', async () => {
+  const owner = { id: 'user-1', tenant_id: 'tenant_demo', username: 'demo', role: 'member' as const };
+  const link = 'https://example.feishu.cn/wiki/Abc12345';
+  const sources = [{ kind: 'feishu', title: '交接手册', url: link, revision: '1' }];
+  const twin = {
+    ...agent,
+    metadata: { owner_user_id: owner.id, personal_twin: true, personal_twin_learning: { sources } },
+  };
+  window.localStorage.setItem(ENTERPRISE_AGENT_STORAGE_KEY, twin.id);
+  const saves: unknown[] = [];
+  const preparations: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/enterprise/agents?')) return jsonResponse([twin]);
+    if (url.includes('/personal-twin/feishu?')) return jsonResponse({
+      connected: true, can_connect: true, name: 'Demo',
+      cloud: { enabled: true, documents: { [link]: { revision: '2', available: true } } },
+    });
+    if (url.endsWith(`/personal-twin/prepare?agent_id=${twin.id}`)) {
+      const preparation = JSON.parse(String(init?.body));
+      preparations.push(preparation);
+      return jsonResponse({
+        profile: { focus: '处理上线交接', habits: '先列风险', review_with_owner: '' },
+        workflows: [],
+        skills: [],
+        sources,
+        based_on: twin.updated_at,
+        auto_sync_cloud: preparation.auto_sync_cloud,
+      });
+    }
+    if (url.endsWith(`/agents/${twin.id}/personal-twin/sync`) && init?.method === 'PUT') {
+      const saved = JSON.parse(String(init.body));
+      saves.push(saved);
+      return jsonResponse(twin);
+    }
+    if (url.includes('/work-record')) return jsonResponse({ events: [] });
+    return jsonResponse([]);
+  }));
+  render(<I18nProvider><TooltipProvider><MemoryRouter>
+    <DashboardPage currentUser={owner} />
+  </MemoryRouter></TooltipProvider></I18nProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '同步自己' }));
+  expect(screen.getByText('交接手册')).toBeTruthy();
+  expect(await screen.findByText('云端有更新')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '读取工作资料' }));
+  const habits = await screen.findByLabelText<HTMLTextAreaElement>('做事和沟通习惯');
+  expect(habits.value).toBe('先列风险');
+  expect(preparations).toEqual([{
+    tenant_id: twin.tenant_id, files: [], feishu_urls: [link],
+    retained_local_titles: [], auto_sync_cloud: true, locale: 'zh-CN',
+  }]);
+  expect(saves).toEqual([]);
+  fireEvent.change(habits, { target: { value: '先列风险，再写接手人。' } });
+  fireEvent.click(screen.getByRole('button', { name: '确认同步' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(saves).toEqual([{
+    tenant_id: twin.tenant_id,
+    draft: {
+      profile: { focus: '处理上线交接', habits: '先列风险，再写接手人。', review_with_owner: '' },
+      workflows: [], skills: [], sources, based_on: twin.updated_at, auto_sync_cloud: true,
+    },
+  }]);
 });
 
 afterEach(() => {
@@ -206,6 +270,7 @@ describe('DashboardPage team scope compatibility', () => {
 
     // 团队作用域视为未选员工：页面回落到可用员工，正常渲染且不报 "Agent not found"。
     expect((await screen.findByText('小艾')).textContent).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '同步自己' })).toBeNull();
     await waitFor(() => expect(fetchedUrls.length).toBeGreaterThan(0));
     fetchedUrls.forEach((url) => {
       expect(url).not.toContain('agent_id=team');

@@ -1,0 +1,7 @@
+- id: cua-mcp-provider-windows
+  config:
+    agentPreset: ptc
+    screenshotTarget:
+      longEdge: 2048
+      maxBytes: 2097152
+    helperPath: !!js process.env.STAFFDECK_COMPUTER_USE_HELPER

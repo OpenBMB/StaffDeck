@@ -8,6 +8,9 @@ class Settings(BaseSettings):
     lark_cli_enabled: bool = True
     lark_cli_auto_install: bool = True
     lark_cli_binary_path: str = ""
+    dingtalk_cli_enabled: bool = True
+    dingtalk_cli_auto_install: bool = True
+    dingtalk_cli_binary_path: str = ""
     package_source_root: str = ''
     package_engine_root: str = ''
     package_state_dir: str = ''

@@ -72,3 +72,12 @@ API Key 可通过 `STAFFDECK_API_KEY` 注入，服务地址通过 `STAFFDECK_BAS
 
 等待超时、断网或 Ctrl+C 不会自动取消远程执行。按提示保留的运行编号查询状态，
 确认结果后再决定是否重试；不要重复提交可能已执行的业务操作。
+
+## 创建个人分身
+
+使用 `personal_twin` 创建个人分身，在 `persona_prompt` 中填写自己的做事规则。分身默认由创建者本人使用。
+
+```sh
+printf '%s\n' '{"name":"我的周报分身","personal_twin":true,"persona_prompt":"先列已完成的事项，再列下周计划。"}' \
+  | staffdeck agent create --json -
+```

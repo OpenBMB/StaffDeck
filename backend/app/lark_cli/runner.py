@@ -40,12 +40,10 @@ class LarkCliResult:
 
 
 def user_home_dir(tenant_id: str, user_key: str) -> Path:
-    home = (
-        paths.user_data_dir()
-        / "lark_cli"
-        / "homes"
-        / _safe_component(tenant_id)
-        / _safe_component(user_key)
+    home = _profile_path(
+        paths.user_data_dir() / "lark_cli" / "homes",
+        _safe_component(tenant_id),
+        _safe_component(user_key),
     )
     home.mkdir(parents=True, exist_ok=True)
     home.chmod(stat.S_IRWXU)
@@ -55,7 +53,7 @@ def user_home_dir(tenant_id: str, user_key: str) -> Path:
 def configured_app_ids(home: Path) -> set[str]:
     """config.json 中已配置的全部 appId（CLI 支持多 app，匹配任意一个即视为已配置）。"""
 
-    config_path = home / ".lark-cli" / "config.json"
+    config_path = _profile_path(home, ".lark-cli", "config.json")
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -142,7 +140,7 @@ def run_lark_cli(
 def process_environment(home: Path) -> dict[str, str]:
     """lark-cli 子进程的最小环境（background.py 的长驻进程也复用）。"""
 
-    tmp = home / "tmp"
+    tmp = _profile_path(home, "tmp")
     tmp.mkdir(exist_ok=True)
     env = {
         "HOME": str(home),
@@ -220,4 +218,20 @@ def _redact(text: str, secrets: tuple[str, ...]) -> str:
 
 def _safe_component(value: str) -> str:
     text = _SAFE_KEY_PATTERN.sub("_", str(value or "").strip()) or "default"
-    return text[:80]
+    component = text[:80]
+    if component in {".", ".."}:
+        raise LarkCliRunError("LARK_CLI_PROFILE_INVALID", "飞书账号配置路径无效。")
+    return component
+
+
+def _profile_path(base: Path, *parts: str) -> Path:
+    """Resolve a managed profile path without allowing aliases to another profile."""
+    try:
+        root = base.resolve()
+        requested = root.joinpath(*parts)
+        resolved = requested.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise LarkCliRunError("LARK_CLI_PROFILE_INVALID", "飞书账号配置路径无效。") from exc
+    if resolved == root or not resolved.is_relative_to(root) or resolved != requested:
+        raise LarkCliRunError("LARK_CLI_PROFILE_INVALID", "飞书账号配置路径无效。")
+    return resolved

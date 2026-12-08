@@ -211,4 +211,4 @@ def _kill_pid(pid: int) -> None:
         except (ProcessLookupError, PermissionError):
             pass
     with contextlib.suppress(OSError):
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, signal.SIGKILL if os.name == "posix" else signal.SIGTERM)

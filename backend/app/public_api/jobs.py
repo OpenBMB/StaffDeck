@@ -28,6 +28,7 @@ from app.public_api.auth import PublicPrincipal, get_public_principal
 from app.public_api.errors import PublicAPIError
 from app.public_api.schemas import JobRead
 from app.public_api.runtime import enqueue, maintenance_sessions
+from staffdeck_harness.public_output import public_runtime_output
 from staffdeck_harness.runtime.services import runtime_services
 from app.public_api.webhooks import (
     enqueue_webhook_deliveries,
@@ -68,7 +69,7 @@ def job_read(row: APIJob, db: Session | None = None) -> JobRead:
         agent_id=row.agent_id,
         session_id=row.session_id,
         retryable=row.retryable,
-        error=dict(row.error_json or {}),
+        error=public_runtime_output(row.error_json or {}),
         created_at=row.created_at,
         started_at=row.started_at,
         finished_at=row.finished_at,
@@ -485,7 +486,7 @@ def run_job(job_id: str, *, data_services=None) -> None:
             code = "JOB_HANDLER_MISSING" if str(exc).startswith("JOB_HANDLER_MISSING:") else "JOB_EXECUTION_FAILED"
             if isinstance(exc, PublicAPIError):
                 code = exc.code
-            error = {"code": code, "message": str(exc)[:2000]}
+            error = public_runtime_output({"code": code, "message": str(exc)[:2000]})
             terminal = _terminalize_job(
                 db,
                 job,
@@ -559,7 +560,7 @@ def get_job_result(
     return {
         "job": job_read(row, db).model_dump(mode="json"),
         "result": dict(row.result_json or {}),
-        "error": dict(row.error_json or {}),
+        "error": public_runtime_output(row.error_json or {}),
     }
 
 
@@ -624,7 +625,7 @@ def stream_job_events(
                 ).all()
                 for item in rows:
                     cursor = item.sequence
-                    data = json.dumps(item.data_json or {}, ensure_ascii=False)
+                    data = json.dumps(public_runtime_output(item.data_json or {}), ensure_ascii=False)
                     yield f"id: {item.sequence}\nevent: {item.event_type}\ndata: {data}\n\n"
                 if current.status in {"succeeded", "failed", "cancelled"} and not rows:
                     return

@@ -67,18 +67,11 @@ jobs:
           npm install --global pnpm@11.7.0
           python prepare.py --without-backend
 
-      - name: macOS tools
-        if: startsWith(matrix.os, 'macos')
-        run: brew install create-dmg
-
       - name: Configure macOS signing
         if: startsWith(matrix.os, 'macos') && github.event_name != 'pull_request'
         env:
           MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
           MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           MAC_SIGN_ID: ${{ secrets.MAC_SIGN_ID }}
           KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
@@ -86,14 +79,8 @@ jobs:
             echo "macOS signing secrets not configured; build will use ad-hoc signing."
             exit 0
           fi
-          missing=()
-          for secret_name in MAC_CERT_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
-            if [ -z "${!secret_name}" ]; then
-              missing+=("$secret_name")
-            fi
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "Missing macOS signing secret(s): ${missing[*]}" >&2
+          if [ -z "$MAC_CERT_PASSWORD" ]; then
+            echo "Missing macOS signing secret: MAC_CERT_PASSWORD" >&2
             exit 1
           fi
           KEYCHAIN_PATH="$RUNNER_TEMP/staffdeck-signing.keychain-db"
@@ -111,11 +98,6 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN_PATH"
-          xcrun notarytool store-credentials staffdeck-notary \
-            --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" \
-            --keychain "$KEYCHAIN_PATH"
           if [ -z "$MAC_SIGN_ID" ]; then
             MAC_SIGN_ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F '"' '/Developer ID Application/ { print $2; exit }')"
           fi
@@ -124,6 +106,26 @@ jobs:
             exit 1
           fi
           echo "MAC_SIGN_ID=$MAC_SIGN_ID" >> "$GITHUB_ENV"
+
+      - name: Configure macOS notarization for tagged releases
+        if: startsWith(matrix.os, 'macos') && startsWith(github.ref, 'refs/tags/') && env.MAC_SIGN_ID != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          for secret_name in APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [ -z "${!secret_name}" ]; then
+              echo "Missing macOS notarization secret: $secret_name" >&2
+              exit 1
+            fi
+          done
+          KEYCHAIN_PATH="$RUNNER_TEMP/staffdeck-signing.keychain-db"
+          xcrun notarytool store-credentials staffdeck-notary \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --keychain "$KEYCHAIN_PATH"
           echo "NOTARY_PROFILE=staffdeck-notary" >> "$GITHUB_ENV"
           echo "NOTARY_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
 
@@ -131,7 +133,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev build-essential libfuse2
+          sudo apt-get install -y ruby ruby-dev build-essential libfuse2 libx11-dev libxcomposite-dev libxtst-dev libxkbcommon-dev
           sudo gem install --no-document fpm
           wget -O appimagetool https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
@@ -140,13 +142,20 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install innosetup -y
 
+      - uses: actions/setup-dotnet@v5
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Build
+        id: qa_package_build
         env:
           STAFFDECK_MACOS_ARCH: ${{ matrix.macos_arch }}
           SKIP_FRONTEND: "1"
         run: ${{ matrix.script }}
 
       - name: Native OSS login and CLI acceptance
+        if: github.event_name == 'pull_request'
         timeout-minutes: 18
         shell: bash
         run: |
@@ -157,6 +166,29 @@ jobs:
           else
             python packaging/smoke_oss.py --server packaging/out/staffdeck/staffdeck --cli packaging/out/staffdeck/staffdeck-cli --restart-with-cli
           fi
+
+      - name: Test the macOS and Linux installers
+        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        timeout-minutes: 28
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get install -y xvfb xauth python3-tk
+            python -m pip install -e 'backend[dev]' pillow
+            XDG_SESSION_TYPE=x11 xvfb-run -a python packaging/qa_install_and_test.py
+          else
+            python packaging/qa_install_and_test.py
+          fi
+
+      - name: Test the Windows installer in the native shell
+        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        timeout-minutes: 28
+        shell: pwsh
+        run: |
+          python -m pip install -e 'backend[dev]' pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/qa_install_and_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows general-skill smoke (python runtime)
         if: runner.os == 'Windows'
@@ -211,9 +243,11 @@ jobs:
         run: python packaging/source_release.py --version "$VERSION" --output packaging/out
 
       - uses: actions/upload-artifact@v7
+        if: always() && steps.qa_package_build.outcome == 'success'
         with:
           name: staffdeck-${{ matrix.os }}
           path: packaging/out/StaffDeck-*
+          if-no-files-found: error
 
   release:
     needs: build

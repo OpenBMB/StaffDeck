@@ -1619,6 +1619,11 @@ export default function ChannelsPage({
                 ? '命名接入'
                 : '选择绑定对象'}
           </DialogTitle>
+          {createStep === 'agent' && createChannel === 'feishu' && (
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+              飞书机器人收到消息后，会交给这里选中的数字员工或团队处理。
+            </p>
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {createStep === 'channel' ? (
               channelMetas.length === 0 ? (

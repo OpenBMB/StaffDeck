@@ -140,10 +140,13 @@ class ModelGateway:
         try:
             adapter = adapter_for(client)
         except Exception as exc:  # noqa: BLE001 — unknown protocol / client missing its SDK handle
-            return _error(400, "UNSUPPORTED_PROTOCOL", f"Harness v3 无法使用该模型协议：{exc}")
+            return _error(400, "UNSUPPORTED_PROTOCOL", f"StaffDeck 执行服务无法使用该模型协议：{exc}")
 
         wire = self._wire_request(client, model_config, body)
-        wire["messages"] = _vision_messages(wire["messages"], getattr(act.host, "image_payloads", ()))
+        wire["messages"] = _vision_messages(wire["messages"], (
+            *getattr(act.host, "image_payloads", ()),
+            *getattr(act.host, "computer_use_images", ()),
+        ))
         # 净化发生在 _wire_request 里，这里只记录"净化前有几条畸形 arguments"，
         # 让 llm_call_* 事件能直接指出是哪一步的历史被污染过。
         from app.llm.protocol_drivers import count_invalid_tool_call_arguments

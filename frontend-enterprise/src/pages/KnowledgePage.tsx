@@ -20,7 +20,7 @@ import {
 import type { HTMLAttributes, ReactNode } from 'react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Copy } from 'lucide-react';
+import { BookOpen, Copy, Network, Search } from 'lucide-react';
 import { api, ApiError, TENANT_ID } from '../api/client';
 import { loadEmployeeDirectory } from '../api/employee-directory';
 import { isEnterpriseAdmin, type EnterpriseAuthUser } from '../auth';
@@ -37,7 +37,6 @@ import KnowledgeGraphCanvas from '@/components/KnowledgeGraphCanvas';
 import { ModelConfigDropdown } from '@/components/ModelConfigDropdown';
 import { Paginator } from '@/components/Paginator';
 import { ResourceImportDialog } from '@/components/ResourceImportDialog';
-import { StatCard } from '@/components/StatCard';
 import {
   Accordion,
   AccordionContent,
@@ -58,12 +57,16 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea,
 } from '@/components/ui';
 import { Button as UIButton } from '@/components/ui/button';
 import { notify } from '@/components/ui/app-toast';
 import { cn } from '@/lib/utils';
-import { DIALOG_CANCEL_BUTTON_CLASS, DIALOG_FOOTER_CLASS, DIALOG_PRIMARY_BUTTON_CLASS, MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_ITEM_DANGER_CLASS, MOBILE_CARD_CLASS, OUTLINE_ACTION_BUTTON_CLASS, OUTLINE_ACTION_BUTTON_SM_CLASS, SEARCH_COMBO_BUTTON_CLASS, SEARCH_COMBO_CLASS, SEARCH_COMBO_INPUT_CLASS, SELECT_TRIGGER_CLASS } from '@/lib/enterprise-ui';
+import { DIALOG_CANCEL_BUTTON_CLASS, DIALOG_FOOTER_CLASS, DIALOG_PRIMARY_BUTTON_CLASS, MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_ITEM_DANGER_CLASS, OUTLINE_ACTION_BUTTON_SM_CLASS, SEARCH_COMBO_BUTTON_CLASS, SEARCH_COMBO_CLASS, SEARCH_COMBO_INPUT_CLASS, SELECT_TRIGGER_CLASS } from '@/lib/enterprise-ui';
 import {
   clearSharedAgentScope,
   emitAgentScopeChange,
@@ -74,7 +77,6 @@ import {
 import IconAdd from '../assets/icons/add.svg?react';
 import IconChevronDown from '../assets/icons/chevron-down.svg?react';
 import IconClear from '../assets/icons/field-clear.svg?react';
-import IconFolder from '../assets/icons/cap-folder.svg?react';
 import IconRefresh from '../assets/icons/refresh.svg?react';
 import IconSearch from '../assets/icons/search.svg?react';
 import {
@@ -87,6 +89,7 @@ import {
 import { useClientPagination } from '../hooks/useClientPagination';
 import { renderMarkdownBlocks } from './chat/chatHelpers';
 import { getDateLocale } from '@/i18n';
+import './knowledge-workspace.css';
 import type {
   CapabilityScope,
   KnowledgeBaseRead,
@@ -258,6 +261,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
     }
     return visibleKnowledgeBases[0] || null;
   }, [knowledgeBaseFilter, selectedDocument, visibleKnowledgeBases]);
+  const selectedBaseCreator = selectedKnowledgeBase ? resourceCreatorName(selectedKnowledgeBase) : '';
   const filteredKnowledgeBases = useMemo(() => {
     const query = documentSearch.trim().toLowerCase();
     if (!query) return visibleKnowledgeBases;
@@ -288,8 +292,6 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
 
   const stats = useMemo(() => ({
     total: visibleKnowledgeBases.length,
-    active: visibleKnowledgeBases.filter((item) => item.status === 'active' || item.status === 'published').length,
-    archived: visibleKnowledgeBases.filter((item) => item.status === 'archived').length,
     documents: visibleKnowledgeBases.reduce((sum, item) => sum + (item.document_count || 0), 0),
   }), [visibleKnowledgeBases]);
 
@@ -1036,287 +1038,210 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
     );
   }
 
-  const knowledgeBaseColumns: DataTableColumn<KnowledgeBaseRead>[] = [
-    {
-      key: 'name',
-      title: '名称',
-      render: (row) => (
-        <div className="min-w-0">
-          <strong className="block truncate text-[13px] font-medium text-[#18181a]">{row.name}</strong>
-          {row.description ? (
-            <span className="mt-[2px] block truncate text-[12px] text-[#858b9c]">{row.description}</span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      title: '状态',
-      width: 100,
-      render: (row) => statusTag(row.status),
-    },
-    {
-      key: 'capability_scope',
-      title: '能力范围',
-      width: 105,
-      render: (row) => <CapabilityScopeBadge value={row.capability_scope} />,
-    },
-    {
-      key: 'creator',
-      title: '创建者',
-      width: 120,
-      render: (row) => (
-        <span className="block truncate text-[#858b9c]" title={resourceCreatorName(row)}>
-          {resourceCreatorName(row) || '-'}
-        </span>
-      ),
-    },
-    {
-      key: 'content_stats',
-      title: '版本与内容',
-      width: 260,
-      className: 'whitespace-normal',
-      render: (row) => (
-        <div className="flex min-w-0 flex-wrap items-center gap-[6px]">
-          {row.version ? <KTag>v{row.version}</KTag> : <KTag>无版本</KTag>}
-          <KTag>{row.document_count ?? 0} 文档</KTag>
-          <KTag>{row.bucket_count ?? 0} 目录</KTag>
-          <KTag>{row.chunk_count ?? 0} 引用</KTag>
-        </div>
-      ),
-    },
-    {
-      key: 'actions',
-      title: '操作',
-      width: 70,
-      align: 'right',
-      render: (row) => renderKnowledgeBaseActions(row),
-    },
-  ];
-
-  const renderMobileKnowledgeBaseCard = (item: KnowledgeBaseRead) => (
-    <article
-      className={cn(
-        MOBILE_CARD_CLASS,
-        'cursor-pointer',
-        selectedKnowledgeBase?.id === item.id && 'ring-2 ring-[#18181a]',
-      )}
-      key={item.id}
-      onClick={() => selectKnowledgeBase(item.id)}
-    >
-      <div className="flex min-w-0 items-start justify-between gap-[10px]">
-        <div className="min-w-0">
-          <strong className="block truncate text-[14px] font-semibold text-[#18181a]">{item.name}</strong>
-          <span className="mt-[2px] block truncate text-[12px] text-[#858b9c]">{item.description || '未填写描述'}</span>
-          <span className="mt-[2px] block truncate text-[12px] text-[#858b9c]">创建者：{resourceCreatorName(item) || '-'}</span>
-        </div>
-        <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-          {renderKnowledgeBaseActions(item)}
-        </span>
-      </div>
-      <div className="mt-[10px] flex flex-wrap items-center gap-[6px]">
-        {statusTag(item.status)}
-        <CapabilityScopeBadge value={item.capability_scope} />
-        {item.version ? <KTag>v{item.version}</KTag> : null}
-        <KTag>{item.document_count} 文档</KTag>
-        <KTag>{item.bucket_count} 目录</KTag>
-        <KTag>{item.chunk_count} 引用</KTag>
-      </div>
-    </article>
-  );
-
   if (!agentScopeLoaded) return <CapabilityScopeLoading />;
 
   return (
-    <div className="min-h-full box-border px-[48px] pt-[32px] pb-[43px] max-[900px]:px-[16px]" aria-busy={loading}>
-      <AppHeader
-        onLogout={onLogout}
-        userName={currentUser?.username}
-        title={pageTitle}
-        description={isOverallAgent
-          ? '维护知识库广场中的知识库、知识图谱与检索调试。'
-          : '维护当前数字员工的知识库、知识图谱与检索调试。'}
-      />
+    <div className="min-h-full px-8 py-8 max-[900px]:px-4" aria-busy={loading}>
+      <AppHeader onLogout={onLogout} userName={currentUser?.username} title={pageTitle} />
 
-      <div className="mt-[20px] mb-[16px] flex flex-wrap items-center justify-end gap-[12px]">
-        <UIButton
-          variant="outline"
-          onClick={() => void refresh()}
-          disabled={loading}
-          className={OUTLINE_ACTION_BUTTON_CLASS}
-        >
-          <IconRefresh className={cn('size-[14px]', loading && 'animate-spin')} />
-          刷新
-        </UIButton>
-        {canManageCurrentScope && (
-          <DropdownMenu>
-            <DropdownMenuTrigger data-guide-target="knowledge-create" className="flex h-[34px] items-center gap-[4px] rounded-[10px] bg-[#18181a] px-[20px] text-[12px] font-normal text-white outline-none transition-colors hover:bg-[#303030]">
-              <IconAdd className="size-[14px]" />
-              新增
-              <IconChevronDown className="size-[12px]" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className={MENU_CONTENT_CLASS}>
-              <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('blank')}>
-                <FileAddOutlined />
-                新建知识库
-              </DropdownMenuItem>
-              <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('okf')}>
-                <FileMarkdownOutlined />
-                导入知识库备份包
-              </DropdownMenuItem>
-              {!isOverallAgent && (
-                <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('plaza')}>
-                  <Copy />
-                  从广场复制
-                </DropdownMenuItem>
-              )}
-              {!isOverallAgent && (
-                <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('employee')}>
-                  <TeamOutlined />
-                  从数字员工复制
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-[24px] rounded-[20px_20px_0_0] bg-white p-[18px_18px_24px_18px] shadow-[0_-4px_16px_0_rgba(0,0,0,0.05)]">
-        {Object.keys(panelErrors).length > 0 && (
-          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            <p>部分数据加载失败，其他模块仍可使用</p>
-            {Object.entries(panelErrors).map(([key, message]) => <p key={key}>{key === 'bases' ? '知识库' : '文档'}：{message}</p>)}
-          </div>
-        )}
-        <div className="flex flex-wrap items-stretch gap-[20px]" aria-label="知识库统计">
-          <StatCard label="知识库总数" value={panelState.bases === 'ready' ? stats.total : '—'} />
-          <StatCard label="已上线" value={panelState.bases === 'ready' ? stats.active : '—'} tone="green" />
-          <StatCard label="已下线" value={panelState.bases === 'ready' ? stats.archived : '—'} />
-          <StatCard label="文档总数" value={panelState.documents === 'ready' ? stats.documents : '—'} />
-        </div>
-
-        <div className="flex flex-col gap-[18px]">
-          <div className="flex items-center gap-[6px] px-[12px] text-[#757f9c]">
-            <IconFolder className="size-[14px] shrink-0" />
-            <span className="text-[14px] font-normal leading-none">{listLabel}</span>
-          </div>
-
-          <label className="flex h-[34px] w-[300px] max-w-full items-center gap-[8px] overflow-hidden rounded-[10px] border-[0.5px] border-[#e3e7f1] bg-white px-[12px] transition-colors focus-within:border-[#18181a]">
-            <IconSearch className="size-[14px] shrink-0 text-[#858b9c]" />
+      <main className="knowledge-workspace mx-auto mt-6 w-full max-w-[1280px]">
+        <div className="knowledge-workspace-toolbar">
+          <label className="flex h-10 min-w-0 items-center gap-2.5 rounded-[10px] border border-[#dce7e3] bg-white px-3 focus-within:border-[#529789]">
+            <IconSearch className="size-4 shrink-0 text-[#5b756d]" />
             <input
               autoComplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
               data-bwignore="true"
               value={documentSearch}
-              placeholder="搜索知识库名称、描述、状态或版本"
+              placeholder="搜索知识库"
+              aria-label="搜索知识库"
               onChange={(event) => setDocumentSearch(event.target.value)}
-              className="h-full min-w-0 flex-1 bg-transparent text-[12px] text-[#17191f] outline-none placeholder:text-[#c0c6d4]"
+              className="h-full min-w-0 flex-1 bg-transparent text-sm text-[#172e2b] outline-none"
             />
             {documentSearch && (
-              <button
-                type="button"
-                aria-label="清除搜索"
-                onClick={() => setDocumentSearch('')}
-                className="grid size-[16px] shrink-0 place-items-center text-[#c0c6d4] hover:text-[#858b9c]"
-              >
-                <IconClear className="size-[14px]" />
+              <button type="button" aria-label="清除搜索" onClick={() => setDocumentSearch('')} className="grid size-6 shrink-0 place-items-center rounded text-[#536761] hover:bg-[#edf5f1]">
+                <IconClear className="size-4" />
               </button>
             )}
           </label>
-
-          <div className="grid gap-[10px] md:hidden">
-            {filteredKnowledgeBases.length ? (
-              pagination.pagedItems.map(renderMobileKnowledgeBaseCard)
-            ) : (
-              <div className="py-[40px] text-center text-[13px] text-[#858b9c]">{listEmptyText}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <UIButton variant="outline" size="icon" onClick={() => void refresh()} disabled={loading} title="刷新" aria-label="刷新" className="size-10 border-[#dce7e3] text-[#4b635d]">
+              <IconRefresh className={cn('size-4', loading && 'animate-spin')} />
+            </UIButton>
+            {canManageCurrentScope && (
+              <DropdownMenu>
+                <DropdownMenuTrigger data-guide-target="knowledge-create" className="flex h-10 items-center gap-2 rounded-[9px] bg-[#164a43] px-4 text-sm font-medium text-white transition-colors hover:bg-[#236258] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#164a43]">
+                  <IconAdd className="size-4" />
+                  新增
+                  <IconChevronDown className="size-3" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className={MENU_CONTENT_CLASS}>
+                  <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('blank')}>
+                    <FileAddOutlined />新建知识库
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('okf')}>
+                    <FileMarkdownOutlined />导入知识库备份包
+                  </DropdownMenuItem>
+                  {!isOverallAgent && (
+                    <>
+                      <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('plaza')}>
+                        <Copy />从广场复制
+                      </DropdownMenuItem>
+                      <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => handleCreateAction('employee')}>
+                        <TeamOutlined />从数字员工复制
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </div>
-
-          <div className="hidden md:block">
-            <DataTable
-              aria-label="知识库列表"
-              columns={knowledgeBaseColumns}
-              data={pagination.pagedItems}
-              rowKey={(row) => row.id}
-              loading={loading}
-              emptyText={listEmptyText}
-              onRowClick={(row) => selectKnowledgeBase(row.id)}
-            />
-          </div>
-
-          {filteredKnowledgeBases.length > 0 && (
-            <Paginator
-              page={pagination.page}
-              pageCount={pagination.pageCount}
-              onChange={pagination.setPage}
-            />
-          )}
         </div>
-      </div>
 
-      <div className="mt-[16px] flex flex-col gap-[16px]">
-        <KCard title="知识图谱">
-          {!selectedDocument ? (
-            <EmptyState description="选择知识库后查看文档卡片、知识索引和知识图谱" />
-          ) : (
-            <目录索引Overview
-              document={selectedDocument}
-              knowledgeBase={selectedKnowledgeBase}
-              buckets={buckets}
-              okfConcepts={okfConcepts}
-              canEdit={canManageCurrentScope}
-              onEditDocument={openEditDocument}
-              onEditBucket={openBucketEditor}
-              onViewConcept={openConceptViewer}
-              onEditConcept={openConceptEditor}
-            />
-          )}
-        </KCard>
-
-        <KCard title="渐进检索调试">
-          <div className="flex w-full flex-col gap-[14px]">
-            <div className="flex flex-wrap items-center gap-[10px]">
-              <label className={cn(SEARCH_COMBO_CLASS, 'min-w-[280px] flex-1 max-w-[560px]')}>
-                <input
-                  autoComplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  className={SEARCH_COMBO_INPUT_CLASS}
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void runKnowledgeSearch();
-                    }
-                  }}
-                  placeholder="输入知识问题"
-                />
-                <button
-                  type="button"
-                  className={SEARCH_COMBO_BUTTON_CLASS}
-                  disabled={searchLoading}
-                  onClick={() => void runKnowledgeSearch()}
-                >
-                  {searchLoading ? '检索中…' : '检索'}
-                </button>
-              </label>
-              <ModelConfigDropdown
-                models={modelConfigs}
-                value={selectedSearchModelId}
-                onChange={(modelId) => {
-                  setSelectedSearchModelId(modelId);
-                  window.localStorage.setItem(`${KNOWLEDGE_SEARCH_MODEL_STORAGE_KEY}:${TENANT_ID}`, modelId);
-                }}
-                buttonClassName="h-[34px]"
-              />
-            </div>
-            <KnowledgeSearchDebug result={searchResult} loading={searchLoading} />
+        {Object.keys(panelErrors).length > 0 && (
+          <div role="alert" className="mb-4 rounded-xl border border-[#ead9c4] bg-[#fff8ef] p-3 text-sm text-[#80421e]">
+            {Object.entries(panelErrors).map(([key, message]) => <p key={key}>{key === 'bases' ? '知识库' : '文档'}：{message}</p>)}
           </div>
-        </KCard>
-      </div>
+        )}
+        <div className="knowledge-workspace-grid">
+          <section className="knowledge-workspace-panel" aria-labelledby="knowledge-library-heading">
+            <header className="border-b border-[#e5eeea] bg-[#f5f9f7] px-4 py-4">
+              <h2 id="knowledge-library-heading" className="text-[15px] font-semibold text-[#172e2b]">{listLabel}</h2>
+              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#536761]" aria-label="知识库统计">
+                <span>{panelState.bases === 'ready' ? stats.total : '—'} 知识库</span>
+                <span>{panelState.documents === 'ready' ? stats.documents : '—'} 文档</span>
+              </div>
+            </header>
+            {pagination.pagedItems.length > 0 ? (
+              <ul className="m-0 list-none divide-y divide-[#e8eeec] p-0">
+                {pagination.pagedItems.map((item) => {
+                  const selected = selectedKnowledgeBase?.id === item.id;
+                  return (
+                    <li key={item.id} className={cn('flex min-w-0 items-center gap-1 px-2', selected && 'bg-[#edf6f2]')}>
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => selectKnowledgeBase(item.id)}
+                        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-3.5 text-left hover:bg-[#f3f8f6] focus-visible:outline-2 focus-visible:outline-[#286055]"
+                      >
+                        <span className={cn('grid size-9 shrink-0 place-items-center rounded-[9px]', selected ? 'bg-[#164a43] text-white' : 'bg-[#edf5f1] text-[#37685d]')} aria-hidden="true">
+                          <BookOpen size={17} />
+                        </span>
+                        <span className="min-w-0">
+                          <strong className="block truncate text-sm font-semibold text-[#172e2b]" title={item.name}>{item.name}</strong>
+                          <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#536761]">
+                            {statusTag(item.status)}
+                            <span>{item.document_count ?? 0} 文档</span>
+                          </span>
+                        </span>
+                      </button>
+                      <span className="shrink-0">{renderKnowledgeBaseActions(item)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="m-0 px-4 py-8 text-center text-sm text-[#536761]">
+                {documentSearch && panelState.bases === 'ready' ? '没有匹配的知识库' : listEmptyText}
+              </p>
+            )}
+            {pagination.pageCount > 1 && (
+              <div className="border-t border-[#e5eeea] py-2">
+                <Paginator page={pagination.page} pageCount={pagination.pageCount} onChange={pagination.setPage} />
+              </div>
+            )}
+          </section>
+
+          <section className="knowledge-workspace-panel" aria-label="知识库详情">
+            <header className="border-b border-[#e5eeea] bg-[#f5f9f7] px-5 py-4 max-sm:px-4">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <h2 className="min-w-0 break-words text-lg font-semibold leading-tight text-[#172e2b]">
+                  {selectedKnowledgeBase?.name || '知识库详情'}
+                </h2>
+                {selectedKnowledgeBase && <CapabilityScopeBadge value={selectedKnowledgeBase.capability_scope} />}
+              </div>
+              {selectedKnowledgeBase?.description && (
+                <p className="mt-1.5 text-xs leading-relaxed text-[#536761]">
+                  {selectedKnowledgeBase.description}
+                </p>
+              )}
+              {selectedKnowledgeBase && (selectedBaseCreator || selectedKnowledgeBase.version) && (
+                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#536761]">
+                  {selectedBaseCreator && <span>创建者 {selectedBaseCreator}</span>}
+                  {selectedKnowledgeBase.version && (
+                    <span title={selectedKnowledgeBase.version}>
+                      版本 {selectedKnowledgeBase.version.split('-branch.')[0]}
+                    </span>
+                  )}
+                </div>
+              )}
+            </header>
+            <Tabs defaultValue="contents" className="gap-0">
+              <TabsList variant="line" aria-label="知识库详情" className="ml-4 mt-2 h-10 max-w-[calc(100%-2rem)]">
+                <TabsTrigger value="contents" className="px-2.5 text-[#536761] data-active:text-[#164a43] after:bg-[#286055]">
+                  <Network size={16} aria-hidden="true" />资料与图谱
+                </TabsTrigger>
+                <TabsTrigger value="search" className="px-2.5 text-[#536761] data-active:text-[#164a43] after:bg-[#286055]">
+                  <Search size={16} aria-hidden="true" />检索调试
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="contents" className="min-w-0 px-5 pt-5 pb-5 max-sm:px-3">
+                {!selectedDocument ? (
+                  <EmptyState description={selectedKnowledgeBase ? '此知识库还没有文档' : '选择知识库后查看文档卡片、知识索引和知识图谱'} />
+                ) : (
+                  <目录索引Overview
+                    document={selectedDocument}
+                    knowledgeBase={selectedKnowledgeBase}
+                    buckets={buckets}
+                    okfConcepts={okfConcepts}
+                    canEdit={canManageCurrentScope}
+                    onEditDocument={openEditDocument}
+                    onEditBucket={openBucketEditor}
+                    onViewConcept={openConceptViewer}
+                    onEditConcept={openConceptEditor}
+                  />
+                )}
+              </TabsContent>
+              <TabsContent value="search" className="min-w-0 space-y-3 px-5 pt-5 pb-5 max-sm:px-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className={cn(SEARCH_COMBO_CLASS, 'min-w-[min(100%,240px)] flex-1 max-w-[560px]')}>
+                    <input
+                      autoComplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      className={SEARCH_COMBO_INPUT_CLASS}
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void runKnowledgeSearch();
+                        }
+                      }}
+                      placeholder="输入知识问题"
+                    />
+                    <button type="button" className={SEARCH_COMBO_BUTTON_CLASS} disabled={searchLoading} onClick={() => void runKnowledgeSearch()}>
+                      {searchLoading ? '检索中…' : '检索'}
+                    </button>
+                  </label>
+                  <ModelConfigDropdown
+                    models={modelConfigs}
+                    value={selectedSearchModelId}
+                    onChange={(modelId) => {
+                      setSelectedSearchModelId(modelId);
+                      window.localStorage.setItem(`${KNOWLEDGE_SEARCH_MODEL_STORAGE_KEY}:${TENANT_ID}`, modelId);
+                    }}
+                    buttonClassName="h-[34px]"
+                  />
+                </div>
+                <KnowledgeSearchDebug result={searchResult} loading={searchLoading} />
+              </TabsContent>
+            </Tabs>
+          </section>
+        </div>
+      </main>
 
       <ResourceImportDialog
         open={importOpen}
@@ -1747,6 +1672,9 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
   const [jobs, setJobs] = useState<Record<string, KnowledgeIngestJobRead>>({});
   const [agentId, setAgentId] = useState(readEmployeeScope);
   const [agentScopeLoaded, setAgentScopeLoaded] = useState(false);
+  const [personalTwinIds, setPersonalTwinIds] = useState<string[]>([]);
+  const [feishuUrl, setFeishuUrl] = useState('');
+  const [importingFeishu, setImportingFeishu] = useState(false);
   const [checkedDiscoveryJobIds, setCheckedDiscoveryJobIds] = useState<string[]>([]);
   const [pendingDiscoveries, setPendingDiscoveries] = useState<KnowledgeDiscoveryRead[]>([]);
   const [discoveryModalOpen, setDiscoveryModalOpen] = useState(false);
@@ -1772,6 +1700,9 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
     loadEmployeeDirectory()
       .then((agentRows) => {
         if (!active) return;
+        setPersonalTwinIds(agentRows
+          .filter((agent) => agent.metadata?.personal_twin === true)
+          .map((agent) => agent.id));
         const resolvedAgentId = resolveKnowledgeAgentScope(agentRows, currentUser, agentId);
         if (resolvedAgentId !== agentId) {
           if (resolvedAgentId) {
@@ -1887,6 +1818,26 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       notify.success('已创建知识库和入库任务');
     } catch (error) {
       notify.error(error instanceof Error ? error.message : '上传失败');
+    }
+  }
+
+  async function importFeishu() {
+    if (!feishuUrl.trim() || importingFeishu || !personalTwinIds.includes(agentId)) return;
+    const toastOptions = { id: 'personal-twin-feishu-import' };
+    setImportingFeishu(true);
+    try {
+      const job = await api.post<KnowledgeIngestJobRead>(
+        `/api/enterprise/knowledge/documents/feishu?agent_id=${encodeURIComponent(agentId)}`,
+        { tenant_id: TENANT_ID, url: feishuUrl.trim(), capability_scope: capabilityScope },
+      );
+      setJobs((prev) => ({ ...prev, [job.id]: job }));
+      setFeishuUrl('');
+      void refreshKnowledgeBases();
+      notify.success('已开始导入飞书文档', toastOptions);
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : '导入飞书文档失败', toastOptions);
+    } finally {
+      setImportingFeishu(false);
     }
   }
 
@@ -2007,6 +1958,32 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
             </div>
           </div>
         </FileDropzone>
+        {agentScopeLoaded && personalTwinIds.includes(agentId) && (
+          <form
+            className="flex flex-col gap-2 border-t border-border pt-4"
+            onSubmit={(event) => { event.preventDefault(); void importFeishu(); }}
+          >
+            <label className="text-sm font-semibold" htmlFor="personal-twin-feishu-url">
+              导入飞书文档
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                id="personal-twin-feishu-url"
+                className="min-w-52 flex-1"
+                type="url"
+                maxLength={2048}
+                value={feishuUrl}
+                onChange={(event) => setFeishuUrl(event.target.value)}
+              />
+              <UIButton type="submit" disabled={importingFeishu || !feishuUrl.trim()}>
+                {importingFeishu ? '正在读取飞书文档' : '导入'}
+              </UIButton>
+            </div>
+            <span className="text-xs text-muted-foreground">
+              粘贴云文档或知识库文档链接。使用你在 StaffDeck 中已授权的飞书账号读取正文。
+            </span>
+          </form>
+        )}
         </KCard>
 
         <KCard title="入库任务">
@@ -2351,8 +2328,9 @@ function 目录索引Overview({
     <div className="knowledge-pageindex">
       <div className="knowledge-pageindex-card">
         <div className="knowledge-document-card-body">
-          <span className="text-[13px] text-[#858b9c]">文档卡片</span>
-          <h5 className="my-[4px] text-[15px] font-semibold text-foreground">{documentTitle}</h5>
+          {documentTitle !== knowledgeBase?.name && (
+            <h5 className="my-[4px] text-[15px] font-semibold text-foreground">{documentTitle}</h5>
+          )}
           <div className="knowledge-document-card-markdown is-preview">
             <MarkdownPreview markdown={documentSummary} />
           </div>

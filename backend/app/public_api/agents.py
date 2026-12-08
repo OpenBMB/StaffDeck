@@ -78,6 +78,7 @@ def create_agent(
             name=body.name,
             description=body.description,
             persona_prompt=body.persona_prompt,
+            personal_twin=body.personal_twin,
             source_mode=body.source_mode,
             copy_from_agent_id=body.copy_from_agent_id,
             harness_max_actions=body.harness_max_actions,

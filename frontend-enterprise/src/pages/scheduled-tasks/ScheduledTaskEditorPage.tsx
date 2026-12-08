@@ -295,10 +295,10 @@ function ScheduledTaskEditorPage({
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="由 Harness v2 自动判断" />
+                  <SelectValue placeholder="根据任务内容自动选择" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__auto__">由 Harness v2 自动判断</SelectItem>
+                  <SelectItem value="__auto__">根据任务内容自动选择</SelectItem>
                   {sops.map((sop) => (
                     <SelectItem key={sop.skill_id} value={sop.skill_id}>
                       {sop.name}
@@ -307,7 +307,7 @@ function ScheduledTaskEditorPage({
                 </SelectContent>
               </Select>
               <p className="text-[12px] leading-[18px] text-[#858b9c]">
-                选择后每次唤醒都会由 Harness v2 强制启动该 SOP；未选择时仍由模型按任务判断。
+                选定流程后，每次定时执行都会启动该流程。自动选择时，由模型按任务内容判断。
               </p>
             </div>
 

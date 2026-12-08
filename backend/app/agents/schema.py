@@ -5,6 +5,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.twin_schema import TwinLearningDraft
+
 AgentResourceType = Literal["skill", "general_skill", "knowledge_base", "tool"]
 AgentWorkRecordEventKind = Literal["chat", "task", "sop", "tool", "knowledge", "skill"]
 AgentWorkRecordEventPhase = Literal["reply", "last_run", "next_run", "assigned"]
@@ -16,6 +18,8 @@ class AgentProfileCreateRequest(BaseModel):
     description: Optional[str] = None
     persona_prompt: Optional[str] = None
     is_overall: bool = False
+    personal_twin: bool = False
+    personal_twin_learning: TwinLearningDraft | None = None
     source_mode: Literal["copy", "blank"] = "copy"
     copy_from_agent_id: Optional[str] = None
     harness_max_actions: int = Field(default=32, ge=1, le=100)

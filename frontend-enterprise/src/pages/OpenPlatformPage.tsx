@@ -32,6 +32,7 @@ import {
 import type { AgentProfileRead, GeneralSkillRead, KnowledgeBaseRead, SkillRead, ToolRead } from '../types';
 
 import AppHeader from '@/components/AppHeader';
+import ComputerUseToolCard from '@/components/ComputerUseToolCard';
 import {
   PlatformColumn,
   PlatformEmployeeCard,
@@ -43,6 +44,7 @@ import {
   type PlatformStat,
 } from '@/components/openPlatform';
 import { persistSharedAgentScope, isTeamScope, readEmployeeScope } from '@/lib/agent-scope-storage';
+import { COMPUTER_USE_CATALOG_ENTRY } from '@/lib/computer-use';
 
 const ENTERPRISE_AGENT_STORAGE_KEY = 'ultrarag_enterprise_agent_scope';
 
@@ -296,16 +298,19 @@ export default function OpenPlatformPage({
         meta: `${item.skill_id} / ${item.version}`,
         tags: [item.business_domain || '业务流程', `${item.total_call_count || item.call_count || 0} 次调用`],
       })),
-    tools: tools
-      .filter((item) => item.enabled)
-      .map((item) => ({
-        id: item.id,
-        deleteKey: item.id,
-        title: resourceDisplayNameWithCreator(item.display_name || item.name, item),
-        description: item.description || '可配置到员工工具的工具。',
-        meta: `${item.bucket || '工具'} / ${item.tool_type.toUpperCase()}`,
-        tags: [item.method, item.enabled ? '已启用' : '已停用'],
-      })),
+    tools: [
+      COMPUTER_USE_CATALOG_ENTRY,
+      ...tools
+        .filter((item) => item.enabled)
+        .map((item) => ({
+          id: item.id,
+          deleteKey: item.id,
+          title: resourceDisplayNameWithCreator(item.display_name || item.name, item),
+          description: item.description || '可配置到员工工具的工具。',
+          meta: `${item.bucket || '工具'} / ${item.tool_type.toUpperCase()}`,
+          tags: [item.method, item.enabled ? '已启用' : '已停用'],
+        })),
+    ],
   }), [generalSkills, knowledgeBases, skills, tools, visibleAgents]);
 
   const platformStats = PLATFORM_CONFIGS.map((config) => ({
@@ -521,7 +526,7 @@ export default function OpenPlatformPage({
 
   if (selectedKind) {
     const config = PLATFORM_BY_KIND.get(selectedKind) || PLATFORM_CONFIGS[0];
-    if (loadErrors[selectedKind]) return (
+    if (selectedKind !== 'tools' && loadErrors[selectedKind]) return (
       <div className="p-8">
         <AppHeader title={config.title} onLogout={onLogout} userName={currentUser?.username} />
         <p role="alert" className="my-4 text-amber-800">{loadErrors[selectedKind]}</p>
@@ -540,6 +545,7 @@ export default function OpenPlatformPage({
           icon={PlatformIcon}
           items={platformItems[selectedKind]}
           loading={loadingKinds[selectedKind] ?? loading}
+          error={loadErrors[selectedKind]}
           employeeStats={employeeStats}
           onBack={() => navigate('/enterprise/platform')}
           onRefresh={() => void loadPlatformData()}
@@ -593,12 +599,14 @@ export default function OpenPlatformPage({
               countLabel={platformCountLabel(platform.kind)}
               filters={platform.signals}
               loading={loadingKinds[platform.kind] ?? loading}
-              error={loadErrors[platform.kind]}
+              error={platform.kind === 'tools' ? undefined : loadErrors[platform.kind]}
               isEmpty={previews.length === 0}
               onViewAll={() => navigate(`/enterprise/platform/${platform.kind}`)}
             >
               {previews.map((item) => (
-                platform.kind === 'agents' && item.agent ? (
+                item.id === COMPUTER_USE_CATALOG_ENTRY.id ? (
+                  <ComputerUseToolCard key={item.id} />
+                ) : platform.kind === 'agents' && item.agent ? (
                   <PlatformEmployeeCard
                     key={item.id}
                     avatar={(
