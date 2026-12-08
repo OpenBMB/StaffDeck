@@ -1191,3 +1191,9 @@
   background: var(--cv2-brand-hover) !important;
   border-color: var(--cv2-brand-hover) !important;
 }
+
+/* demo 的用户气泡没有描边，且是 10/10/2 的胶囊角；v2 对齐。 */
+.chat-v2 .cv2-user__bubble {
+  border: 0;
+  border-radius: 10px 10px 2px 10px;
+}
