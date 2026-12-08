@@ -164,7 +164,30 @@
     padding: 0 16px;
   }
 
-  .share-v2__badge {
+  .share-v2__badge,
+  .share-v2__lang {
     display: none;
   }
+}
+.share-v2__lang {
+  flex: 0 0 auto;
+  width: 74px;
+}
+
+.share-v2__state-action {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  margin-top: 16px;
+  padding: 0 14px;
+  border: 1px solid var(--cv2-brand);
+  border-radius: 8px;
+  background: var(--cv2-brand);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.share-v2__state-action:hover {
+  background: var(--cv2-brand-hover);
 }

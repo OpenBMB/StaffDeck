@@ -40,6 +40,8 @@ export type ChatV2LayoutProps = {
   composer?: ReactNode;
   /** 右栏内容 slot；缺省渲染占位。 */
   context?: ReactNode;
+  /** 顶部提示条（离线 / 连接状态等）。 */
+  banner?: ReactNode;
   /** 是否显示右栏（分享页等不需要上下文的场景可关掉）。 */
   showContext?: boolean;
   className?: string;
@@ -77,6 +79,7 @@ export default function ChatV2Layout({
   header,
   composer,
   context,
+  banner,
   showContext = true,
   className,
 }: ChatV2LayoutProps) {
@@ -155,6 +158,8 @@ export default function ChatV2Layout({
             contextOpen={compact ? contextOpen : contextVisible}
           />
         )}
+
+        {banner}
 
         {/* 消息区（`MessageList` 自带滚动容器），这里只给一个可撑满的槽位。 */}
         <div className="cv2-shell__body">{children}</div>

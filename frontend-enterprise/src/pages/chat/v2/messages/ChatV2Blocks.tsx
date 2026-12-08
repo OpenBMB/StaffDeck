@@ -211,6 +211,42 @@ export function ChatV2HandoffCard({
   );
 }
 
+/**
+ * 「转人工」动作的 v2 设计。
+ *
+ * 后端 `suggested_actions` 只给 `{type:'handoff', label, text}`。旧实现把它和
+ * 普通建议动作一样画成一颗小胶囊，用户不知道点下去会发生什么、会不会停住。
+ * v2 把它单独提成一张浅暖色 action 卡：说明「转给人工、员工暂停、回复后继续」，
+ * 再把真正触发发送的按钮放在右侧。仍然只调用 `sendQuickText`，不新增审批。
+ */
+export function ChatV2HandoffAction({
+  action,
+  chat,
+}: {
+  action: { label: string; text: string };
+  chat: UseChatSession;
+}) {
+  return (
+    <section className="cv2-handoff-action" aria-label="转人工">
+      <span className="cv2-handoff-action__icon" aria-hidden="true">
+        <StaffdeckIcon name="branch" size={14} />
+      </span>
+      <span className="cv2-handoff-action__copy">
+        <strong>需要人工同事继续处理</strong>
+        <span>转接后员工会暂停，人工回复后自动继续</span>
+      </span>
+      <button
+        type="button"
+        className="cv2-handoff-action__btn"
+        onClick={() => chat.sendQuickText(action.text || action.label)}
+      >
+        {action.label || '转人工'}
+        <StaffdeckIcon name="arrow" size={12} />
+      </button>
+    </section>
+  );
+}
+
 /* --------------------------------------------------------------------------
    场景 text 块（无 module_key）
    -------------------------------------------------------------------------- */

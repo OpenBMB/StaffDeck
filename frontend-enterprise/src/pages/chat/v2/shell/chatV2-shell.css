@@ -1114,66 +1114,14 @@
   }
 }
 
-/* ==========================================================================
-   v2 输入区对齐 demo（workspace-chat）
-   --------------------------------------------------------------------------
-   Composer 仍复用旧组件的行为，但旧组件的视觉是「14.5px / 46px / 18px 圆角 /
-   黑色圆形发送键」。v2 只覆盖视觉，让输入区和 demo 的
-   13.5px / 40px / 12px / 蓝色 30px 发送键一致。不要把这些规则提到
-   `.chat-v2` 外，旧聊天保持原样。
-   ========================================================================== */
-
 @media (min-width: 961px) {
   .chat-v2 .cv2-head {
     padding: 0 20px;
   }
 }
 
-.chat-v2 .cv2-dock__surface > div {
-  max-width: 780px;
-}
-
-.chat-v2 .cv2-dock form {
-  gap: 4px;
-  padding: 10px 12px 8px;
-  border: 1px solid var(--cv2-line);
-  border-radius: 12px;
-  background: var(--cv2-surface);
-  box-shadow: 0 4px 16px rgba(28, 40, 64, 0.06) !important;
-}
-
-.chat-v2 .cv2-dock form:focus-within {
-  border-color: var(--cv2-brand);
-  box-shadow: 0 0 0 3px rgba(38, 109, 240, 0.08),
-    0 4px 16px rgba(28, 40, 64, 0.06) !important;
-}
-
-.chat-v2 .cv2-dock textarea {
-  min-height: 40px;
-  max-height: 132px;
-  padding: 1px 4px 2px;
-  font-size: 13.5px;
-  line-height: 1.65;
-}
-
-.chat-v2 .cv2-dock textarea::placeholder {
-  color: var(--cv2-ink-4);
-}
-
-.chat-v2 .cv2-dock button[type='submit'],
-.chat-v2 .cv2-dock button[aria-label='停止生成'] {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--cv2-brand) !important;
-  color: #fff;
-}
-
-.chat-v2 .cv2-dock button[type='submit']:hover,
-.chat-v2 .cv2-dock button[aria-label='停止生成']:hover {
-  background: var(--cv2-brand-hover) !important;
-}
-
-.chat-v2 .cv2-dock button[title='按任务自动选择模型'] {
-  font-size: 12px;
+.cv2-sidebar__lang {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 2px 6px;
 }

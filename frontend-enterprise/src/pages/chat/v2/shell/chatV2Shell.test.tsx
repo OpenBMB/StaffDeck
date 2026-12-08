@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { I18nProvider } from '@/i18n';
 import type { AgentProfileRead, ChatSession, HumanHandoffRead } from '@/types';
 
 // 外壳只负责布局与数据映射；真实 Composer 会拉起整条会话/模型链路。
@@ -15,6 +17,10 @@ vi.mock('../../components/Composer', () => ({
 
 import type { UseChatSession } from '../../useChatSession';
 import { ChatV2Header, ChatV2Layout, ChatV2Sidebar, ComposerDock } from './index';
+
+function renderWithI18n(ui: ReactElement) {
+  return render(<I18nProvider>{ui}</I18nProvider>);
+}
 
 const agent = {
   id: 'agent-1',
@@ -103,7 +109,7 @@ describe('ChatV2Sidebar', () => {
       handoffs: [handoff, { id: 'handoff-2' } as HumanHandoffRead],
     });
 
-    render(<ChatV2Sidebar chat={chat} />);
+    renderWithI18n(<ChatV2Sidebar chat={chat} />);
 
     expect(screen.getByTestId('chat-v2-sidebar')).not.toBeNull();
     expect(screen.getByText('Q4 供应商报价比对')).not.toBeNull();
@@ -123,7 +129,7 @@ describe('ChatV2Sidebar', () => {
       ],
     });
 
-    render(<ChatV2Sidebar chat={chat} />);
+    renderWithI18n(<ChatV2Sidebar chat={chat} />);
     fireEvent.change(screen.getByLabelText('搜索对话'), { target: { value: '亚特兰蒂斯' } });
 
     expect(screen.queryByText('Q4 供应商报价比对')).toBeNull();
@@ -132,7 +138,7 @@ describe('ChatV2Sidebar', () => {
 
   it('wires existing hook handlers: open, new chat, rename and delete', () => {
     const chat = makeChat({ sessionAgentFilter: 'all' });
-    render(<ChatV2Sidebar chat={chat} />);
+    renderWithI18n(<ChatV2Sidebar chat={chat} />);
 
     fireEvent.click(screen.getByText('Q4 供应商报价比对'));
     expect(chat.openSession).toHaveBeenCalledWith('session-1');
@@ -151,7 +157,7 @@ describe('ChatV2Sidebar', () => {
   });
 
   it('shows an empty state when there are no sessions', () => {
-    render(<ChatV2Sidebar chat={makeChat({ visibleSidebarSessions: [] })} />);
+    renderWithI18n(<ChatV2Sidebar chat={makeChat({ visibleSidebarSessions: [] })} />);
     expect(screen.getByText('暂无历史会话')).not.toBeNull();
   });
 });
@@ -164,7 +170,7 @@ describe('ChatV2Header', () => {
     const onToggleContext = vi.fn();
     const onToggleSidebar = vi.fn();
 
-    render(
+    renderWithI18n(
       <ChatV2Header
         chat={chat}
         onToggleSidebar={onToggleSidebar}
@@ -193,7 +199,7 @@ describe('ChatV2Header', () => {
 
 describe('ComposerDock', () => {
   it('reuses the existing Composer and only adds the v2 dock frame', () => {
-    render(<ComposerDock chat={makeChat()} />);
+    renderWithI18n(<ComposerDock chat={makeChat()} />);
 
     expect(screen.getByTestId('composer-mock')).not.toBeNull();
     expect(screen.getByTestId('chat-v2-composer-dock')).not.toBeNull();
@@ -204,7 +210,7 @@ describe('ComposerDock', () => {
 
 describe('ChatV2Layout', () => {
   it('renders the three columns with the default shell parts', () => {
-    render(
+    renderWithI18n(
       <ChatV2Layout chat={makeChat()}>
         <div data-testid="thread-content">消息区</div>
       </ChatV2Layout>,
@@ -219,7 +225,7 @@ describe('ChatV2Layout', () => {
   });
 
   it('hides and restores the context rail from the header on desktop', () => {
-    render(<ChatV2Layout chat={makeChat()}>{null}</ChatV2Layout>);
+    renderWithI18n(<ChatV2Layout chat={makeChat()}>{null}</ChatV2Layout>);
 
     expect(screen.getByTestId('chat-v2-context')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /工作单/ }));
@@ -240,7 +246,7 @@ describe('ChatV2Layout', () => {
       dispatchEvent: vi.fn(),
     })));
 
-    render(<ChatV2Layout chat={makeChat()}>{null}</ChatV2Layout>);
+    renderWithI18n(<ChatV2Layout chat={makeChat()}>{null}</ChatV2Layout>);
 
     const sidebar = screen.getByTestId('chat-v2-sidebar');
     expect(sidebar.className).not.toContain('is-open');

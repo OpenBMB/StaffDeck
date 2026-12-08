@@ -61,6 +61,7 @@ import {
   ChatV2Artifacts,
   ChatV2Attachments,
   ChatV2Citations,
+  ChatV2HandoffAction,
   ChatV2HandoffCard,
   ChatV2SceneText,
   ChatV2UnsupportedBlock,
@@ -68,7 +69,7 @@ import {
 import './chatV2-messages.css';
 
 /**
- * 对话端 v2 消息区（`?ui=v2`）。
+ * 对话端 v2 消息区（默认入口）。
  *
  * ## 数据来源
  *
@@ -928,22 +929,33 @@ function ChatV2TailRows({ chat, view }: { chat: UseChatSession; view: ChatV2Mess
             ? block.data.actions as Array<{ type?: string; label: string; text: string }>
             : [];
           if (actions.length === 0) return null;
+          const handoffActions = actions.filter((action) => action.type === 'handoff');
+          const normalActions = actions.filter((action) => action.type !== 'handoff');
           return (
-            <div className="cv2-actions" key={`tail:actions:${rowIndex}`}>
-              {actions.map((action) => (
-                <button
-                  key={`${action.type || 'action'}:${action.text}`}
-                  type="button"
-                  className={`cv2-action${action.type === 'handoff' ? ' is-handoff' : ''}`}
-                  onClick={() => chat.sendQuickText(action.text)}
-                >
-                  {action.type === 'handoff'
-                    ? <StaffdeckIcon name="branch" size={12} />
-                    : <StaffdeckIcon name="spark" size={12} />}
-                  {action.label}
-                </button>
+            <Fragment key={`tail:actions:${rowIndex}`}>
+              {handoffActions.map((action) => (
+                <ChatV2HandoffAction
+                  key={`handoff:${action.text}`}
+                  action={action}
+                  chat={chat}
+                />
               ))}
-            </div>
+              {normalActions.length > 0 && (
+                <div className="cv2-actions">
+                  {normalActions.map((action) => (
+                    <button
+                      key={`${action.type || 'action'}:${action.text}`}
+                      type="button"
+                      className="cv2-action"
+                      onClick={() => chat.sendQuickText(action.text)}
+                    >
+                      <StaffdeckIcon name="spark" size={12} />
+                      {action.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Fragment>
           );
         }
         if (block.kind === 'handoff') {

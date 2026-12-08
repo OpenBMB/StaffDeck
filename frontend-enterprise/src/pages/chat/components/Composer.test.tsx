@@ -69,6 +69,27 @@ afterEach(() => {
   cleanup();
 });
 
+describe('Composer v2 variant', () => {
+  it('renders the v2 structure instead of the legacy shell', () => {
+    const chat = buildChat();
+    (chat as unknown as { composerPlusOpen: boolean }).composerPlusOpen = false;
+    const { container } = render(
+      <I18nProvider>
+        <Composer chat={chat} variant="v2" />
+      </I18nProvider>,
+    );
+
+    expect(container.querySelector('.cv2-composer')).not.toBeNull();
+    expect(container.querySelector('.cv2-composer__input')).not.toBeNull();
+    expect(screen.getByRole('button', { name: '附件' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: '联网' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '发送' })).toBeTruthy();
+    expect(screen.getByText('模型：自动')).toBeTruthy();
+    // 旧版外壳不再出现。
+    expect(container.querySelector('.cv2-dock')).toBeNull();
+  });
+});
+
 describe('Composer prompt suggestions', () => {
   const PROMPTS = ['电脑端如何设置 outlook', 'Outlook频繁弹M365验证框的处理办法'];
 

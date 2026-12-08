@@ -108,3 +108,127 @@
   flex: 1;
   flex-direction: column;
 }
+/* 页面级兜底：渲染异常时不白屏 */
+.chat-v2.cv2-crash {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px;
+  background: var(--cv2-bg);
+}
+
+.cv2-crash__card {
+  width: min(420px, 100%);
+  padding: 26px 24px;
+  border: 1px solid var(--cv2-line);
+  border-radius: 12px;
+  background: var(--cv2-surface);
+  box-shadow: var(--cv2-shadow);
+  text-align: center;
+}
+
+.cv2-crash__icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 12px;
+  place-items: center;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #dc2626;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.cv2-crash__title {
+  margin: 0;
+  color: var(--cv2-ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cv2-crash__text {
+  margin: 8px 0 0;
+  color: var(--cv2-ink-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.cv2-crash__actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.cv2-crash__primary,
+.cv2-crash__secondary {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+
+.cv2-crash__primary {
+  border: 1px solid var(--cv2-brand);
+  background: var(--cv2-brand);
+  color: #fff;
+  cursor: pointer;
+}
+
+.cv2-crash__secondary {
+  border: 1px solid var(--cv2-line);
+  background: var(--cv2-surface);
+  color: var(--cv2-ink-2);
+}
+
+.cv2-crash__detail {
+  margin-top: 14px;
+  color: var(--cv2-ink-4);
+  font-size: 10.5px;
+  text-align: left;
+}
+
+.cv2-crash__detail pre {
+  max-height: 120px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--cv2-surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  white-space: pre-wrap;
+}
+
+/* 离线提示：不阻塞输入，只说明状态 */
+.cv2-offline {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 20px;
+  border-bottom: 1px solid #f3d28b;
+  background: #fff8e8;
+  color: #8a4b00;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.cv2-offline__dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+@media (max-width: 640px) {
+  .cv2-offline {
+    padding: 7px 16px;
+  }
+}

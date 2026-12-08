@@ -1,25 +1,23 @@
-# 对话端 v2（`?ui=v2` 预览）
+# 对话端 v2（默认实现）
 
-本目录承载对话工作台的 v2 重构。旧版仍是默认实现；在地址后追加 `?ui=v2` 才会进入 v2：
+本目录承载对话工作台的 v2 实现。现在 `/workspace/chat` 默认进入 v2；旧版仅作为显式回退：
 
 ```
-/workspace/chat?ui=v2
-/workspace/chat/draft/:draftAgentId?ui=v2
-/workspace/chat/:sessionId?ui=v2
+/workspace/chat                 # 默认 v2
+/workspace/chat?ui=legacy       # 回退旧版（当前标签页记住该偏好）
+/workspace/chat?ui=v2           # 显式回到 v2
 ```
 
 ## 版本选择与预览持久化
 
 `ChatPage.tsx` 只做版本选择：
 
-- 不带 `ui` 参数、且当前标签页没有 v2 记录：渲染 `ChatPageLegacy`，行为与改造前一致。
-- `?ui=v2`：渲染 `ChatPageV2`，并把偏好写入 `sessionStorage`
-  （key：`chat-ui-v2:preview-mode`）。`useChatSession` 打开/新建会话时会
-  `navigate('/workspace/chat/{id}')` 丢掉 query；本标签页凭记录仍保持 v2。
-- `?ui=legacy`：清除本标签页的 v2 记录并回到旧版；之后不带参数默认仍是旧版。
+- 不带 `ui` 参数：渲染 `ChatPageV2`。
+- `?ui=legacy`：渲染 `ChatPageLegacy`，并把 `legacy` 写入 `sessionStorage`
+  （key：`chat-ui-v2:preview-mode`）；路由改写/刷新后本标签页仍保持旧版。
+- `?ui=v2`：回到 v2 并清除 legacy 偏好。
 
-用 `sessionStorage` 而不是 `localStorage`：预览偏好只跟随当前标签页，其他标签页
-仍保持旧版默认。
+用 `sessionStorage` 而不是 `localStorage`：回退偏好只跟随当前标签页。
 
 ## 当前集成状态
 
@@ -28,7 +26,8 @@
 - **外壳**（`shell/`）：`ChatV2Layout` 提供 260px 会话栏 / 自适应中列 / 320px
   上下文栏；≤960px 时左右栏变为抽屉。`ChatV2Sidebar` 接真实会话、搜索、员工
   切换、重命名/删除与待回答入口；`ChatV2Header` 显示当前员工、会话标题/状态与
-  右栏开关；`ComposerDock` 只负责 v2 外框，内部原样复用旧版 `Composer`。
+  右栏开关；`ComposerDock` 使用 `Composer variant="v2"`：同一套状态/发送/附件/
+  斜杠逻辑，但全新的 v2 markup（附件 / 联网 / 模型：自动 / 30px 发送键）。
 - **消息区**（`messages/`）：`ChatV2MessageList` 渲染用户气泡、助手工作卡、执行
   步骤、引用、产物、异常、转人工状态、表单与未知块降级；用户附件图片走页面内
   弹窗，文件走既有鉴权下载接口，不会用 `data:` URL 顶层导航。
@@ -51,7 +50,9 @@ utilities（例如 Composer 发送按钮的 `text-white`）和 Markdown 的段�
 
 - 不改后端，不改管理端页面。
 - 不新增依赖。
-- 旧聊天保持默认，v2 通过 `?ui=v2` 进入，`?ui=legacy` 退出。
+- v2 是默认；`?ui=legacy` 可回退。
+- i18n：v2 文案走 `en.json` 词典，语言切换在会话栏底部 / 分享页顶栏。
+- 错误：页面 ErrorBoundary、离线提示、消息错误卡与分享链接重试。
 
 ## 验证
 
@@ -62,5 +63,4 @@ npm run build
 npx vitest run src/pages/chat
 ```
 
-全量 `npm test` 里的 `GeneralSkillsPage.importPackage.test.tsx` 是仓库既有基线失败
-（worktree 与主 checkout 均失败），不作为 v2 的验证门槛。
+`GeneralSkillsPage.importPackage.test.tsx` 的时序竞态已在本分支修复（waitFor 等 value 落定）。

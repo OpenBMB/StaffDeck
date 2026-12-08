@@ -6,10 +6,15 @@ import { api } from '@/api/client';
 import { setEnterpriseAuthOverride, type EnterpriseAuthSession } from '@/auth';
 import BrandLogo from '@/components/BrandLogo';
 import EmployeeAvatar from '@/components/EmployeeAvatar';
+import LanguageSwitcher from '@/components/LanguageSwitcher';
 import StaffdeckIcon from '@/components/StaffdeckIcon';
 import { formatClientMonthDayTime } from '@/lib/timezone';
 
+import './chat/v2/chatV2.css';
+
 import ChatDialogs from './chat/components/ChatDialogs';
+import ChatV2ConnectionBanner from './chat/v2/ChatV2ConnectionBanner';
+import ChatV2ErrorBoundary from './chat/v2/ChatV2ErrorBoundary';
 import { useChatSession } from './chat/useChatSession';
 import ComposerDock from './chat/v2/shell/ComposerDock';
 import ChatV2MessageList from './chat/v2/messages/ChatV2MessageList';
@@ -126,6 +131,13 @@ export default function ShareChatPage() {
         <strong className="share-v2__state-title">分享链接不可用</strong>
         <p className="share-v2__state-text">{error}</p>
         <p className="share-v2__state-note">请联系发送链接的同事重新生成</p>
+        <button
+          type="button"
+          className="share-v2__state-action"
+          onClick={() => window.location.reload()}
+        >
+          重新加载
+        </button>
       </ShareFallbackState>
     );
   }
@@ -141,7 +153,11 @@ export default function ShareChatPage() {
     );
   }
 
-  return <ShareChatSurface key={token} share={share} />;
+  return (
+    <ChatV2ErrorBoundary mode="share">
+      <ShareChatSurface key={token} share={share} />
+    </ChatV2ErrorBoundary>
+  );
 }
 
 function ShareChatSurface({ share }: { share: SharePublicInfo }) {
@@ -173,10 +189,12 @@ function ShareChatSurface({ share }: { share: SharePublicInfo }) {
             <span className="share-v2__agent-sub">{expiry}</span>
           </div>
         </div>
-        <span className="share-v2__badge">免登录体验</span>
+        <LanguageSwitcher className="share-v2__lang" />
+        <span className="share-v2__badge">{/* i18n source: 免登录体验 */}免登录体验</span>
       </header>
 
       <main className="share-v2__main">
+        <ChatV2ConnectionBanner />
         <ChatV2MessageList chat={chat} />
         <ComposerDock chat={chat} hideModelSelector hideScheduledTask />
       </main>

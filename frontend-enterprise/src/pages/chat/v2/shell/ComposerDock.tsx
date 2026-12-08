@@ -1,6 +1,8 @@
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 import Composer from '../../components/Composer';
+import './chatV2-composer.css';
 import type { UseChatSession } from '../../useChatSession';
 
 /**
@@ -32,6 +34,7 @@ export default function ComposerDock({
   hideModelSelector = false,
   hideScheduledTask = false,
 }: ComposerDockProps) {
+  const { t } = useI18n();
   const running = Boolean(chat.currentSessionRunning);
 
   return (
@@ -40,7 +43,9 @@ export default function ComposerDock({
         <div className="cv2-dock__status" role="status">
           <span className="cv2-dock__status-dot" aria-hidden="true" />
           <span>
-            {chat.displayedAgent?.name || '员工'}正在执行：新消息会排入队列，到需要继续的节点会自动继续。
+            {t('{1} 正在执行：新消息会排入队列，到需要继续的节点会自动继续。', {
+              1: chat.displayedAgent?.name || t('员工'),
+            })}
           </span>
         </div>
       )}
@@ -48,6 +53,7 @@ export default function ComposerDock({
       {/* Composer 自带白卡与工具行（+ / 联网 / 模型 / 发送），这里只提供 dock 容器。 */}
       <div className="cv2-dock__surface">
         <Composer
+          variant="v2"
           chat={chat}
           modelLabelOverride="自动"
           hideModelSelector={hideModelSelector}

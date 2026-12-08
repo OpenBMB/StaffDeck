@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 
 import BrandLogo from '@/components/BrandLogo';
+import LanguageSwitcher from '@/components/LanguageSwitcher';
 import EmployeeAvatar from '@/components/EmployeeAvatar';
 import StaffdeckIcon from '@/components/StaffdeckIcon';
 import {
@@ -356,6 +357,9 @@ export default function ChatV2Sidebar({
       </div>
 
       <div className="cv2-sidebar__foot">
+        <div className="cv2-sidebar__lang">
+          <LanguageSwitcher />
+        </div>
         <button
           type="button"
           className="cv2-inbox"

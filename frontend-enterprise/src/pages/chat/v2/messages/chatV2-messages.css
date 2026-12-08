@@ -1257,3 +1257,67 @@
   padding-top: 7px;
   border-top: 1px dashed var(--cv2-line-soft, #eef0f2);
 }
+
+/* 转人工动作：与普通建议动作分开，说明「转给谁、会不会停」 */
+.chat-v2 .cv2-handoff-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--cv2-amber-border, #ffd8a8);
+  border-radius: 10px;
+  background: var(--cv2-amber-soft, #fff7ed);
+}
+
+.chat-v2 .cv2-handoff-action__icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--cv2-amber, #b45309);
+}
+
+.chat-v2 .cv2-handoff-action__copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.chat-v2 .cv2-handoff-action__copy strong {
+  color: var(--cv2-ink, #1c1d1f);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chat-v2 .cv2-handoff-action__copy span {
+  color: var(--cv2-amber, #b45309);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.chat-v2 .cv2-handoff-action__btn {
+  display: inline-flex;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 1px solid var(--cv2-amber-border, #ffd8a8);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--cv2-amber, #b45309);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.chat-v2 .cv2-handoff-action__btn:hover {
+  border-color: #f0b45f;
+  background: #ffedd5;
+}

@@ -97,10 +97,12 @@ function SceneChipRow({
   agentId,
   disabled,
   onSelect,
+  variant = 'legacy',
 }: {
   agentId: string;
   disabled: boolean;
   onSelect: (chip: SceneChip) => void;
+  variant?: 'legacy' | 'v2';
 }) {
   const [hasChips, setHasChips] = useState(false);
   // `SceneChips` 的 effect 依赖里**故意没有** `onLoaded`（父级每次都传新箭头
@@ -114,6 +116,18 @@ function SceneChipRow({
     return (
       <div className="hidden">
         <SceneChips agentId={agentId} disabled={disabled} onSelect={onSelect} onLoaded={handleLoaded} />
+      </div>
+    );
+  }
+  if (variant === 'v2') {
+    return (
+      <div className="cv2-composer__chips">
+        <SceneChips
+          agentId={agentId}
+          disabled={disabled}
+          onSelect={onSelect}
+          onLoaded={handleLoaded}
+        />
       </div>
     );
   }
@@ -134,6 +148,7 @@ export default function Composer({
   hideModelSelector = false,
   hideScheduledTask = false,
   modelLabelOverride,
+  variant = 'legacy',
 }: {
   chat: UseChatSession;
   /** 分享访客场景：模型在创建分享时已锁定，隐藏选择器 */
@@ -141,10 +156,15 @@ export default function Composer({
   /** 分享访客场景：不允许通过分享链接创建定时任务 */
   hideScheduledTask?: boolean;
   /**
-   * v2 预览：模型选择仍可用，但触发器不展示内部配置名，统一显示「自动」。
+   * 旧版兼容用的模型触发器覆盖文案；v2 固定显示「自动」。
    * 不传时保持旧聊天完全一致。
    */
   modelLabelOverride?: string;
+  /**
+   * 输入区皮肤：legacy 保留旧聊天；v2 使用新的结构/尺寸/控件。
+   * 两者共用同一套状态、校验、发送、附件与斜杠逻辑。
+   */
+  variant?: 'legacy' | 'v2';
 }) {
   const { t } = useI18n();
   const {
@@ -360,6 +380,345 @@ export default function Composer({
       sendQuickText(text);
     }
   };
+
+  if (variant === 'v2') {
+    return (
+      <div className="cv2-composer">
+        {showModelSetupNotice && (
+          <div className="cv2-composer__notice is-warn">
+            <span className="cv2-composer__notice-icon">
+              {<StaffdeckIcon name="model" size={14} />}
+            </span>
+            <span className="cv2-composer__notice-text">{modelSetupNoticeText}</span>
+            {canConfigureModels && (
+              <button
+                type="button"
+                className="cv2-composer__notice-btn"
+                onClick={() => setModelSetupOpen(true)}
+              >
+                {t('配置模型')}
+              </button>
+            )}
+          </div>
+        )}
+        {!showModelSetupNotice && freeModelNoticeText && (
+          <div className="cv2-composer__notice is-free">
+            <span className="cv2-composer__notice-icon">
+              <Gift className="size-[14px]" strokeWidth={1.8} />
+            </span>
+            <span className="cv2-composer__notice-text">{freeModelNoticeText}</span>
+          </div>
+        )}
+
+        <SceneChipRow
+          variant="v2"
+          agentId={effectiveAgentId}
+          disabled={sceneChipDisabled}
+          onSelect={(chip) => void handleSceneChipSelect(chip)}
+        />
+        <div className="cv2-composer__prompts">
+          <ChatPromptSuggestions
+            prompts={suggestedPrompts}
+            disabled={sceneChipDisabled}
+            onSelect={(prompt) => sendQuickText(prompt)}
+          />
+        </div>
+
+        <form
+          className={`cv2-composer__form${composerDragActive ? ' is-drag' : ''}`}
+          onDragEnter={handleComposerDragEnter}
+          onDragOver={handleComposerDragOver}
+          onDragLeave={handleComposerDragLeave}
+          onDrop={handleComposerDrop}
+          onSubmit={handleSubmit}
+        >
+          <input
+            ref={fileInputRef}
+            className="hidden"
+            type="file"
+            multiple
+            onChange={handleComposerFileChange}
+          />
+          {composerDragActive && <div className="cv2-composer__drop">{t('松开上传文件')}</div>}
+
+          {slashMenuOpen && (
+            <div
+              ref={slashMenuRef}
+              className="cv2-composer__slash"
+              role="listbox"
+              aria-label={t('可用斜杠指令')}
+            >
+              {slashMatches.map((command, index) => (
+                <button
+                  key={`${command.kind}:${command.target}`}
+                  type="button"
+                  role="option"
+                  data-slash-command-index={index}
+                  aria-selected={index === slashSelectionIndex}
+                  className={`cv2-composer__slash-item${index === slashSelectionIndex ? ' is-active' : ''}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setSlashSelectionIndex(index)}
+                  onClick={() => selectSlashCommand(index)}
+                >
+                  <span className="cv2-composer__slash-icon">
+                    <StaffdeckIcon
+                      name={command.kind === 'sop' ? 'branch' : command.kind === 'skill' ? 'spark' : 'tool'}
+                      size={15}
+                    />
+                  </span>
+                  <span className="cv2-composer__slash-copy">
+                    <span className="cv2-composer__slash-title">
+                      {command.label}
+                      <span className={`cv2-composer__slash-kind is-${command.kind}`}>
+                        {slashCommandKindLabel(command.kind)}
+                      </span>
+                    </span>
+                    <span className="cv2-composer__slash-desc">
+                      {command.description || command.command}
+                    </span>
+                  </span>
+                  <code className="cv2-composer__slash-code">{command.command}</code>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {composerAttachments.length > 0 && (
+            <div className="cv2-composer__attachments" role="group" aria-label={t('待发送的附件')}>
+              {visibleComposerAttachments.map((attachment) => {
+                const statusText = composerAttachmentStatus(attachment);
+                return (
+                  <span className="cv2-composer__attachment" key={attachment.uploadKey}>
+                    <span
+                      className={`cv2-composer__attachment-thumb${attachment.uploadStatus === 'error' ? ' is-error' : ''}`}
+                      role="img"
+                      aria-label={`${attachment.filename} · ${statusText}`}
+                    >
+                      {attachment.kind === 'image' && attachment.data_url ? (
+                        <img src={attachment.data_url} alt="" />
+                      ) : (
+                        <StaffdeckIcon name={attachment.kind === 'pdf' ? 'file' : 'folder'} size={14} />
+                      )}
+                      {attachment.uploadStatus === 'uploading' && (
+                        <span
+                          className="cv2-composer__attachment-progress"
+                          style={{
+                            width: attachment.parse_job_id
+                              ? `${Math.max(4, Math.min(100, Math.round(attachment.parse_progress ?? 0)))}%`
+                              : '100%',
+                          }}
+                        />
+                      )}
+                    </span>
+                    <span className="cv2-composer__attachment-copy">
+                      <span className="cv2-composer__attachment-name">{attachment.filename}</span>
+                      <span className="cv2-composer__attachment-status">{statusText}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="cv2-composer__attachment-remove"
+                      onClick={() => removeComposerAttachment(attachment.uploadKey)}
+                      aria-label={`${t('移除附件')} ${attachment.filename}`}
+                    >
+                      <StaffdeckIcon name="close" size={9} />
+                    </button>
+                  </span>
+                );
+              })}
+              {extraComposerAttachmentCount > 0 && (
+                <span className="cv2-composer__attachment-more">
+                  +{extraComposerAttachmentCount}
+                </span>
+              )}
+            </div>
+          )}
+
+          {activeSlashCommand && (
+            <div className="cv2-composer__command">
+              <SlashCommandChip
+                command={activeSlashCommand}
+                onRemove={removeActiveSlashCommand}
+                removeLabel={`${t('移除命令')} ${activeSlashCommand.label}`}
+              />
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            className="cv2-composer__input"
+            value={composerText}
+            rows={1}
+            placeholder={t('输入消息，按 Enter 发送...')}
+            onChange={(event) => {
+              setInput(activeSlashCommand
+                ? slashCommandInput(activeSlashCommand, event.target.value)
+                : event.target.value);
+            }}
+            onPaste={handleComposerPaste}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => window.setTimeout(() => setIsComposing(false), 0)}
+            onKeyDown={(event) => {
+              if (
+                activeSlashCommand
+                && event.key === 'Backspace'
+                && event.currentTarget.selectionStart === 0
+                && event.currentTarget.selectionEnd === 0
+              ) {
+                event.preventDefault();
+                removeActiveSlashCommand();
+                return;
+              }
+              if (slashMenuOpen && event.key === 'ArrowDown') {
+                event.preventDefault();
+                setSlashSelectionIndex((current) => (current + 1) % slashMatches.length);
+                return;
+              }
+              if (slashMenuOpen && event.key === 'ArrowUp') {
+                event.preventDefault();
+                setSlashSelectionIndex((current) => (
+                  (current - 1 + slashMatches.length) % slashMatches.length
+                ));
+                return;
+              }
+              if (slashMenuOpen && event.key === 'Escape') {
+                event.preventDefault();
+                setSlashMenuDismissed(true);
+                return;
+              }
+              if (slashMenuOpen && event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                selectSlashCommand(slashSelectionIndex);
+                return;
+              }
+              const nativeEvent = event.nativeEvent as KeyboardEvent & { isComposing?: boolean };
+              if (
+                event.key === 'Enter'
+                && !event.shiftKey
+                && !isComposing
+                && !nativeEvent.isComposing
+                && nativeEvent.keyCode !== 229
+              ) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+          />
+
+          <div className="cv2-composer__bar">
+            <div className="cv2-composer__tools">
+              <DropdownMenu open={composerPlusOpen} onOpenChange={setComposerPlusOpen}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className="cv2-composer__tool" aria-label={t('附件')} title={t('附件')}>
+                    <StaffdeckIcon name="upload" size={14} />
+                    <span>{t('附件')}</span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" side="top" className="cv2-menu">
+                  <DropdownMenuItem className="cv2-menu__item" onSelect={() => handleComposerPlusAction('upload')}>
+                    <StaffdeckIcon name="upload" size={16} />
+                    <span>{t('上传文件')}</span>
+                  </DropdownMenuItem>
+                  {!hideScheduledTask && (
+                    <DropdownMenuItem className="cv2-menu__item" onSelect={() => handleComposerPlusAction('scheduled_task')}>
+                      <StaffdeckIcon name="clock" size={16} />
+                      <span>{t('定时任务')}</span>
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={webSearchEnabled}
+                aria-label={t('联网')}
+                title={webSearchEnabled ? t('已开启：员工会先查企业知识库，证据不足或涉及时效性问题时自动联网检索') : t('已关闭：仅使用企业知识库回答。开启后知识库证据不足时会联网检索')}
+                onClick={() => setWebSearchEnabled((current) => !current)}
+                className={`cv2-composer__tool${webSearchEnabled ? ' is-on' : ''}`}
+              >
+                <Globe className="size-[14px]" strokeWidth={1.8} />
+                <span>{t('联网')}</span>
+                <b>{webSearchEnabled ? t('开') : t('关')}</b>
+              </button>
+
+              {composerIntent === 'scheduled_task' && (
+                <button
+                  type="button"
+                  className="cv2-composer__tool is-intent"
+                  onClick={() => setComposerIntent(null)}
+                  aria-label={t('取消定时任务')}
+                  title={t('取消定时任务')}
+                >
+                  <StaffdeckIcon name="clock" size={13} />
+                  <span>{t('定时任务')}</span>
+                  <StaffdeckIcon name="close" size={10} />
+                </button>
+              )}
+            </div>
+
+            <div className="cv2-composer__right">
+              <span className="cv2-composer__hint">{t('Enter 发送')}</span>
+              {!hideModelSelector && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="cv2-composer__model"
+                      disabled={!enabledModelConfigs.length}
+                      title={t('按任务自动选择模型')}
+                    >
+                      <StaffdeckIcon name="spark" size={13} />
+                      <span>{t('模型')}：{t('自动')}</span>
+                      <StaffdeckIcon name="arrow" size={12} style={{ transform: 'rotate(90deg)' }} />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" side="top" className="cv2-menu cv2-menu--models">
+                    {enabledModelConfigs.length === 0 ? (
+                      <DropdownMenuItem className="cv2-menu__item" disabled>{t('暂无可用模型')}</DropdownMenuItem>
+                    ) : (
+                      enabledModelConfigs.map((model) => (
+                        <DropdownMenuItem
+                          key={model.id}
+                          className="cv2-menu__item"
+                          onSelect={() => changeModelConfig(model.id)}
+                        >
+                          <span className="cv2-menu__copy">
+                            <span className="cv2-menu__name">{modelDisplayName(model)}</span>
+                            <span className="cv2-menu__detail">{modelDetailText(model)}</span>
+                          </span>
+                          {selectedModelConfig?.id === model.id && <StaffdeckIcon name="check" size={15} />}
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              {currentSessionRunning && (
+                <button
+                  type="button"
+                  className="cv2-composer__send is-stop"
+                  onClick={abortStream}
+                  aria-label={t('停止生成')}
+                  title={t('停止生成')}
+                >
+                  <StaffdeckIcon name="stop" size={16} />
+                </button>
+              )}
+              <button
+                type="submit"
+                className="cv2-composer__send"
+                disabled={sendDisabled}
+                aria-label={currentSessionRunning ? t('加入发送队列') : t('发送')}
+                title={currentSessionRunning ? t('加入发送队列') : t('发送')}
+              >
+                <StaffdeckIcon name="send" size={16} />
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className={CHAT_INPUT_SHELL_CLASS}>

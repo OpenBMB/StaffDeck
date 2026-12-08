@@ -201,13 +201,15 @@ function RouteProbe() {
 
 function renderAt(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <RouteProbe />
-      <Routes>
-        <Route path="/workspace/chat" element={<ChatPage />} />
-        <Route path="/workspace/chat/:sessionId" element={<ChatPage />} />
-      </Routes>
-    </MemoryRouter>,
+    <I18nProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <RouteProbe />
+        <Routes>
+          <Route path="/workspace/chat" element={<ChatPage />} />
+          <Route path="/workspace/chat/:sessionId" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </I18nProvider>,
   );
 }
 
@@ -261,11 +263,11 @@ describe('ChatPage v2 integration switch', () => {
     expect(screen.queryByTestId('legacy-chat')).toBeNull();
   });
 
-  it('defaults to the legacy chat without a preview preference', () => {
+  it('defaults to v2 without a legacy preference', () => {
     renderAt('/workspace/chat');
 
-    expect(screen.getByTestId('legacy-chat')).not.toBeNull();
-    expect(screen.queryByTestId('chat-v2-shell')).toBeNull();
+    expect(screen.getByTestId('chat-v2-shell')).not.toBeNull();
+    expect(screen.queryByTestId('legacy-chat')).toBeNull();
   });
 
   it('returns to legacy with ?ui=legacy and keeps that choice', () => {
@@ -282,11 +284,11 @@ describe('ChatPage v2 integration switch', () => {
     expect(screen.queryByTestId('chat-v2-shell')).toBeNull();
   });
 
-  it('does not treat other ui values as v2', () => {
-    renderAt('/workspace/chat?ui=legacy');
+  it('defaults to v2 for unknown ui values', () => {
+    renderAt('/workspace/chat?ui=other');
 
-    expect(screen.getByTestId('legacy-chat')).not.toBeNull();
-    expect(screen.queryByTestId('chat-v2-shell')).toBeNull();
+    expect(screen.getByTestId('chat-v2-shell')).not.toBeNull();
+    expect(screen.queryByTestId('legacy-chat')).toBeNull();
   });
 });
 

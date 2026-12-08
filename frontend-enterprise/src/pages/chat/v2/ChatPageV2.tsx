@@ -1,4 +1,6 @@
 import ChatDialogs from '../components/ChatDialogs';
+import ChatV2ConnectionBanner from './ChatV2ConnectionBanner';
+import ChatV2ErrorBoundary from './ChatV2ErrorBoundary';
 import { useChatSession } from '../useChatSession';
 import ChatV2ContextRail from './context/ChatV2ContextRail';
 import ChatV2MessageList from './messages/ChatV2MessageList';
@@ -6,7 +8,7 @@ import { ChatV2Layout } from './shell';
 import './chatV2.css';
 
 /**
- * 对话端 v2 正式组合页（`?ui=v2`）。
+ * 对话端 v2 正式组合页（默认入口；`?ui=legacy` 回退旧版）。
  *
  * 这里只做「接线」：调用一次 `useChatSession`，把同一个 chat 实例交给
  * v2 外壳（对话栏 / 顶栏 / 三栏布局 / 输入区）、消息区、上下文右栏和既有对话框。
@@ -17,12 +19,21 @@ import './chatV2.css';
  * v2 没有审批卡、审批按钮或等待确认的阻塞态。
  */
 export default function ChatPageV2() {
+  return (
+    <ChatV2ErrorBoundary mode="chat">
+      <ChatPageV2Inner />
+    </ChatV2ErrorBoundary>
+  );
+}
+
+function ChatPageV2Inner() {
   const chat = useChatSession();
 
   return (
     <>
       <ChatV2Layout
         chat={chat}
+        banner={<ChatV2ConnectionBanner />}
         context={(
           <ChatV2ContextRail
             chat={chat}
