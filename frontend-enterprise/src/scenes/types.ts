@@ -218,6 +218,11 @@ export type SceneBlockProps = {
   /** 只读态（分享页 / 历史回看 / 场景已归档）。 */
   disabled?: boolean;
   /**
+   * 容器 UI 变体。v2 聊天会把表单渲染成 v2 视觉；旧聊天不传，保持原样。
+   * 这是「同一个 module、两套皮肤」的显式开关，不让 module 去猜容器。
+   */
+  uiVariant?: 'legacy' | 'v2';
+  /**
    * 框架内置渲染器（由 `SceneBlockList` 注入，**不是** module 自己传的）。
    *
    * 为什么放在 props 里而不是让 module 直接 import `SlotFormCard`：`src/scenes/` 是

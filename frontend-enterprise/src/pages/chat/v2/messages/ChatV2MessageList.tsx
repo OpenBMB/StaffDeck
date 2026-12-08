@@ -869,6 +869,7 @@ function ChatV2TailRows({ chat, view }: { chat: UseChatSession; view: ChatV2Mess
             <SceneBlockList
               key={`tail:scene:${rowIndex}`}
               blocks={row.blocks}
+              uiVariant="v2"
               onSendText={(text) => chat.sendQuickText(text)}
               onSubmitSlots={(values) => {
                 const form = sceneFormForSubmit(row.blocks, values);

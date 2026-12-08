@@ -185,7 +185,8 @@ function isEmpty(value: FieldValue): boolean {
   return typeof value === 'string' && value.trim() === '';
 }
 
-export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneBlockProps) {
+export function TravelItinerarySlotForm({ block, submitSlots, disabled, uiVariant }: SceneBlockProps) {
+  const v2 = uiVariant === 'v2';
   /**
    * 为什么要 `useState`：分段按钮必须知道当前选中项才能反白，否则「点了没反应」。
    * 提交成功后整块会被后端下一轮的 `result` 块替换掉，所以这里不需要处理
@@ -251,7 +252,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
     // 后端没给字段（理论上不会：`_slot_form_block` 只在有缺槽时才产块）。
     // 不画一个空表，退回让用户直接说。
     return (
-      <div className={CARD_CLASS}>
+      <div className={`${CARD_CLASS}${v2 ? ' cv2-itinerary-form' : ''}`}>
         <div className="px-[14px] py-[12px] text-[12px] text-[#6b6c66]">
           {block.fallback_text || '请直接回复你的条件。'}
         </div>
@@ -260,22 +261,22 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
   }
 
   return (
-    <div className={CARD_CLASS}>
+    <div className={`${CARD_CLASS}${v2 ? ' cv2-itinerary-form' : ''}`}>
       {/* 卡头：图标 + 标题 + 一句副标题（demo 的 .card-head 结构）。
           刻意不带「步骤」概念 —— 这不是 SOP，是一次性的条件收集。 */}
-      <div className="flex items-center gap-[9px] border-b border-[#efe9df] bg-gradient-to-br from-[#fdfcf9] to-[#f7f3ea] px-[14px] py-[11px]">
-        <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[8px] bg-[#e1f1ed] text-[13px] text-[#0f766e]">
+      <div className="cv2-itinerary-head flex items-center gap-[9px] border-b border-[#efe9df] bg-gradient-to-br from-[#fdfcf9] to-[#f7f3ea] px-[14px] py-[11px]">
+        <span className="cv2-itinerary-icon flex size-[26px] shrink-0 items-center justify-center rounded-[8px] bg-[#e1f1ed] text-[13px] text-[#0f766e]">
           🎿
         </span>
         <span className="flex min-w-0 flex-col gap-[1px]">
-          <span className="truncate text-[13px] font-semibold text-[#18181a]">{title}</span>
-          <span className="truncate text-[11px] text-[#9a9b95]" title={subtitle}>
+          <span className="cv2-itinerary-title truncate text-[13px] font-semibold text-[#18181a]">{title}</span>
+          <span className="cv2-itinerary-subtitle truncate text-[11px] text-[#9a9b95]" title={subtitle}>
             {subtitle}
           </span>
         </span>
       </div>
 
-      <div className="flex flex-col gap-[12px] px-[14px] py-[13px]">
+      <div className="cv2-itinerary-body flex flex-col gap-[12px] px-[14px] py-[13px]">
         {fields.map((field) => {
           const value = values[field.name];
           const selectOptions = selectOptionsFor(field);
@@ -283,7 +284,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
 
           return (
             <div className={FIELD_ROW_CLASS} key={field.name}>
-              <label className={LABEL_CLASS} htmlFor={`itinerary-${field.name}`}>
+              <label className={`${LABEL_CLASS} cv2-itinerary-label`} htmlFor={`itinerary-${field.name}`}>
                 {field.label}
                 {field.required && <span className={REQUIRED_CLASS}>*</span>}
               </label>
@@ -298,7 +299,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
                     <select
                       id={`itinerary-${field.name}`}
                       disabled={disabled}
-                      className={SELECT_CLASS}
+                      className={`${SELECT_CLASS} cv2-itinerary-field`}
                       // `''` 而不是 `undefined`：受控 select 在无选中项时要显式
                       // 交给占位 option，否则浏览器会默认选中第一项，看起来像
                       // 「已经帮你选了」。
@@ -345,7 +346,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
                     id={`itinerary-${field.name}`}
                     type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
                     disabled={disabled}
-                    className="h-[34px] w-full min-w-0 rounded-[10px] border border-[#ded7cc] bg-white px-[10px] text-[13px] text-[#18181a] outline-none focus:border-[#18181a] placeholder:text-[#b3b4ae]"
+                    className="cv2-itinerary-field h-[34px] w-full min-w-0 rounded-[10px] border border-[#ded7cc] bg-white px-[10px] text-[13px] text-[#18181a] outline-none focus:border-[#18181a] placeholder:text-[#b3b4ae]"
                     placeholder={field.placeholder || `请输入${field.label}`}
                     value={value === undefined || value === null ? '' : String(value)}
                     onChange={(event) => setValue(field.name, event.target.value)}
@@ -355,7 +356,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
 
               {/* 错误提示跨满整行：只挂在控件下面会让「请填写」贴着右边、和
                   标签错位；跨行后它落在整张表左边缘，读起来是这一行的结论。 */}
-              {errorText && <span className={ERROR_ROW_CLASS}>{errorText}</span>}
+              {errorText && <span className={`${ERROR_ROW_CLASS} cv2-itinerary-error`}>{errorText}</span>}
             </div>
           );
         })}
@@ -368,7 +369,7 @@ export function TravelItinerarySlotForm({ block, submitSlots, disabled }: SceneB
           type="button"
           disabled={disabled}
           onClick={handleSubmit}
-          className={`${SCENE_PRIMARY_BUTTON_CLASS} w-full justify-center`}
+          className={`${SCENE_PRIMARY_BUTTON_CLASS} cv2-itinerary-submit w-full justify-center`}
         >
           {submitLabel}
         </button>

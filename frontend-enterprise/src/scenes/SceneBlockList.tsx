@@ -39,6 +39,7 @@ export default function SceneBlockList({
   onSubmitSlots,
   onOpenExternal,
   disabled = false,
+  uiVariant = 'legacy',
   renderBuiltin,
   renderForm,
   className = '',
@@ -50,6 +51,8 @@ export default function SceneBlockList({
   onSubmitSlots?: (values: Record<string, unknown>) => void;
   onOpenExternal?: (url: string) => void;
   disabled?: boolean;
+  /** 容器 UI 变体：v2 聊天传 `'v2'`，旧聊天默认 legacy。 */
+  uiVariant?: 'legacy' | 'v2';
   /** 框架内置 kind 的渲染器（`scheduled_task_draft` / `suggested_actions` / `form` …）。 */
   renderBuiltin?: (block: SceneUiBlock) => ReactNode;
   /** 场景表单渲染器（`build_slot_form()` 的输出 → 组件）。module 通过 props 取用。 */
@@ -108,6 +111,7 @@ export default function SceneBlockList({
                     canSubmitSlots={canSubmitSlots}
                     openExternal={openExternal}
                     disabled={disabled}
+                    uiVariant={uiVariant}
                     renderBuiltin={renderBuiltin}
                     renderForm={renderForm}
                   />

@@ -1031,3 +1031,163 @@
     margin-left: 0;
   }
 }
+/* ==========================================================================
+   场景表单 v2 皮肤
+   --------------------------------------------------------------------------
+   两套表单来源：
+   - `SlotFormCard`（A2UI / generic.tool_submit / table_match）由 v2 包一层
+     `.cv2-form`；这里用容器后代选择器覆盖它的旧控件尺寸与主按钮色。
+   - `travel.itinerary` 自带 `ItinerarySlotForm`，通过 `uiVariant="v2"` 拿到
+     `.cv2-itinerary-*` 语义类；同样只覆盖视觉，不动提交逻辑。
+   ========================================================================== */
+
+.chat-v2 .cv2-form > div {
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--cv2-line);
+  border-radius: 12px;
+  background: var(--cv2-surface);
+  box-shadow: none;
+}
+
+.chat-v2 .cv2-form > div > div:first-child > span:first-child {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--cv2-brand-soft);
+  color: var(--cv2-brand);
+}
+
+.chat-v2 .cv2-form > div > div:first-child > span:nth-child(2) > span:first-child {
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.chat-v2 .cv2-form > div > div:first-child > span:nth-child(2) > span:nth-child(2) {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--cv2-ink-4);
+}
+
+.chat-v2 .cv2-form input,
+.chat-v2 .cv2-form button[role='combobox'] {
+  height: 32px;
+  border: 1px solid var(--cv2-line);
+  border-radius: 8px;
+  background: var(--cv2-surface);
+  font-size: 13px;
+  color: var(--cv2-ink);
+}
+
+.chat-v2 .cv2-form input:focus,
+.chat-v2 .cv2-form button[role='combobox']:focus {
+  border-color: var(--cv2-brand);
+  box-shadow: 0 0 0 3px rgba(38, 109, 240, 0.1);
+}
+
+.chat-v2 .cv2-form input::placeholder {
+  color: var(--cv2-ink-4);
+}
+
+.chat-v2 .cv2-form > div > div:last-child {
+  align-items: center;
+}
+
+.chat-v2 .cv2-form > div > div:last-child > span {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--cv2-ink-4);
+}
+
+.chat-v2 .cv2-form > div > div:last-child > button {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--cv2-brand) !important;
+  border-radius: 8px !important;
+  background: var(--cv2-brand) !important;
+  color: #fff !important;
+  font-size: 13px;
+  box-shadow: none !important;
+}
+
+.chat-v2 .cv2-form > div > div:last-child > button:hover {
+  background: var(--cv2-brand-hover) !important;
+  border-color: var(--cv2-brand-hover) !important;
+}
+
+/* travel.itinerary 的自绘表单 */
+.chat-v2 .cv2-itinerary-form {
+  border: 1px solid var(--cv2-line);
+  border-radius: 12px;
+  background: var(--cv2-surface);
+  box-shadow: none;
+}
+
+.chat-v2 .cv2-itinerary-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--cv2-line-soft);
+  background: var(--cv2-surface) !important;
+}
+
+.chat-v2 .cv2-itinerary-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--cv2-brand-soft);
+  color: var(--cv2-brand);
+}
+
+.chat-v2 .cv2-itinerary-title {
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--cv2-ink);
+}
+
+.chat-v2 .cv2-itinerary-subtitle {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--cv2-ink-4);
+}
+
+.chat-v2 .cv2-itinerary-body {
+  gap: 12px;
+  padding: 13px 14px;
+}
+
+.chat-v2 .cv2-itinerary-label {
+  font-size: 12px;
+  color: var(--cv2-ink-2);
+}
+
+.chat-v2 .cv2-itinerary-field {
+  height: 32px;
+  border: 1px solid var(--cv2-line);
+  border-radius: 8px;
+  background: var(--cv2-surface);
+  font-size: 13px;
+  color: var(--cv2-ink);
+}
+
+.chat-v2 .cv2-itinerary-field:focus {
+  border-color: var(--cv2-brand);
+  box-shadow: 0 0 0 3px rgba(38, 109, 240, 0.1);
+}
+
+.chat-v2 .cv2-itinerary-error {
+  color: var(--cv2-red, #dc2626);
+}
+
+.chat-v2 .cv2-itinerary-submit {
+  height: 32px;
+  border: 1px solid var(--cv2-brand) !important;
+  border-radius: 8px !important;
+  background: var(--cv2-brand) !important;
+  color: #fff !important;
+  font-size: 13px;
+  box-shadow: none !important;
+}
+
+.chat-v2 .cv2-itinerary-submit:hover {
+  background: var(--cv2-brand-hover) !important;
+  border-color: var(--cv2-brand-hover) !important;
+}
