@@ -774,6 +774,14 @@ class TeamAgentTurnResult:
     artifacts: list
 
 
+def _stream_failure_text(data: dict) -> str:
+    """Readable failure from a turn-stream `error` event: `[CODE] message`."""
+    code = str(data.get("code") or "").strip()
+    message = str(data.get("message") or "").strip()
+    detail = f"[{code}] {message}" if code and message else code or message
+    return f"团队唤醒执行失败: {detail}" if detail else "团队唤醒执行失败"
+
+
 def _coerce_team_turn_result(value: TeamAgentTurnResult | str) -> TeamAgentTurnResult:
     """Keep test/custom executors compatible while the canonical result is structured."""
     if isinstance(value, TeamAgentTurnResult):
@@ -818,11 +826,22 @@ def run_agent_turn(
         message_visibility=message_visibility,
     )
     result: ChatTurnResponse | None = None
+    failure: str | None = None
     for item in AgentLoop(db).handle_turn_stream(request):
-        if item.get("event") in {"complete", "done"} and isinstance(item.get("data"), dict):
-            result = ChatTurnResponse.model_validate(item["data"])
+        event_type = item.get("event")
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        if event_type in {"complete", "done"}:
+            result = ChatTurnResponse.model_validate(data)
+        elif event_type == "error":
+            failure = _stream_failure_text(data)
+        elif event_type == "stream_cancelled":
+            failure = "团队唤醒执行已被取消"
     if result is None:
-        raise RuntimeError("团队唤醒执行未返回完整结果")
+        # The turn stream ends with an `error` / `stream_cancelled` event instead of
+        # `complete` on failure; surface its code and message rather than a generic text.
+        raise RuntimeError(failure or "团队唤醒执行未返回完整结果")
     outcome = _team_harness_outcome(
         db,
         tenant_id=team.tenant_id,

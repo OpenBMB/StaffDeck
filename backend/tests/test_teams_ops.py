@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -22,6 +23,7 @@ from test_teams_bidding import (
 )
 
 from app.api import teams as teams_api
+from app.core import AgentLoop
 from app.db.models import (
     ChatSession,
     KnowledgeIngestJob,
@@ -104,6 +106,79 @@ def test_member_needs_input_escalates_with_question(monkeypatch: pytest.MonkeyPa
         assert "合同文本" in events[0].payload_json["question"]
         # 不触发 TL 验收唤醒
         assert _pending_wakes(db, "task_report") == []
+
+
+# ---------- 唤醒 turn 失败时保留真实报错 ----------
+
+
+def _stub_turn_stream(monkeypatch: pytest.MonkeyPatch, events: list[dict]) -> None:
+    """让 AgentLoop.handle_turn_stream 只吐出给定事件,模拟 Harness 失败收尾。"""
+    monkeypatch.setattr(AgentLoop, "handle_turn_stream", lambda self, request: iter(events))
+    monkeypatch.setattr(wakeup, "_team_actor_id", lambda db, team: "user_admin")
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        (
+            [{"event": "error", "data": {"code": "HARNESS_EXECUTION_LOST", "message": "租约丢失"}}],
+            "团队唤醒执行失败: [HARNESS_EXECUTION_LOST] 租约丢失",
+        ),
+        (
+            [{"event": "error", "data": {"code": "LLM_ERROR"}}],
+            "团队唤醒执行失败: LLM_ERROR",
+        ),
+        (
+            [{"event": "stream_cancelled", "data": {"phase": "cancelled"}}],
+            "团队唤醒执行已被取消",
+        ),
+        ([{"event": "status", "data": {"phase": "received"}}], "团队唤醒执行未返回完整结果"),
+    ],
+)
+def test_run_agent_turn_surfaces_stream_failure(
+    monkeypatch: pytest.MonkeyPatch, events: list[dict], expected: str
+) -> None:
+    with _test_session() as db:
+        team = _seed_pool_team(db)
+        _stub_turn_stream(monkeypatch, events)
+
+        with pytest.raises(RuntimeError) as raised:
+            wakeup.run_agent_turn(
+                db,
+                team=team,
+                agent=SimpleNamespace(id="agent_a"),
+                session_id="session_wake",
+                wake_event_id="wake_1",
+                message="执行任务",
+                interaction_mode="team_task",
+            )
+
+        assert str(raised.value) == expected
+
+
+def test_member_wake_failure_records_harness_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """成员唤醒 turn 以 error 事件收尾:唤醒事件与升级原因都带上真实错误码和消息。"""
+    with _test_session() as db:
+        team = _seed_pool_team(db)
+        task = _make_assigned_task(db, team, title="写接口", assignee="agent_a")
+        wake = enqueue_wake_event(
+            db, team=team, target_agent_id="agent_a",
+            trigger_type="task_assigned", payload={"task_id": task.id},
+        )
+        db.commit()
+        _stub_start_wakeup(monkeypatch)
+        _stub_turn_stream(
+            monkeypatch,
+            [{"event": "error", "data": {"code": "HARNESS_EXECUTION_LOST", "message": "租约丢失"}}],
+        )
+
+        finished = _run_wake(db, wake.id)
+
+        assert "[HARNESS_EXECUTION_LOST] 租约丢失" in (finished.error or "")
+        assert "未返回完整结果" not in (finished.error or "")
+        escalated = _events(db, task.id, "task_escalated")
+        if escalated:
+            assert "HARNESS_EXECUTION_LOST" in escalated[-1].payload_json["reason"]
 
 
 def test_member_concurrency_config_fallback() -> None:
