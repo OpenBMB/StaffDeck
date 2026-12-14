@@ -21,6 +21,7 @@ from test_teams_bidding import (
     _seed_pool_team,
 )
 
+from app.api import knowledge as knowledge_api
 from app.api import teams as teams_api
 from app.db.models import (
     ChatSession,
@@ -421,7 +422,7 @@ def test_blackboard_promote_creates_ingest_job_idempotent(
         db.refresh(entry)
         enqueued: list[tuple[tuple, dict]] = []
         monkeypatch.setattr(
-            teams_api, "enqueue_async_job",
+            knowledge_api, "enqueue_async_job",
             lambda *args, **kw: enqueued.append((args, kw)),
         )
 
