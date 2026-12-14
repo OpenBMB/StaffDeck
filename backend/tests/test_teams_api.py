@@ -603,6 +603,7 @@ def test_publish_team_planner_frames_persists_parallel_and_serial_dag(
         assert wakes[0].payload_json == {
             "task_id": tasks[0].id,
             "team_run_id": run.id,
+            "_runtime_context": {"actor_id": "user_admin", "binding": None},
         }
         assert started == [wakes[0].id]
 
@@ -977,7 +978,10 @@ def test_planner_member_completion_skips_review_and_enqueues_one_synthesis(
             select(TeamWakeEvent).where(TeamWakeEvent.trigger_type == "team_synthesis")
         ).all()
         assert len(synthesis_wakes) == 1
-        assert synthesis_wakes[0].payload_json == {"team_run_id": run.id}
+        assert synthesis_wakes[0].payload_json == {
+            "team_run_id": run.id,
+            "_runtime_context": {"actor_id": "user_admin", "binding": None},
+        }
         assert started == [synthesis_wakes[0].id]
         assert wakeup.maybe_enqueue_team_synthesis(db, team, run.id) is None
         assert len(
