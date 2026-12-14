@@ -4,11 +4,13 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -28,6 +30,11 @@ _process_lock = threading.Lock()
 _submission_lock = threading.Lock()
 _shutting_down = threading.Event()
 _TERMINAL = {"completed", "failed", "canceled", "rejected", "input-required"}
+_RATE_LIMITED = re.compile(r"\b429\b|too many requests|rate[ _-]?limit", re.IGNORECASE)
+_RATE_LIMIT_RESUME_PROMPT = (
+    "The previous attempt stopped because the model provider rate-limited the request. "
+    "Continue the original task from where you stopped and finish it."
+)
 
 
 @router.get("/.well-known/agent-card.json")
@@ -265,6 +272,17 @@ def _launch(task_id: str, *, recovery: bool = False) -> None:
     thread.start()
 
 
+@dataclass(frozen=True)
+class _CodexAttempt:
+    """Outcome of one Codex CLI process run for an A2A task."""
+
+    return_code: int
+    final_text: str
+    session_id: str | None
+    error_message: str
+    rate_limited: bool
+
+
 def _run_codex_task(task_id: str, *, recovery: bool = False) -> None:
     settings = get_settings()
     with Session(engine) as db:
@@ -284,115 +302,46 @@ def _run_codex_task(task_id: str, *, recovery: bool = False) -> None:
         codex_session_id = task.codex_session_id
         should_resume = bool(task.request_json.get("resume") or recovery) and codex_session_id
 
-    command = [settings.codex_a2a_command, "exec"]
-    if should_resume:
-        command.extend(
-            [
-                "resume",
-                "--json",
-                "--skip-git-repo-check",
-                str(codex_session_id),
-                prompt,
-            ]
-        )
-    else:
-        command.extend(
-            [
-                "--json",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "workspace-write",
-                "-C",
-                str(workspace),
-                prompt,
-            ]
-        )
     started = time.monotonic()
+    deadline = started + settings.codex_a2a_timeout_seconds
     final_text = ""
+    rate_limit_retries = 0
     try:
-        process = subprocess.Popen(
-            command,
-            cwd=workspace,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=os.environ.copy(),
-        )
-        with _process_lock:
-            _processes[task_id] = process
-        assert process.stdout is not None
-        output_queue: queue.Queue[str | None] = queue.Queue()
-
-        def read_output() -> None:
-            assert process.stdout is not None
-            for output_line in process.stdout:
-                output_queue.put(output_line)
-            output_queue.put(None)
-
-        reader = threading.Thread(target=read_output, daemon=True)
-        reader.start()
-        raw_output: list[str] = []
         while True:
-            if time.monotonic() - started > settings.codex_a2a_timeout_seconds:
-                process.terminate()
-                raise TimeoutError("Codex CLI A2A task timed out.")
-            with Session(engine) as db:
-                current_task = db.get(A2ATaskRun, task_id)
-                if current_task is None:
-                    process.terminate()
-                    return
-                if current_task.cancel_requested:
-                    process.terminate()
-                    raise RuntimeError("Codex CLI A2A task was cancelled.")
-            try:
-                line = output_queue.get(timeout=0.25)
-            except queue.Empty:
-                if process.poll() is not None and not reader.is_alive():
-                    break
-                continue
-            if line is None:
+            command = _codex_command(
+                settings,
+                workspace=workspace,
+                prompt=prompt,
+                session_id=str(codex_session_id) if should_resume else None,
+            )
+            attempt = _run_codex_attempt(task_id, command, workspace=workspace, deadline=deadline)
+            if attempt is None or _shutting_down.is_set():
+                return
+            final_text = attempt.final_text or final_text
+            if attempt.return_code == 0:
                 break
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                raw_output.append(line.rstrip())
-                continue
-            with Session(engine) as db:
-                task = db.get(A2ATaskRun, task_id)
-                if task is None:
-                    process.terminate()
-                    return
-                if task.cancel_requested:
-                    process.terminate()
-                    raise RuntimeError("Codex CLI A2A task was cancelled.")
-                session_id = _codex_session_id(event)
-                if session_id:
-                    task.codex_session_id = session_id
-                text = _codex_text(event)
-                if text:
-                    final_text = text
-                task.updated_at = utc_now()
-                db.add(task)
-                db.commit()
-                _append_event(
-                    db,
-                    task,
-                    "codex_event",
-                    {
-                        "taskId": task.remote_task_id,
-                        "contextId": task.context_id,
-                        "codexEvent": event,
-                    },
-                )
-        return_code = process.wait(timeout=5)
-        if _shutting_down.is_set():
-            return
-        if return_code != 0:
-            diagnostic = "\n".join(raw_output[-20:]).strip()
-            raise RuntimeError(diagnostic or f"Codex CLI exited with {return_code}.")
+            delay = _rate_limit_retry_delay(
+                settings,
+                attempt,
+                retries_used=rate_limit_retries,
+                deadline=deadline,
+            )
+            if delay is None:
+                raise RuntimeError(attempt.error_message)
+            rate_limit_retries += 1
+            _record_rate_limit_retry(
+                task_id,
+                retry=rate_limit_retries,
+                retries=settings.codex_a2a_rate_limit_retries,
+                delay=delay,
+                error=attempt.error_message,
+            )
+            _wait_before_retry(task_id, delay)
+            codex_session_id = attempt.session_id or codex_session_id
+            if codex_session_id:
+                # Resume the same Codex session so work done before the limit is kept.
+                should_resume = True
+                prompt = _RATE_LIMIT_RESUME_PROMPT
 
         artifacts = _collect_artifacts(workspace, before)
         with Session(engine) as db:
@@ -441,6 +390,214 @@ def _run_codex_task(task_id: str, *, recovery: bool = False) -> None:
     finally:
         with _process_lock:
             _processes.pop(task_id, None)
+
+
+def _run_codex_attempt(
+    task_id: str,
+    command: list[str],
+    *,
+    workspace: Path,
+    deadline: float,
+) -> _CodexAttempt | None:
+    """Run one Codex CLI process and record its JSON events on the task.
+
+    Returns None when the task row disappears; raises on timeout or cancel.
+    """
+
+    final_text = ""
+    codex_error = ""
+    session_id: str | None = None
+    process = subprocess.Popen(
+        command,
+        cwd=workspace,
+        # Codex appends piped stdin to the prompt; give it EOF instead of the
+        # server's stdin so its "Reading additional input" notice never masks errors.
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=os.environ.copy(),
+    )
+    with _process_lock:
+        _processes[task_id] = process
+    try:
+        assert process.stdout is not None
+        output_queue: queue.Queue[str | None] = queue.Queue()
+
+        def read_output() -> None:
+            assert process.stdout is not None
+            for output_line in process.stdout:
+                output_queue.put(output_line)
+            output_queue.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        raw_output: list[str] = []
+        while True:
+            if time.monotonic() > deadline:
+                process.terminate()
+                raise TimeoutError("Codex CLI A2A task timed out.")
+            with Session(engine) as db:
+                current_task = db.get(A2ATaskRun, task_id)
+                if current_task is None:
+                    process.terminate()
+                    return None
+                if current_task.cancel_requested:
+                    process.terminate()
+                    raise RuntimeError("Codex CLI A2A task was cancelled.")
+            try:
+                line = output_queue.get(timeout=0.25)
+            except queue.Empty:
+                if process.poll() is not None and not reader.is_alive():
+                    break
+                continue
+            if line is None:
+                break
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                raw_output.append(line.rstrip())
+                continue
+            with Session(engine) as db:
+                task = db.get(A2ATaskRun, task_id)
+                if task is None:
+                    process.terminate()
+                    return None
+                if task.cancel_requested:
+                    process.terminate()
+                    raise RuntimeError("Codex CLI A2A task was cancelled.")
+                event_session_id = _codex_session_id(event)
+                if event_session_id:
+                    session_id = event_session_id
+                    task.codex_session_id = event_session_id
+                text = _codex_text(event)
+                if text:
+                    final_text = text
+                error = _codex_error(event)
+                if error:
+                    codex_error = error
+                task.updated_at = utc_now()
+                db.add(task)
+                db.commit()
+                _append_event(
+                    db,
+                    task,
+                    "codex_event",
+                    {
+                        "taskId": task.remote_task_id,
+                        "contextId": task.context_id,
+                        "codexEvent": event,
+                    },
+                )
+        return_code = process.wait(timeout=5)
+        diagnostic = "\n".join(raw_output[-20:]).strip()
+        return _CodexAttempt(
+            return_code=return_code,
+            final_text=final_text,
+            session_id=session_id,
+            error_message=codex_error or diagnostic or f"Codex CLI exited with {return_code}.",
+            rate_limited=return_code != 0
+            and bool(_RATE_LIMITED.search(f"{codex_error}\n{diagnostic}")),
+        )
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        with _process_lock:
+            _processes.pop(task_id, None)
+
+
+def _codex_command(
+    settings: Any,
+    *,
+    workspace: Path,
+    prompt: str,
+    session_id: str | None,
+) -> list[str]:
+    command = [settings.codex_a2a_command, "exec"]
+    if session_id:
+        command.extend(["resume", "--json", "--skip-git-repo-check", session_id, prompt])
+    else:
+        command.extend(
+            [
+                "--json",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "workspace-write",
+                "-C",
+                str(workspace),
+                prompt,
+            ]
+        )
+    return command
+
+
+def _rate_limit_retry_delay(
+    settings: Any,
+    attempt: _CodexAttempt,
+    *,
+    retries_used: int,
+    deadline: float,
+) -> float | None:
+    """Backoff before the next rate-limited attempt, or None when it must fail now."""
+
+    if not attempt.rate_limited or retries_used >= settings.codex_a2a_rate_limit_retries:
+        return None
+    base = max(0.0, float(settings.codex_a2a_rate_limit_backoff_seconds))
+    cap = max(base, float(settings.codex_a2a_rate_limit_backoff_max_seconds))
+    delay = min(cap, base * (2**retries_used))
+    if time.monotonic() + delay >= deadline:
+        return None
+    return delay
+
+
+def _record_rate_limit_retry(
+    task_id: str,
+    *,
+    retry: int,
+    retries: int,
+    delay: float,
+    error: str,
+) -> None:
+    with Session(engine) as db:
+        task = db.get(A2ATaskRun, task_id)
+        if task is None:
+            return
+        task.updated_at = utc_now()
+        db.add(task)
+        db.commit()
+        payload = _status_update(task, "working")
+        payload["statusUpdate"]["status"]["message"] = {
+            "role": "agent",
+            "parts": [
+                {
+                    "text": (
+                        f"Model provider rate limit; retry {retry}/{retries} "
+                        f"in {delay:g}s. {error}"
+                    ).strip()
+                }
+            ],
+        }
+        _append_event(db, task, "rate_limit_retry", payload)
+
+
+def _wait_before_retry(task_id: str, delay: float) -> None:
+    """Sleep for the backoff; raise early on cancel or shutdown so no new process starts."""
+
+    wake_at = time.monotonic() + delay
+    while True:
+        if _shutting_down.is_set():
+            raise RuntimeError("Codex CLI A2A task interrupted by service shutdown.")
+        remaining = wake_at - time.monotonic()
+        if remaining <= 0:
+            return
+        with Session(engine) as db:
+            task = db.get(A2ATaskRun, task_id)
+            if task is None or task.cancel_requested:
+                raise RuntimeError("Codex CLI A2A task was cancelled.")
+        _shutting_down.wait(min(remaining, 0.5))
 
 
 def _stream_task(
@@ -664,6 +821,20 @@ def _codex_session_id(event: dict[str, Any]) -> str | None:
     if str(event.get("type") or "") in {"thread.started", "session.started"}:
         return str(event.get("thread_id") or event.get("session_id") or event.get("id") or "") or None
     return None
+
+
+def _codex_error(event: dict[str, Any]) -> str:
+    """Error text from Codex `error` / `turn.failed` JSON events, else empty."""
+
+    event_type = str(event.get("type") or "")
+    if event_type == "turn.failed":
+        error = event.get("error")
+        if isinstance(error, dict):
+            return str(error.get("message") or "")
+        return str(error or event.get("message") or "")
+    if event_type == "error":
+        return str(event.get("message") or "")
+    return ""
 
 
 def _codex_text(event: dict[str, Any]) -> str:
