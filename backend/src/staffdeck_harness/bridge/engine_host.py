@@ -42,6 +42,18 @@ def _settings_value(settings: Any, name: str, default: Any = None) -> Any:
     return os.environ.get(name.upper(), default)
 
 
+def _mcp_tool_timeout_ms(settings: Any) -> int:
+    """Bound one MCP tool call by the longest configured A2A/Codex wait.
+
+    A single A2A tool invocation blocks the engine until the remote task
+    finishes (up to these limits); the engine's per-tool timeout must cover
+    that, or the model sees a timeout while the remote job keeps running.
+    """
+    codex = float(_settings_value(settings, "codex_a2a_timeout_seconds", 1800.0) or 1800.0)
+    a2a = float(_settings_value(settings, "a2a_task_timeout_seconds", 600.0) or 600.0)
+    return max(1_000, int(max(codex, a2a) * 1000))
+
+
 def get_runtime(settings: Any) -> HarnessV3Runtime:
     global _runtime
     with _runtime_lock:
@@ -57,6 +69,7 @@ def get_runtime(settings: Any) -> HarnessV3Runtime:
                 permission_mode=str(_settings_value(settings, "harness_v3_permission_mode", "danger-full-access") or "danger-full-access"),
                 initialize_timeout_seconds=float(_settings_value(settings, "harness_v3_initialize_timeout_seconds", 90.0) or 90.0),
                 request_timeout_seconds=float(_settings_value(settings, "harness_v3_request_timeout_seconds", 600.0) or 600.0),
+                mcp_tool_timeout_ms=_mcp_tool_timeout_ms(settings),
             )
             cfg.validate()
             rt = HarnessV3Runtime(worker_config=cfg)
@@ -164,6 +177,7 @@ class HarnessV3Engine(TurnCoordinator):
             harness_v3_root=wc.harness_v3_root, harness_v3_home=wc.harness_v3_home / request.tenant_id, node_bin=wc.node_bin,
             model=model, model_base_url=self.runtime.model_base_url, thinking=thinking, reasoning_effort=effort,
             permission_mode=wc.permission_mode, initialize_timeout_seconds=wc.initialize_timeout_seconds, request_timeout_seconds=wc.request_timeout_seconds,
+            mcp_tool_timeout_ms=wc.mcp_tool_timeout_ms,
         )
         cwd = harness_task_workspace_path(tenant_id=request.tenant_id, session_id=session.id, task_frame_id=f"turn-{self.user_message_id or session.id}", db=self.db)
         cwd.mkdir(parents=True, exist_ok=True)

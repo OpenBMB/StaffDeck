@@ -514,6 +514,7 @@ class HarnessV3TaskAgent:
             permission_mode=self.runtime.worker_config.permission_mode,
             initialize_timeout_seconds=self.runtime.worker_config.initialize_timeout_seconds,
             request_timeout_seconds=(step_timeout_seconds or self.runtime.worker_config.request_timeout_seconds),
+            mcp_tool_timeout_ms=getattr(self.runtime.worker_config, "mcp_tool_timeout_ms", None),
         )
         workspace = host._workspace_root(inv_ctx("ws"))
         actions = 0

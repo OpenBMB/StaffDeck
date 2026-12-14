@@ -346,6 +346,30 @@ def test_harness_v3_process_follows_model_config_thinking_policy():
     assert "reasoningEffort: !!js process.env.STAFFDECK_MODEL_REASONING_EFFORT" in patch
 
 
+def test_render_patch_mcp_tool_timeout_covers_long_a2a_runs():
+    from types import SimpleNamespace
+
+    import staffdeck_harness.bridge.engine_host as engine_host
+    from staffdeck_harness.bridge.worker import (
+        DEFAULT_MCP_TOOL_TIMEOUT_MS,
+        render_patch,
+    )
+
+    default_patch = render_patch(mcp_url="http://127.0.0.1:1/mcp")
+    assert f"toolCallTimeoutMs: {DEFAULT_MCP_TOOL_TIMEOUT_MS}" in default_patch
+
+    long_patch = render_patch(mcp_url="http://127.0.0.1:1/mcp", mcp_tool_timeout_ms=1_800_000)
+    assert "toolCallTimeoutMs: 1800000" in long_patch
+
+    # The longest configured A2A/Codex wait bounds one MCP tool call, so a
+    # long Codex run is not cut off by the engine's shorter default timeout.
+    settings = SimpleNamespace(codex_a2a_timeout_seconds=1800.0, a2a_task_timeout_seconds=600.0)
+    assert engine_host._mcp_tool_timeout_ms(settings) == 1_800_000
+    generic_a2a = SimpleNamespace(codex_a2a_timeout_seconds=30.0, a2a_task_timeout_seconds=600.0)
+    assert engine_host._mcp_tool_timeout_ms(generic_a2a) == 600_000
+    assert engine_host._mcp_tool_timeout_ms(SimpleNamespace()) >= 1_000
+
+
 def test_event_log_labels_whole_turn_with_engine():
     from sqlalchemy.pool import StaticPool
     from sqlmodel import Session, SQLModel, create_engine
