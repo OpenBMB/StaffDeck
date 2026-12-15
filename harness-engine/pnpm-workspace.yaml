@@ -20,6 +20,17 @@ overrides:
   proxy-addr: 2.0.8
   '@deepseek-ai/cosmokit': 'link:vendor/cosmokit'
   '@deepseek-ai/schemastery': 'link:vendor/schemastery'
+  'undici@^7.0.0': '>=7.30.1 <8'
+  'undici@^8.0.0': '>=8.12.2 <9'
+  'ws@^8.0.0': '>=8.23.0 <9'
+  '@modelcontextprotocol/sdk@^1.0.0': '>=1.32.0 <2'
+  'hono@^4.0.0': '>=4.13.16 <5'
+  '@hono/node-server@^1.0.0': '>=1.19.18 <2'
+  'compression@^1.0.0': '>=1.8.2 <2'
+  'body-parser@^2.0.0': '>=2.4.0 <3'
+  'qs@^6.0.0': '>=6.16.1 <7'
+  'follow-redirects@^1.0.0': '>=1.16.2 <2'
+  'ip-address@^10.0.0': '>=10.7.4 <11'
 
 peerDependencyRules:
   allowedVersions:
