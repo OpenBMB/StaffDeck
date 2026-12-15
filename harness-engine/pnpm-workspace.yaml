@@ -20,6 +20,11 @@ overrides:
   proxy-addr: 2.0.8
   '@deepseek-ai/cosmokit': 'link:vendor/cosmokit'
   '@deepseek-ai/schemastery': 'link:vendor/schemastery'
+  'postcss@^8.0.0': '>=8.5.23 <9'
+  'source-map-js@^1.0.0': '>=1.2.2 <2'
+  'browserslist@^4.0.0': '>=4.28.7 <5'
+  'baseline-browser-mapping@^2.0.0': '>=2.11.0 <3'
+  'happy-dom@^20.0.0': '>=20.14.6 <21'
 
 peerDependencyRules:
   allowedVersions:
