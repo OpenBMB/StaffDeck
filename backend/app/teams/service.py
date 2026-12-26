@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -525,6 +526,49 @@ def apply_task_transition(
         payload={"from_status": previous, "to_status": new_status, **dict(payload or {})},
     )
     return task
+
+
+def apply_task_transition_if_current(
+    db: Session,
+    task: TeamTask,
+    new_status: str,
+    *,
+    actor_type: str,
+    actor_id: str | None,
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """带状态条件的迁移:库里的状态仍是读到的 task.status 时才改,并写审计。
+
+    用于和并发写者(取消、升级、同一任务的另一条唤醒)竞争。合法性按读到的状态判定,
+    非法流转抛 TeamTaskTransitionError。没改上返回 False、不写审计。两种结果下 task 都会
+    刷新成库里的最新值,所以调用前 task 上不能有要保留的未提交修改。
+    """
+    if new_status not in TASK_STATUSES:
+        raise TeamTaskTransitionError(f"未知任务状态: {new_status}")
+    expected = task.status
+    if new_status != expected and new_status not in TASK_TRANSITIONS.get(expected, set()):
+        raise TeamTaskTransitionError(f"任务不允许从 {expected} 流转到 {new_status}")
+    result = db.exec(
+        update(TeamTask)
+        .where(TeamTask.id == task.id, TeamTask.status == expected)
+        .values(status=new_status, version=TeamTask.version + 1, updated_at=utc_now())
+        # 不让 ORM 按内存里的旧值推断哪些行改上了,统一以库里的结果为准。
+        .execution_options(synchronize_session=False)
+    )
+    db.refresh(task)
+    if result.rowcount != 1:
+        return False
+    record_task_event(
+        db,
+        team_id=task.team_id,
+        task_id=task.id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        event_type=event_type,
+        payload={"from_status": expected, "to_status": new_status, **dict(payload or {})},
+    )
+    return True
 
 
 def team_roster_lines(db: Session, team: Team) -> list[str]:

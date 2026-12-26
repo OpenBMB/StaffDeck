@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -135,8 +136,13 @@ def _make_task(db: Session, team: Team, *, status: str = "pending") -> TeamTask:
 def _stub_start_wakeup(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """把异步唤醒改成同步收集,避免测试里真的起线程。"""
     started: list[str] = []
-    monkeypatch.setattr(wakeup, "start_wakeup_async", started.append)
-    monkeypatch.setattr(teams_api, "start_wakeup_async", started.append)
+
+    def fake_start(wake_event_id: str, *, db: object) -> bool:
+        started.append(wake_event_id)
+        return True
+
+    monkeypatch.setattr(wakeup, "start_wakeup_async", fake_start)
+    monkeypatch.setattr(teams_api, "start_wakeup_async", fake_start)
     return started
 
 
@@ -881,6 +887,61 @@ def test_member_execution_report_then_tl_wake(monkeypatch: pytest.MonkeyPatch) -
         assert tl_wakes[0].status == "pending"
         assert started == [tl_wakes[0].id]
         assert db.get(TeamWakeEvent, wake.id).status == "done"
+
+
+@pytest.mark.parametrize("concurrent_status", ["escalated", "in_progress"])
+def test_member_start_does_not_overwrite_concurrent_status_change(
+    monkeypatch: pytest.MonkeyPatch, concurrent_status: str
+) -> None:
+    """执行器读到 pending 之后，别人先提交了新状态：不覆盖，也不执行。
+
+    escalated 代表人或系统已升级；in_progress 代表同一任务的另一条唤醒已经开始执行。
+    """
+    with _test_session() as db:
+        team = _seed_team(db)
+        task = _make_task(db, team)
+        wake = enqueue_wake_event(
+            db, team=team, target_agent_id="agent_worker",
+            trigger_type="task_assigned", payload={"task_id": task.id},
+        )
+        db.commit()
+        _stub_start_wakeup(monkeypatch)
+        turns: list[str] = []
+
+        def fake_turn(*args: object, **kwargs: object) -> str:
+            turns.append("called")
+            return "不应执行"
+
+        monkeypatch.setattr(wakeup, "run_agent_turn", fake_turn)
+        monkeypatch.setattr(wakeup, "_team_harness_outcome", lambda *args, **kw: "completed")
+
+        assert claim_wake_event(db, wake.id) is True
+        # 执行器手里的对象是 pending；随后另一方把库里的行改掉，内存对象并不知道。
+        stale = db.get(TeamTask, task.id)
+        assert stale.status == "pending"
+        db.exec(
+            update(TeamTask)
+            .where(TeamTask.id == task.id)
+            .values(status=concurrent_status)
+            .execution_options(synchronize_session=False)
+        )
+        assert stale.status == "pending"
+
+        execute_wake_event(db, db.get(TeamWakeEvent, wake.id))
+
+        db.refresh(task)
+        assert task.status == concurrent_status
+        assert turns == []
+        events = db.exec(
+            select(TeamTaskEvent).where(TeamTaskEvent.task_id == task.id)
+        ).all()
+        types = [event.event_type for event in events]
+        assert "task_started" not in types
+        skipped = [event for event in events if event.event_type == "member_execution_skipped"]
+        assert len(skipped) == 1
+        assert skipped[0].payload_json["reason"] == "task_status_changed"
+        assert skipped[0].payload_json["read_status"] == "pending"
+        assert skipped[0].payload_json["task_status"] == concurrent_status
 
 
 def test_planner_member_completion_skips_review_and_enqueues_one_synthesis(
