@@ -41,6 +41,7 @@ from app.teams.service import (
     BID_SCORE_FALLBACK,
     VERDICT_TARGET_STATUS,
     apply_task_transition,
+    apply_task_transition_if_current,
     bid_rebuttal_rounds,
     blackboard_context_lines,
     candidate_hp,
@@ -1000,6 +1001,34 @@ def _execute_member_task(db: Session, event: TeamWakeEvent, team: Team, agent: S
         )
         return
     rework = event.trigger_type == "task_rework"
+    # 恢复 claimed 孤儿事件时任务通常已经是 in_progress；复用原会话和
+    # client_turn_id，避免重复创建会话、重复状态迁移或丢失 Harness 幂等语义。
+    resumed = task.status == "in_progress"
+    if not resumed:
+        # 带状态条件地开始执行：读到状态之后，升级、取消或同一任务的另一条唤醒可能已先提交。
+        # 没改上就跳过，不覆盖别人的结论，也不重复执行；会话放在这之后建，避免改写别人的会话。
+        read_status = task.status
+        if not apply_task_transition_if_current(
+            db,
+            task,
+            "in_progress",
+            actor_type="agent",
+            actor_id=agent.id,
+            event_type="task_rework_started" if rework else "task_started",
+            payload={"wake_event_id": event.id},
+        ):
+            _record_wake_lifecycle(
+                db,
+                event,
+                "member_execution_skipped",
+                {
+                    "reason": "task_status_changed",
+                    "read_status": read_status,
+                    "task_status": task.status,
+                },
+            )
+            db.commit()
+            return
     session = db.get(ChatSession, task.session_id) if task.session_id else None
     if session is None or session.team_id != team.id or session.agent_id != agent.id:
         session = ChatSession(
@@ -1015,20 +1044,8 @@ def _execute_member_task(db: Session, event: TeamWakeEvent, team: Team, agent: S
         db.add(session)
         db.flush()
         task.session_id = session.id
-    # 恢复 claimed 孤儿事件时任务通常已经是 in_progress；复用原会话和
-    # client_turn_id，避免重复创建会话、重复状态迁移或丢失 Harness 幂等语义。
-    if task.status != "in_progress":
-        apply_task_transition(
-            db,
-            task,
-            "in_progress",
-            actor_type="agent",
-            actor_id=agent.id,
-            event_type="task_rework_started" if rework else "task_started",
-            payload={"wake_event_id": event.id},
-        )
-    else:
-        db.add(task)
+    db.add(task)
+    if resumed:
         _record_wake_lifecycle(
             db,
             event,
