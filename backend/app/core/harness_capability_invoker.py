@@ -151,6 +151,9 @@ class HarnessCapabilityInvoker:
             for item in manifest.available
             if item.available
         }
+        self._filtered_descriptors = {
+            item.name: item for item in manifest.filtered_references
+        }
         # ``None`` preserves compatibility for trusted direct callers.  The
         # Harness v2 engine always supplies the projected model allowlist so a
         # guessed hidden name cannot bypass progressive disclosure.
@@ -697,6 +700,15 @@ class HarnessCapabilityInvoker:
             kinds=kinds,
             limit=limit,
         )
+        filtered_matches = search_capability_descriptors(
+            [
+                item.model_copy(update={"available": True})
+                for item in self._filtered_descriptors.values()
+            ],
+            query,
+            kinds=kinds,
+            limit=limit,
+        )
         payload = {
             "snapshot_revision": self.manifest.snapshot_revision,
             "query": query,
@@ -704,8 +716,21 @@ class HarnessCapabilityInvoker:
                 catalog_entry(item).model_dump(mode="json") for item in matches
             ],
             "match_count": len(matches),
+            "filtered_matches": [
+                {
+                    **catalog_entry(item).model_dump(mode="json"),
+                    "reason": item.unavailable_reason,
+                }
+                for item in filtered_matches
+            ],
             "notice": (
                 "搜索结果仍未激活；选择后调用 capability_describe 加载完整 schema。"
+                + (
+                    " 另有已绑定工具被当前节点的 capability_refs 过滤，"
+                    "详见 filtered_matches。"
+                    if filtered_matches
+                    else ""
+                )
             ),
         }
         self._emit_trace(
@@ -737,13 +762,29 @@ class HarnessCapabilityInvoker:
             for descriptor in self._descriptors.values()
             for ref in (descriptor.capability_id, descriptor.name)
         }
+        filtered_by_ref = {
+            ref: descriptor
+            for descriptor in self._filtered_descriptors.values()
+            for ref in (descriptor.capability_id, descriptor.name)
+        }
         activated: list[dict[str, Any]] = []
+        filtered: list[dict[str, Any]] = []
         not_found: list[str] = []
         revoked: list[str] = []
         for ref in refs:
             descriptor = by_ref.get(ref)
             if descriptor is None or descriptor.kind == "internal":
-                not_found.append(ref)
+                filtered_descriptor = filtered_by_ref.get(ref)
+                if filtered_descriptor is not None:
+                    filtered.append(
+                        {
+                            "capability_id": filtered_descriptor.capability_id,
+                            "name": filtered_descriptor.name,
+                            "reason": filtered_descriptor.unavailable_reason,
+                        }
+                    )
+                else:
+                    not_found.append(ref)
                 continue
             if self._currently_authorized_descriptor(descriptor) is None:
                 revoked.append(ref)
@@ -757,9 +798,24 @@ class HarnessCapabilityInvoker:
                 "activated": [item["name"] for item in activated],
                 "not_found": not_found,
                 "revoked": revoked,
+                "filtered": [item["name"] for item in filtered],
             },
         )
         if not activated:
+            if filtered and not revoked:
+                return _failure(
+                    "CAPABILITY_FILTERED_BY_NODE",
+                    (
+                        "请求的能力已绑定到员工，但当前节点未在 capability_refs.tool_ids "
+                        "中引用，因此本轮不可见。请先把该工具加入当前节点的 "
+                        "capability_refs.tool_ids 后重试。"
+                    ),
+                    executed=False,
+                    next_action="update_node_capability_refs",
+                    filtered=filtered,
+                    not_found=not_found,
+                    revoked=revoked,
+                )
             return _failure(
                 "CAPABILITY_AUTHORIZATION_REVOKED" if revoked else "CAPABILITY_NOT_AVAILABLE",
                 "请求能力的授权或配置已失效，请检查权限或绑定后重新装配。" if revoked else "当前可见目录中未找到请求的能力，请通过 capability_search 核对名称或 ID。",
@@ -771,6 +827,7 @@ class HarnessCapabilityInvoker:
             "data": {
                 "snapshot_revision": self.manifest.snapshot_revision,
                 "activated_capabilities": activated,
+                "filtered": filtered,
                 "not_found": not_found,
                 "revoked": revoked,
                 "notice": "以上能力已在当前 TaskFrame AgentLoop 中激活。",

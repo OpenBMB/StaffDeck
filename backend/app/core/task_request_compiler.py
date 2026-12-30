@@ -46,6 +46,11 @@ class CapabilityManifest(BaseModel):
     catalog_truncated: bool = False
     catalog_budget_chars: int = 8_000
     unavailable_references: list[CapabilityDescriptor] = Field(default_factory=list)
+    # Resources bound to the employee but hidden from this node because the
+    # node did not declare them in capability_refs. Kept separate from
+    # unavailable_references so callers can explain the reason instead of
+    # reporting the capability as missing.
+    filtered_references: list[CapabilityDescriptor] = Field(default_factory=list)
     snapshot_revision: str = ""
 
     def allowed_names(self) -> set[str]:

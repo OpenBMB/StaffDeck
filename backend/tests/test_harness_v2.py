@@ -1341,11 +1341,16 @@ def test_capability_manifest_only_exposes_current_step_sop_specific_resources() 
     assert "general_skill.second-only" in second.allowed_names()
     assert "general_skill.first-only" not in second.allowed_names()
     assert "refund.lookup" not in second.allowed_names()
+    assert {item.name for item in second.filtered_references} == {"refund.lookup"}
+    assert "当前节点未在 capability_refs.tool_ids" in (
+        second.filtered_references[0].unavailable_reason or ""
+    )
 
     assert "general_skill.shared" in conversation.allowed_names()
     assert "general_skill.first-only" not in conversation.allowed_names()
     assert "general_skill.second-only" not in conversation.allowed_names()
     assert "refund.lookup" not in conversation.allowed_names()
+    assert {item.name for item in conversation.filtered_references} == {"refund.lookup"}
     shared_descriptor = next(
         item for item in first.available if item.name == "general_skill.shared"
     )
@@ -5226,3 +5231,79 @@ def test_agent_loop_transcript_compacts_old_tool_payloads_but_keeps_skill_instru
     assert "content" not in old_read["result"]["data"]
     assert old_read["result"]["data"]["continuation_token"] == "next"
     assert old_read["result"]["history_receipt"]["omitted_chars"] > 20_000
+
+
+def test_capability_describe_explains_node_filtered_tool(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ULTRARAG_DATA_DIR", str(tmp_path / "data"))
+    engine = _test_engine()
+    with Session(engine) as db:
+        db.add(Tenant(id="tenant-demo", name="Demo"))
+        db.add(
+            AgentProfile(
+                id="agent-overall",
+                tenant_id="tenant-demo",
+                name="整体智能体",
+                is_overall=True,
+            )
+        )
+        tool = Tool(
+            id="tool-hidden",
+            tenant_id="tenant-demo",
+            name="hidden.lookup",
+            method="POST",
+            url="https://example.test/hidden",
+            capability_scope="sop_specific",
+        )
+        db.add(tool)
+        db.flush()
+        ensure_open_gallery_binding(db, "tenant-demo", "tool", tool.id)
+        db.commit()
+        skill = Skill(
+            id="skill-filtered",
+            tenant_id="tenant-demo",
+            skill_id="filtered",
+            name="过滤演示",
+            status="published",
+            content_json={
+                "start_node_id": "answer",
+                "terminal_node_ids": ["answer"],
+                "nodes": [
+                    {
+                        "node_id": "answer",
+                        "type": "respond",
+                        "name": "回答",
+                        "capability_refs": {"tool_ids": []},
+                    }
+                ],
+                "edges": [],
+            },
+        )
+        manifest = CapabilityManifestBuilder(db).build(
+            "tenant-demo", "agent-overall", skill, "answer"
+        )
+        assert [item.name for item in manifest.filtered_references] == ["hidden.lookup"]
+        invoker = HarnessCapabilityInvoker(
+            db,
+            tenant_id="tenant-demo",
+            session=_chat_session(),
+            task_frame_id="task-filtered",
+            model_config=_model_config(),
+            manifest=manifest,
+            active_skill=skill,
+            active_step_id="answer",
+            agent_id="agent-overall",
+            initially_activated_names={"capability_search", "capability_describe"},
+        )
+        described = invoker.invoke(
+            "capability_describe", {"capabilities": ["hidden.lookup"]}
+        )
+        searched = invoker.invoke("capability_search", {"query": "lookup"})
+
+    assert described["success"] is False
+    assert described["error"]["code"] == "CAPABILITY_FILTERED_BY_NODE"
+    assert described["error"]["filtered"][0]["name"] == "hidden.lookup"
+    assert "capability_refs.tool_ids" in described["error"]["message"]
+    assert any(
+        item["name"] == "hidden.lookup"
+        for item in searched["data"]["filtered_matches"]
+    )
