@@ -1,6 +1,12 @@
+import os
+
 import pytest
 
-from staffdeck_harness.bridge.worker import HarnessV3WorkerConfig
+from staffdeck_harness.bridge.worker import (
+    HarnessV3WorkerConfig,
+    launch_patch_files,
+    user_patch_files,
+)
 from staffdeck_harness.contracts.errors import EngineUnavailable
 
 
@@ -50,3 +56,24 @@ def test_prepared_source_still_checks_sdk_and_node(tmp_path, monkeypatch):
     monkeypatch.setattr('staffdeck_harness.bridge.worker.shutil.which', lambda _name: '/bin/node')
     config.validate()
     assert not config.harness_v3_home.exists()
+
+
+def test_user_patch_files_use_env_overlay_order(tmp_path, monkeypatch):
+    first_patch = tmp_path / "first.patch.yml"
+    first_patch.write_text("- id: session-title-llm\n  disabled: false\n")
+    second_patch = tmp_path / "second.patch.yml"
+    second_patch.write_text("- id: tool-web\n  disabled: false\n")
+    monkeypatch.setenv(
+        "STAFFDECK_HARNESS_PATCH",
+        f"{first_patch}{os.pathsep}{second_patch}{os.pathsep}{tmp_path / 'missing.yml'}",
+    )
+    assert user_patch_files() == [first_patch, second_patch]
+
+
+def test_launch_patch_files_put_generated_overlay_first(tmp_path, monkeypatch):
+    generated = tmp_path / "staffdeck.patch.yml"
+    generated.write_text("- id: system-prompt\n")
+    user = tmp_path / "user.patch.yml"
+    user.write_text("- id: session-title-llm\n  disabled: false\n")
+    monkeypatch.setenv("STAFFDECK_HARNESS_PATCH", str(user))
+    assert launch_patch_files(generated) == [generated, user]
