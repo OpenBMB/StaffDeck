@@ -69,6 +69,7 @@ class CapabilityManifestBuilder:
         authorization_skill_ids = current_step_authorization_skill_ids(skill, step_id)
         available: list[CapabilityDescriptor] = []
         unavailable: list[CapabilityDescriptor] = []
+        filtered: list[CapabilityDescriptor] = []
 
         available.extend(_internal_capability_descriptors())
         lark = _lark_cli_descriptor(self.db, tenant_id, agent_id)
@@ -192,6 +193,19 @@ class CapabilityManifestBuilder:
                 continue
             explicitly_allowed = any(tool_by_ref.get(ref) is row for ref in refs["tool_ids"])
             if scope == "sop_specific" and not explicitly_allowed:
+                filtered.append(
+                    _unavailable(
+                        row.id,
+                        row.name,
+                        "tool",
+                        scope,
+                        (
+                            "该工具已绑定到员工，但当前节点未在 capability_refs.tool_ids "
+                            "中引用，因此本轮不可见。请把该工具加入当前节点的 "
+                            "capability_refs.tool_ids 后重试。"
+                        ),
+                    )
+                )
                 continue
             if row.allowed_skills_json and not authorization_skill_ids.intersection(
                 str(value).strip() for value in row.allowed_skills_json if str(value).strip()
@@ -311,6 +325,7 @@ class CapabilityManifestBuilder:
         return CapabilityManifest(
             available=available,
             unavailable_references=unavailable,
+            filtered_references=filtered,
             snapshot_revision=snapshot_revision,
         )
 
