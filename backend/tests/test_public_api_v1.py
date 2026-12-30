@@ -17,11 +17,13 @@ from app.db.models import (
     APISOPDraft,
     AgentEvent,
     AgentProfile,
+    AgentResourceBinding,
     ChatSession,
     HarnessTurnRecord,
     Message,
     Skill,
     Tenant,
+    Tool,
     User,
     utc_now,
 )
@@ -1224,3 +1226,108 @@ def test_run_artifact_list_and_download_use_run_identity(monkeypatch, tmp_path):
         denied = client.get(f'/runs/{run_id}/artifacts/artifact_frame', headers=headers,
                             params={'path': path})
         assert denied.status_code == 404
+
+
+def test_sop_validation_warns_when_instruction_fields_are_missing_from_tool_output(
+    monkeypatch,
+) -> None:
+    client, engine, admin_token = _client(monkeypatch)
+    key = _tenant_key(client, admin_token, ["sops:read", "sops:write"])
+    with Session(engine) as db:
+        db.add(
+            Tool(
+                id="tool_job",
+                tenant_id="tenant_api",
+                name="biz_crawl_job",
+                display_name="任务查询",
+                method="POST",
+                url="https://example.test/job",
+                output_schema={
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "status": {"type": "string"},
+                        "summary": {
+                            "type": "object",
+                            "properties": {"count": {"type": "integer"}},
+                        },
+                    },
+                },
+                enabled=True,
+            )
+        )
+        db.add(
+            AgentResourceBinding(
+                id="bind_tool_job",
+                tenant_id="tenant_api",
+                agent_id="agent_api",
+                resource_type="tool",
+                resource_id="tool_job",
+                status="active",
+            )
+        )
+        db.commit()
+
+    card = _skill_card()
+    card["skill_id"] = "comment_collect_v1"
+    card["name"] = "客评采集"
+    card["nodes"][0]["instruction"] = (
+        "按 `comments` 从高到低排序，取 `url`，参考 `result.summary.count`。"
+    )
+    card["nodes"][0]["capability_refs"] = {
+        "general_skill_ids": [],
+        "tool_ids": ["tool_job"],
+        "knowledge_base_ids": [],
+        "required_general_skill_ids": [],
+        "required_tool_ids": ["tool_job"],
+        "required_knowledge_base_ids": [],
+    }
+    created = client.post(
+        "/agents/agent_api/sops",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Idempotency-Key": "sop-tool-contract-create",
+        },
+        json={"content": card},
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()
+
+    validation = client.post(
+        f"/sops/comment_collect_v1:validate?agent_id=agent_api&draft_id={draft['id']}",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert validation.status_code == 200, validation.text
+    assert validation.json()["valid"] is True
+    contract_warnings = [
+        warning
+        for warning in validation.json()["warnings"]
+        if "output_schema" in warning
+    ]
+    assert len(contract_warnings) == 2, validation.json()["warnings"]
+    assert any("comments" in warning for warning in contract_warnings)
+    assert any("url" in warning for warning in contract_warnings)
+    assert not any("summary.count" in warning for warning in contract_warnings)
+
+    patched = client.patch(
+        f"/agents/agent_api/sops/comment_collect_v1?draft_id={draft['id']}",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json-patch+json",
+            "If-Match": draft["etag"],
+        },
+        json=[
+            {
+                "op": "replace",
+                "path": "/nodes/0/instruction",
+                "value": "按 `status` 过滤，参考 `result.summary.count`。",
+            }
+        ],
+    )
+    assert patched.status_code == 200, patched.text
+    revalidated = client.post(
+        f"/sops/comment_collect_v1:validate?agent_id=agent_api&draft_id={draft['id']}",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert revalidated.status_code == 200, revalidated.text
+    assert not any("output_schema" in warning for warning in revalidated.json()["warnings"])

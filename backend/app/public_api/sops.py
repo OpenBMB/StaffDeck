@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from concurrent.futures import Future, wait
 from copy import deepcopy
 from threading import BoundedSemaphore, Thread
@@ -198,10 +199,161 @@ def _validate_capability_refs(db: Session, row: APISOPDraft, card: SkillCard) ->
     return errors
 
 
+_OUTPUT_FIELD_ROOTS = ("result", "results", "data", "output", "response", "payload")
+_FIELD_LIKE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*\Z")
+_BACKTICK_RE = re.compile(r"`([^`\n]{1,120})`")
+_DOTTED_FIELD_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(?:result|results|data|output|response|payload)\."
+    r"([A-Za-z_][A-Za-z0-9_.]*)"
+)
+_IGNORED_FIELD_TOKENS = {
+    "action",
+    "awaiting_user",
+    "collect_info",
+    "completed",
+    "execute",
+    "false",
+    "handoff",
+    "handoff_human",
+    "null",
+    "query",
+    "read",
+    "respond",
+    "route",
+    "true",
+    "write",
+}
+
+
+def _schema_field_paths(schema: Any, prefix: str = "") -> set[str]:
+    """Collect property names and dotted paths from a JSON schema."""
+
+    paths: set[str] = set()
+    if not isinstance(schema, dict):
+        return paths
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        variants = schema.get(keyword)
+        if isinstance(variants, list):
+            for variant in variants:
+                paths.update(_schema_field_paths(variant, prefix))
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            if not isinstance(name, str) or not name:
+                continue
+            path = f"{prefix}.{name}" if prefix else name
+            paths.add(path)
+            paths.add(name)
+            paths.update(_schema_field_paths(child, path))
+    items = schema.get("items")
+    if isinstance(items, dict):
+        paths.update(_schema_field_paths(items, prefix))
+    for keyword in ("$defs", "definitions"):
+        definitions = schema.get(keyword)
+        if isinstance(definitions, dict):
+            for child in definitions.values():
+                paths.update(_schema_field_paths(child, prefix))
+    return paths
+
+
+def _normalize_field_ref(token: str) -> str | None:
+    value = token.strip().strip("\"'")
+    value = re.sub(r"\[\d*\]", "", value)
+    lowered = value.lower()
+    for field_root in _OUTPUT_FIELD_ROOTS:
+        if lowered.startswith(f"{field_root}."):
+            value = value[len(field_root) + 1 :]
+            break
+    if not value or value.lower() in _IGNORED_FIELD_TOKENS:
+        return None
+    if not _FIELD_LIKE_RE.fullmatch(value):
+        return None
+    return value
+
+
+def _instruction_field_refs(instruction: str) -> set[str]:
+    refs: set[str] = set()
+    for match in _DOTTED_FIELD_RE.finditer(instruction):
+        normalized = _normalize_field_ref(match.group(1))
+        if normalized:
+            refs.add(normalized)
+    for match in _BACKTICK_RE.finditer(instruction):
+        normalized = _normalize_field_ref(match.group(1))
+        if normalized:
+            refs.add(normalized)
+    return refs
+
+
+def _tool_contract_warnings(db: Session, row: APISOPDraft, card: SkillCard) -> list[str]:
+    """Warn when a node instruction names output fields its tools never return.
+
+    This catches the common failure mode where a route/collect node is bound to a
+    task-level summarising tool but its instruction expects item-level fields such
+    as ``comments`` or ``url``.  The check only runs for nodes that explicitly
+    reference tools with a non-empty output schema, so drafts without tool
+    contracts keep their existing validation behaviour.
+    """
+
+    warnings: list[str] = []
+    for node in card.nodes:
+        tool_refs = list(node.capability_refs.tool_ids)
+        if not tool_refs:
+            continue
+        tools: list[Tool] = []
+        known_names: set[str] = {node.node_id}
+        for tool_ref in tool_refs:
+            tool = db.get(Tool, tool_ref)
+            if tool is None:
+                tool = db.exec(
+                    select(Tool).where(
+                        Tool.tenant_id == row.tenant_id,
+                        Tool.name == tool_ref,
+                    )
+                ).first()
+            if tool is None or tool.tenant_id != row.tenant_id or not tool.enabled:
+                continue
+            binding = db.exec(
+                select(AgentResourceBinding).where(
+                    AgentResourceBinding.tenant_id == row.tenant_id,
+                    AgentResourceBinding.agent_id == row.agent_id,
+                    AgentResourceBinding.resource_type == "tool",
+                    AgentResourceBinding.resource_id == tool.id,
+                    AgentResourceBinding.status == "active",
+                )
+            ).first()
+            if binding is None:
+                continue
+            tools.append(tool)
+            known_names.update(
+                value
+                for value in (tool.id, tool.name, tool.display_name or "")
+                if value
+            )
+        schema_paths: set[str] = set()
+        for tool in tools:
+            schema_paths.update(_schema_field_paths(tool.output_schema))
+        if not schema_paths:
+            continue
+        tool_names = ", ".join(sorted({tool.name for tool in tools}))
+        for field_ref in sorted(_instruction_field_refs(node.instruction)):
+            if field_ref in known_names:
+                continue
+            if field_ref in schema_paths or field_ref.split(".")[-1] in schema_paths:
+                continue
+            warnings.append(
+                f"节点 {node.node_id} 的指令引用了字段「{field_ref}」，"
+                f"但所引用工具（{tool_names}）的 output_schema 中不存在该字段；"
+                "请确认节点绑定的是返回明细的工具，而不是任务级汇总工具。"
+            )
+    return warnings
+
+
 def validate_draft(db: Session, row: APISOPDraft) -> dict[str, Any]:
+    contract_warnings: list[str] = []
     try:
         card = skill_card_from_persisted(row.content_json)
         field_errors: list[dict[str, str]] = _validate_capability_refs(db, row, card)
+        contract_warnings = _tool_contract_warnings(db, row, card)
         try:
             validate_sop_nesting(
                 card.skill_id,
@@ -230,7 +382,11 @@ def validate_draft(db: Session, row: APISOPDraft) -> dict[str, Any]:
             }
             for error in exc.errors()
         ]
-    result = {"valid": not field_errors, "errors": field_errors, "warnings": row.warnings_json or []}
+    result = {
+        "valid": not field_errors,
+        "errors": field_errors,
+        "warnings": [*(row.warnings_json or []), *contract_warnings],
+    }
     row.validation_json = result
     row.updated_at = utc_now()
     db.add(row)
